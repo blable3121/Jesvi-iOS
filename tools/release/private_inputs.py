@@ -20,6 +20,9 @@ def inventory():
         paths.extend(Y2S_BOARD_INPUTS)
     if (ROOT / 'jb').exists():
         paths.append('jb')
+    # S20+ family builds (y2s, z3s, c2s) boot Mu-y2s with inputs/y2s: the S20's own inputs/x1slte is optional there
+    if not (ROOT / 'inputs/x1slte').exists():
+        paths.remove('inputs/x1slte')
     result = {}
     for name in paths:
         p = ROOT / name
