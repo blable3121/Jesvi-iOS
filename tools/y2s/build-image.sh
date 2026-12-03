@@ -25,7 +25,7 @@ die() { echo "build-image.sh: $*" >&2; exit 1; }
 # BOARD: y2s (S20+) or another board on the same image path (z3s, S20 Ultra): it shares the
 # y2s kernel, Mu-y2s UEFI and DTBH, and has its own board config, boot line and outputs.
 BOARD=${BOARD:-y2s}
-case $BOARD in y2s|z3s) ;; *) die "BOARD must be y2s or z3s" ;; esac
+case $BOARD in y2s|z3s|c2s) ;; *) die "BOARD must be y2s, z3s or c2s" ;; esac
 . "common/devices/$BOARD.conf"
 
 O=out/$BOARD

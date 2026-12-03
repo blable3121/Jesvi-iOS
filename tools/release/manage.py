@@ -11,10 +11,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPERIMENTAL_KERNEL_TARGETS = ('y2s', 'z3s')
+EXPERIMENTAL_KERNEL_TARGETS = ('y2s', 'z3s', 'c2s')
 # Boards built on the S20+ (y2s) image path: the y2s kernel, Mu-y2s UEFI and stock DTBH,
 # with their own board config, boot line and TWRP ZIP. First-install ZIPs only.
-Y2S_FAMILY = ('y2s', 'z3s')
+Y2S_FAMILY = ('y2s', 'z3s', 'c2s')
 IMAGE_TARGETS = ('x1slte',) + Y2S_FAMILY
 
 
@@ -110,7 +110,7 @@ def doctor(device, images=False, experimental_kernel=False):
     if images:
         for p in ('sysimage/rootfs', 'sysimage/cryptex', 'sysimage/cryptex-app',
                   'sysimage/system.manifest', 'sysimage/20F66__iPhone10,3_6/dyld_shared_cache_arm64',
-                  'inputs/x1slte/Mu-x1slte.img', 'inputs/x1slte/boot-dtb.img',
+                  *(() if device in Y2S_FAMILY else ('inputs/x1slte/Mu-x1slte.img', 'inputs/x1slte/boot-dtb.img')),
                   'inputs/tools/avbtool.py', 'inputs/tools/testkey_rsa4096.pem',
                   'inputs/toolchain.json', 'inputs/private-inputs.lock.json'):
             if not (ROOT / p).exists():

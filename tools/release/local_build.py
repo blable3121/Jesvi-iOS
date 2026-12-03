@@ -24,7 +24,9 @@ def preflight(output, device='x1slte'):
         if shutil.which(tool) is None:
             errors.append('missing tool: ' + tool)
     from manage import Y2S_FAMILY
-    for name in BOARD_INPUTS + (Y2S_BOARD_INPUTS if device in Y2S_FAMILY else ()):
+    # S20+ family boards boot Mu-y2s with the shared DTBH: the S20's UEFI and DT table are not used
+    own = tuple(n for n in BOARD_INPUTS if not (device in Y2S_FAMILY and n.startswith('inputs/x1slte/')))
+    for name in own + (Y2S_BOARD_INPUTS if device in Y2S_FAMILY else ()):
         p = ROOT / name
         if p.is_symlink() or not p.is_file():
             errors.append('provision reviewed board/tool input: ' + name)

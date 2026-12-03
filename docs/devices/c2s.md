@@ -17,7 +17,7 @@ running a ColorOS port. No IMEI, serials or EFS contents are recorded here.
 | Wi-Fi | BCM4375 B1, bcmdhd_sta.bin_b1 | /vendor/etc/wifi, dmesg dhd |
 | boot / recovery | 61865984 / 69009408 (same as S20 family) | blockdev |
 | super | 10276044800, group_basic max 10271850496 | blockdev, lpdump |
-| userdata | 243072499712 (256 GB model) | blockdev |
+| userdata | 243072499712 (256 GB model); the profile uses the first 116253523968 bytes, like other large-storage phones | blockdev |
 | dtbo / vbmeta / metadata | 8388608 / 65536 / 33554432 | blockdev |
 
 Differences from z3s that need proof on the phone: panel height (3088 vs 3200) in the y2s UEFI
