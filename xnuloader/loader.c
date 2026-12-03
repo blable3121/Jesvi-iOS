@@ -3378,14 +3378,12 @@ read_partition_into(const char *part, uint64_t off, void *dest, uint64_t len)
 	uint64_t bs, lba, left = len, done = 0;
 
 	if (bio == NULL || bio->media == NULL) {
-		print("storage: no partition '%s'
-", part);
+		print("storage: no partition '%s'\n", part);
 		return 0;
 	}
 	bs = bio->media->block_size;
 	if (bs == 0 || (off % bs) != 0) {
-		print("storage: bad offset %x
-", off);
+		print("storage: bad offset %x\n", off);
 		return 0;
 	}
 	lba = off / bs;
@@ -3399,8 +3397,7 @@ read_partition_into(const char *part, uint64_t off, void *dest, uint64_t len)
 		uint64_t chunk = left > sizeof(ufs_buffer) ? sizeof(ufs_buffer) : left;
 		if (bs > sizeof(ufs_buffer) || (chunk % bs) != 0 ||
 		    EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, lba, chunk, ufs_buffer))) {
-			print("storage: read failed at %x
-", off + done);
+			print("storage: read failed at %x\n", off + done);
 			return 0;
 		}
 		memcpy(d + done, ufs_buffer, (size_t)chunk);
@@ -3408,8 +3405,7 @@ read_partition_into(const char *part, uint64_t off, void *dest, uint64_t len)
 #else
 		uint64_t chunk = left > (4ULL << 20) ? (4ULL << 20) : left;
 		if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, lba, chunk, d + done))) {
-			print("storage: read failed at %x
-", off + done);
+			print("storage: read failed at %x\n", off + done);
 			return 0;
 		}
 #endif
