@@ -183,6 +183,15 @@ jobs:
             sysimage/system.manifest
             sysimage/var.skel
           key: ${{ steps.apple-cache.outputs.cache-primary-key }}
+      - name: Upload boot + recovery alone (for Log access flashing)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: c2s-boot-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            out/c2s/c2s-boot.img
+            out/c2s/c2s-recovery.img
+          retention-days: 14
+          if-no-files-found: error
       - name: Upload the c2s packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

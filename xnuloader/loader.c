@@ -3370,6 +3370,8 @@ choose_window(const struct payload_info *pi)
  * into the download staging area. This keeps the UEFI image small and lets the
  * kernel be replaced from Android with dd.
  */
+static unsigned bounced_reads;          /* reads that had to go through ufs_buffer (c2s) */
+
 static int
 read_partition_into(const char *part, uint64_t off, void *dest, uint64_t len)
 {
@@ -3390,8 +3392,28 @@ read_partition_into(const char *part, uint64_t off, void *dest, uint64_t len)
 	while (left != 0) {
 		uint64_t chunk = left > (4ULL << 20) ? (4ULL << 20) : left;
 		if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, lba, chunk, d + done))) {
-			print("storage: read failed at %x\n", off + done);
-			return 0;
+			/*
+			 * c2s (SM-N986B, N986BXXSIHYH3): UFS DMA into the download buffer (0xff000000) and the fastboot
+			 * stage fails, while DMA into this image's own memory works (misc, ufs_buffer). Read through
+			 * ufs_buffer, at most 1 MiB at a time, and copy: the bounce Y2S_LOG_FLASH already uses for writes.
+			 */
+			uint64_t got = 0;
+			if (bs > sizeof(ufs_buffer) || (chunk % bs) != 0) {
+				print("storage: read failed at %x\n", off + done);
+				return 0;
+			}
+			while (got < chunk) {
+				uint64_t piece = chunk - got > sizeof(ufs_buffer) ? sizeof(ufs_buffer) : chunk - got;
+				if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, lba + got / bs, piece, ufs_buffer))) {
+					print("storage: read failed at %x (bounced too)\n", off + done + got);
+					return 0;
+				}
+				memcpy(d + done + got, ufs_buffer, (size_t)piece);
+				got += piece;
+			}
+			if (bounced_reads++ == 0) {
+				print("storage: direct read failed at %x: reading through the loader's own buffer\n", off + done);
+			}
 		}
 		done += chunk;
 		lba += chunk / bs;
