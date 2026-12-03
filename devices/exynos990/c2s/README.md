@@ -1,5 +1,4 @@
 # Galaxy Note20 Ultra (c2s)
 
-Status: **unmaintained**, no build has booted on this phone yet. Maintainer: wanted.
-
-Start with [docs/porting/new-device.md](../../../docs/porting/new-device.md).
+Status: **development**, profile measured on an SM-N986B; no build has booted on this phone yet.
+Evidence: [docs/devices/c2s.md](../../../docs/devices/c2s.md).

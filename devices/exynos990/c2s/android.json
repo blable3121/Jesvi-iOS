@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "source": "measured on an SM-N986B (N986BXXSIHYH3) 2026-12-02: super 10276044800, group_basic 10271850496 from lpdump on the running ROM; stock LP extents not yet re-derived from N986B stock firmware",
+  "android_stash_offset": 10273947648,
+  "android_super": {
+    "metadata_max_size": 65536,
+    "metadata_slots": 2,
+    "logical_block_size": 4096,
+    "alignment": 1048576,
+    "first_logical_sector": 2048,
+    "groups": [
+      {
+        "name": "group_basic",
+        "max_size": 10271850496
+      }
+    ]
+  }
+}

@@ -1,15 +1,39 @@
 {
   "schema": 1,
   "id": "c2s",
-  "name": "Galaxy Note20 Ultra (Exynos)",
+  "name": "Galaxy Note20 Ultra 5G (SM-N986B)",
   "platform": "exynos990",
-  "status": "unmaintained",
+  "status": "development",
   "maintainers": [],
-  "models": [],
-  "recovery_products": [],
-  "bootloaders": [],
+  "models": [
+    "SM-N986B"
+  ],
+  "recovery_products": [
+    "c2s"
+  ],
+  "bootloaders": [
+    "N986BXXSIHYH3"
+  ],
   "installer_validated": false,
-  "partitions": {},
-  "layout": {},
-  "evidence": null
+  "partitions": {
+    "boot": 61865984,
+    "recovery": 69009408,
+    "super": 10276044800,
+    "userdata": 243072499712,
+    "dtbo": 8388608,
+    "vbmeta": 65536,
+    "metadata": 33554432
+  },
+  "layout": {
+    "system_offset": 0,
+    "system_max_bytes": 6243221504,
+    "log_offset": 16777216,
+    "log_bytes": 8388608,
+    "kernel_offset": 33554432,
+    "kernel_max_bytes": 20971520,
+    "root_offset": 54525952,
+    "super_log_offset": 8975810560
+  },
+  "evidence": "docs/devices/c2s.md",
+  "splash_partition_bytes": 8388608
 }
