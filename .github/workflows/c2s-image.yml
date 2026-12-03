@@ -122,7 +122,8 @@ jobs:
                      'compiler': '\n'.join(cc), 'uefi': {'sha256': sha('inputs/y2s/Mu-y2s.img'), 'verification': 'built in job mu from pinned public sources'},
                      'inputs': {f: sha('inputs/' + f) for f in files}}, open('inputs/toolchain.json', 'w'), indent=2)
           PY
-          D="$RUNNER_TEMP/hfsfmt" sh tools/mk-userdata-hfs.sh
+          # macOS's own dd/od (bs=1m): setup-hosted-images.sh put GNU coreutils first in PATH
+          D="$RUNNER_TEMP/hfsfmt" PATH="/bin:/usr/bin:/usr/sbin:/sbin:$PATH" sh tools/mk-userdata-hfs.sh
           python3 tools/hfs-kit.py "$RUNNER_TEMP/hfsfmt" userland/hfs-kit.bin
           ls -l userland/hfs-kit.bin
       - name: Cache keys
