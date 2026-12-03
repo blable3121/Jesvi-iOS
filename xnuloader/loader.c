@@ -406,6 +406,10 @@ static void hc_take_back(const char *when);
 #define LOG_SCREEN_TAIL     (16 * 1024)   /* bytes of the kernel log shown on the screen after a run */
 
 static int store_logs(efi_block_io *bio, const char *klog, uint64_t klog_len);
+#ifdef Y2S_LOG_FLASH
+static uint8_t ufs_buffer[1024 * 1024] __attribute__((aligned(4096)));
+#endif
+static void wdt_pet(void);
 
 static void
 write_logs(const char *klog, uint64_t klog_len)
@@ -466,6 +470,29 @@ store_logs(efi_block_io *bio, const char *klog, uint64_t klog_len)
 		compose_logs(klog, klog_len);
 		return 0;
 	}
+#ifdef Y2S_LOG_FLASH
+	/* Mu's UfsDxe needs a DMA-capable buffer and never clears a failed transfer: bounce, 1 MiB at a time */
+	ws = 0;
+	for (uint64_t done = 0; done < len && !EFI_ERROR(ws);) {
+		uint64_t chunk = len - done > sizeof(ufs_buffer) ? sizeof(ufs_buffer) : len - done;
+
+		memcpy(ufs_buffer, out_buf + done, (size_t)chunk);
+		ws = bio->write_blocks(bio, bio->media->media_id, lba + done / bs, chunk, ufs_buffer);
+		done += chunk;
+		wdt_pet();
+	}
+	if (!EFI_ERROR(ws)) {
+		bio->flush_blocks(bio);
+		same = 1;
+		for (uint64_t done = 0; done < len && same;) {
+			uint64_t chunk = len - done > sizeof(ufs_buffer) ? sizeof(ufs_buffer) : len - done;
+
+			rs = bio->read_blocks(bio, bio->media->media_id, lba + done / bs, chunk, ufs_buffer);
+			same = !EFI_ERROR(rs) && memcmp(ufs_buffer, out_buf + done, (size_t)chunk) == 0;
+			done += chunk;
+		}
+	}
+#else
 	ws = bio->write_blocks(bio, bio->media->media_id, lba, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
@@ -480,6 +507,7 @@ store_logs(efi_block_io *bio, const char *klog, uint64_t klog_len)
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
+#endif
 	print("log: %d bytes written to " LOG_PARTITION_ASCII "+%x (%x), read back %s (%x)\n", len, LOG_OFFSET, ws,
 	    EFI_ERROR(ws) ? "not tried" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
@@ -865,6 +893,8 @@ uint64_t loader_ctx[CTX_COUNT];
 
 /* set when the kernel hands back asking for Log access (CTX_REASON 3, kern.redwood_menu) */
 static int y2s_want_log_access;
+/* set when a kernel ran: it reset and drove the DWC3 itself, so UEFI's USB must be stopped and started again */
+static int ufn_kernel_ran;
 static int y2s_want_download;
 int loader_save_ctx(void);
 void loader_return_stub(void);
@@ -4255,6 +4285,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			set_result("returned", klog_len, 0);
 		}
 	}
+	ufn_kernel_ran = 1;
 	write_logs(klog, klog_len);
 	return 1;
 }
@@ -5363,9 +5394,17 @@ ufn_start(void)
 	static int started;
 	efi_status s;
 
-	if (started) {
+	if (started && !ufn_kernel_ran) {
 		return 1;
 	}
+	if (started) {
+		/* the kernel's USB driver had the controller: hand it back to UsbfnDwc3 from scratch */
+		s = USBFN->stop_controller(USBFN);
+		print("usb: after the kernel: stop %x\n", s);
+		ufn_configured = 0;
+		started = 0;
+	}
+	ufn_kernel_ran = 0;
 	if (EFI_ERROR(BS->locate_protocol(&guid, NULL, (void **)&USBFN))) {
 		print("usb: no EFI_USBFN_IO_PROTOCOL\n");
 		USBFN = NULL;
