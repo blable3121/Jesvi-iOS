@@ -494,6 +494,6 @@ func hasModel(list []string, value string) bool {
 	return false
 }
 
-// y2sFamily: boards on the S20+ image path (y2s, and z3s, the S20 Ultra): same super layout,
+// y2sFamily: boards on the S20+ image path (y2s; z3s, the S20 Ultra; c2s, the Note20 Ultra): same super layout,
 // first-install-only TWRP ZIP, updates through the loader.
-func y2sFamily(device string) bool { return device == "y2s" || device == "z3s" }
+func y2sFamily(device string) bool { return device == "y2s" || device == "z3s" || device == "c2s" }

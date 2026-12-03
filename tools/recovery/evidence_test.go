@@ -154,7 +154,7 @@ func TestS20UltraIdentity(t *testing.T) {
 			t.Errorf("%s has no sibling in an S20 Ultra package", tc.model)
 		}
 	}
-	if !y2sFamily("z3s") || !y2sFamily("y2s") || y2sFamily("x1slte") {
+	if !y2sFamily("z3s") || !y2sFamily("y2s") || !y2sFamily("c2s") || y2sFamily("x1slte") {
 		t.Fatal("y2sFamily")
 	}
 }

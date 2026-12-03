@@ -108,6 +108,8 @@ func run() error {
 		headerName, headerModel = "Galaxy S20+", "SM-G986B"
 	} else if b.Config.Device == "z3s" {
 		headerName, headerModel = "Galaxy S20 Ultra", "SM-G988B"
+	} else if b.Config.Device == "c2s" {
+		headerName, headerModel = "Galaxy Note20 Ultra", "SM-N986B"
 	} else if len(b.Config.Models) > 0 {
 		headerModel = b.Config.Models[0]
 	}
