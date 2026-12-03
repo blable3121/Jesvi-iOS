@@ -800,6 +800,7 @@ public:
 	bool dsimPacket(uint8_t type, const uint8_t * bytes, uint32_t length);
 	bool panelWriteAt(const uint8_t * bytes, uint32_t length, uint8_t offset);
 	bool modeSetFhd120(void);
+	bool modeSetC2s(void);
 	/* live display mode (B, 2026-11-07): fb.mode N, run on the presenter thread between two frames */
 	uint32_t        fModeAsk;               /* 1:1080/120, 2:1080/60, 3:720/120, 4:720/60 (native at boot) */
 	volatile int    fModeWant;              /* -1: nothing asked */
@@ -4725,6 +4726,9 @@ bootPictureScale(uint8_t * base, uint32_t rowBytes, uint32_t sw, uint32_t sh, ui
 bool
 IOMobileFramebuffer::modeSetFhd120(void)
 {
+	if (gPanelHeight == 3088) {
+		return modeSetC2s();            /* c2s (Note20 Ultra): its own panel and numbers */
+	}
 	const bool hd = fModeAsk == 3 || fModeAsk == 4;
 	const uint32_t width = hd ? 720 : 1080, height = hd ? 1600 : 2400;
 	const struct { uint32_t off, native, fhd, mask; } dsim[] = {
@@ -4945,6 +4949,233 @@ IOMobileFramebuffer::modeSetFhd120(void)
 	fbSay("fb_mode: %ux%u at %u Hz set (panel commands %s); DSIM RESOL %#x THRESHOLD %u SLICE01 %#x; %u DECON registers\n",
 	    width, height, gModeHz, ok ? "all sent" : "NOT ALL SENT", dpuRead(fDsim, DSIM_RESOL_R), dpuRead(fDsim, DSIM_THRESHOLD_R),
 	    dpuRead(fDsim, DSIM_SLICE01_R), ndecon);
+	return ok;
+}
+
+
+/* ---- 1080x2316 at 120 Hz (c2s, SM-N986B, fb_panel_h=3088, fb_mode=1/2) ---------------------------------------------- */
+
+/*
+ * The Note20 Ultra's S6E3HAC "canvas2" panel (ID 81 04 5x, the rev52+ "latest" tables), as Samsung's driver does it:
+ *   the panel  drivers/video/fbdev/exynos/panel/s6e3hac/s6e3hac_canvas2_a3_s0_panel.h: display_mode_cmdtbl (keys,
+ *              DSC, PPS, CASET/PASET, scaler, set_fps_param_seq, gamma update); the 120HS rows of the osc, osc_sel,
+ *              vtotal, vfp_opt and fps tables. LFD, AOR and the gamma MTP sets are left as the boot left them.
+ *   DSIM/DECON the dtbo's 1440x3088_60NS (slice 720x193, cmd_lp_ref 5324) and 1080x2316_120HS (slice 540x193,
+ *              cmd_lp_ref 7766); DECON values from dsc_calc_pps_info (D:/iOS-c2s/dsccalc.py), checked against the
+ *              registers read on the phone at the native mode.
+ * Gated like the S20's: every DSIM/DECON register must read the native value first, or nothing is written.
+ * The underrun reference is scaled by 7766/5324 from what the boot left there (its DSIM clock need not be Samsung's).
+ */
+static const uint8_t kPpsC2sFhd[128] = {
+	0x11, 0x00, 0x00, 0x89, 0x30, 0x80, 0x09, 0x0C, 0x04, 0x38, 0x00, 0xC1, 0x02, 0x1C, 0x02, 0x1C,
+	0x02, 0x00, 0x02, 0x0E, 0x00, 0x20, 0x12, 0xD7, 0x00, 0x07, 0x00, 0x0C, 0x00, 0x80, 0x00, 0x87,
+	0x18, 0x00, 0x10, 0xF0, 0x03, 0x0C, 0x20, 0x00, 0x06, 0x0B, 0x0B, 0x33, 0x0E, 0x1C, 0x2A, 0x38,
+	0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7B, 0x7D, 0x7E, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40,
+	0x09, 0xBE, 0x19, 0xFC, 0x19, 0xFA, 0x19, 0xF8, 0x1A, 0x38, 0x1A, 0x78, 0x1A, 0xB6, 0x2A, 0xF6,
+	0x2B, 0x34, 0x2B, 0x74, 0x3B, 0x74, 0x6B, 0xF4,
+};
+
+static const struct mode_reg kC2sDecon[] = {
+	{ 0x0200, 0x0C1005A0, 0x090C0438, 0xFFFFFFFF },  /* BLENDER_BG_IMAGE_SIZE_0 */
+	{ 0x00A0, 0x0C1005A0, 0x090C0438, 0xFFFFFFFF },  /* SCALED_SIZE_CONTROL_0 */
+	{ 0x4000, 0x00000228, 0x00000228, 0xFFFFFFFF },
+	{ 0x400C, 0x000030F0, 0x000030B4, 0xFFFFFFFF },
+	{ 0x4024, 0x30800C10, 0x3080090C, 0xFFFFFFFF },
+	{ 0x4028, 0x02D000C1, 0x021C00C1, 0xFFFFFFFF },
+	{ 0x402C, 0x02D002D0, 0x021C021C, 0xFFFFFFFF },
+	{ 0x4030, 0x020001B4, 0x020001B4, 0xFFFFFFFF },
+	{ 0x4034, 0x0020158B, 0x002012D7, 0xFFFFFFFF },
+	{ 0x4038, 0x000A000C, 0x0007000C, 0xFFFFFFFF },
+	{ 0x403C, 0x00800066, 0x00800087, 0xFFFFFFFF },
+	{ 0x4040, 0x180010F0, 0x180010F0, 0xFFFFFFFF },
+	{ 0x4058, 0x00000102, 0x00000102, 0x0000FFFF },
+	{ 0x406C, 0x1AB62AF6, 0x1AB62AF6, 0xFFFFFFFF },
+	{ 0x4070, 0x2B342B74, 0x2B342B74, 0xFFFFFFFF },
+	{ 0x4074, 0x3B746BF4, 0x3B746BF4, 0xFFFFFFFF },
+	{ 0x5000, 0x00000228, 0x00000228, 0xFFFFFFFF },
+	{ 0x500C, 0x000030F0, 0x000030B4, 0xFFFFFFFF },
+	{ 0x5024, 0x30800C10, 0x3080090C, 0xFFFFFFFF },
+	{ 0x5028, 0x02D000C1, 0x021C00C1, 0xFFFFFFFF },
+	{ 0x502C, 0x02D002D0, 0x021C021C, 0xFFFFFFFF },
+	{ 0x5030, 0x020001B4, 0x020001B4, 0xFFFFFFFF },
+	{ 0x5034, 0x0020158B, 0x002012D7, 0xFFFFFFFF },
+	{ 0x5038, 0x000A000C, 0x0007000C, 0xFFFFFFFF },
+	{ 0x503C, 0x00800066, 0x00800087, 0xFFFFFFFF },
+	{ 0x5040, 0x180010F0, 0x180010F0, 0xFFFFFFFF },
+	{ 0x5058, 0x00000102, 0x00000102, 0x0000FFFF },
+	{ 0x506C, 0x1AB62AF6, 0x1AB62AF6, 0xFFFFFFFF },
+	{ 0x5070, 0x2B342B74, 0x2B342B74, 0xFFFFFFFF },
+	{ 0x5074, 0x3B746BF4, 0x3B746BF4, 0xFFFFFFFF },
+	{ 0x0120, 0x0C1000F0, 0x090C00B4, 0xFFFFFFFF },  /* OUTFIFO_SIZE_CONTROL_0 */
+	{ 0x012C, 0x00000005, 0x00000005, 0x00000007 },  /* OUTFIFO_TH_CONTROL_0 */
+	{ 0x0124, 0x000000F0, 0x000000B4, 0xFFFFFFFF },  /* OUTFIFO_SIZE_CONTROL_1 */
+	{ 0x0128, 0x00C100F0, 0x00C100B4, 0xFFFFFFFF },  /* OUTFIFO_SIZE_CONTROL_2 */
+};
+
+bool
+IOMobileFramebuffer::modeSetC2s(void)
+{
+	const uint32_t width = 1080, height = 2316, nh = 3088;
+	const bool hs = fModeAsk == 1;
+	const struct { uint32_t off, native, fhd, mask; } dsim[] = {
+		{ DSIM_THRESHOLD_R,       480,                 360,                   0xffffffffu },
+		{ DSIM_RESOL_R,           (nh << 16) | 480,    (height << 16) | 360,  (0x1fffu << 16) | 0x1fffu },
+		{ DSIM_NUM_OF_TRANSFER_R, nh,                  height,                0xffffffffu },
+		{ DSIM_SLICE01_R,         (720u << 16) | 720,  (540u << 16) | 540,    0xffffffffu },
+	};
+	uint8_t id[3] = { 0 };
+	bool ok = true;
+	uint32_t trig, global, lpOld, lpNew;
+	uint64_t began, limit;
+
+	if (fModeAsk != 1 && fModeAsk != 2) {
+		fbSay("fb_mode: c2s has 1 (1080x2316 at 120 Hz) and 2 (1080x2316 at 60 Hz) only\n");
+		return false;
+	}
+	if (fDsim == NULL) {
+		fDsim = (volatile uint8_t *) ml_io_map((vm_offset_t) DSIM0_PHYS, 0x1000);
+	}
+	if (fDsim == NULL || fDecon == NULL) {
+		fbSay("fb_mode: DSIM or DECON not mapped: stays 1440x3088 at 60 Hz\n");
+		return false;
+	}
+	for (unsigned i = 0; i < sizeof(dsim) / sizeof(dsim[0]); i++) {
+		uint32_t v = dpuRead(fDsim, dsim[i].off) & dsim[i].mask;
+
+		if (v != (dsim[i].native & dsim[i].mask)) {
+			fbSay("fb_mode: DSIM %#x reads %#x, not the native %#x: nothing written\n", dsim[i].off, v, dsim[i].native);
+			ok = false;
+		}
+	}
+	for (unsigned i = 0; i < sizeof(kC2sDecon) / sizeof(kC2sDecon[0]); i++) {
+		uint32_t v = dpuRead(fDecon, kC2sDecon[i].off) & kC2sDecon[i].mask;
+
+		if (v != (kC2sDecon[i].native & kC2sDecon[i].mask)) {
+			fbSay("fb_mode: DECON %#x reads %#x, not the native %#x: nothing written\n", kC2sDecon[i].off, v,
+			    kC2sDecon[i].native);
+			ok = false;
+		}
+	}
+	if (fWin < 0 || fWin > 5 || dpuRead(fDecon, 0x100C + 0x30 * (uint32_t) fWin) != (((nh - 1) << 16) | 1439u)) {
+		fbSay("fb_mode: window %d does not end at 1439,%u (%#x): nothing written\n", fWin, nh - 1,
+		    fWin >= 0 && fWin <= 5 ? dpuRead(fDecon, 0x100C + 0x30 * (uint32_t) fWin) : 0);
+		ok = false;
+	}
+	lpOld = dpuRead(fDsim, DSIM_UNDERRUN_CTRL_R) & 0xffffu;
+	lpNew = (uint32_t) (((uint64_t) lpOld * 7766 + 5324 / 2) / 5324);
+	if (lpOld == 0 || lpNew > 0xffffu) {
+		fbSay("fb_mode: DSIM underrun reference %#x: nothing written\n", lpOld);
+		ok = false;
+	}
+	if (!ok) {
+		return false;
+	}
+	{
+		static const uint8_t keyOn[] = { 0xF0, 0x5A, 0x5A }, keyOff[] = { 0xF0, 0xA5, 0xA5 };
+
+		fDsimReads = true;
+		(void) dsimWrite(keyOn, sizeof(keyOn));
+		if (dsimRead(0x04, id, 3) != 3) {
+			(void) dsimWrite(keyOff, sizeof(keyOff));
+			fbSay("fb_mode: the panel's ID did not come: nothing written\n");
+			return false;
+		}
+		(void) dsimWrite(keyOff, sizeof(keyOff));
+	}
+	if (id[0] != 0x81 || id[1] != 0x04 || id[2] < 0x52) {
+		fbSay("fb_mode: panel ID %02x %02x %02x is not a rev52+ canvas2: nothing written\n", id[0], id[1], id[2]);
+		return false;
+	}
+	fbSay("fb_mode: c2s panel ID %02x %02x %02x: to %ux%u at %u Hz (underrun ref %#x -> %#x)\n", id[0], id[1], id[2],
+	    width, height, hs ? 120 : 60, lpOld, lpNew);
+
+	nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &limit);
+	began = mach_absolute_time();
+	while (dpuRead(fDecon, DECON_SHADOW_UPDATE) != 0 && mach_absolute_time() - began < limit) {
+		delay(50);
+	}
+	trig = dpuRead(fDecon, DECON_TRIG_CONTROL);
+	dpuWrite(fDecon, DECON_TRIG_CONTROL, trig | DECON_TRIG_MASK);
+	began = mach_absolute_time();
+	while (!((global = dpuRead(fDecon, DECON_GLOBAL_CONTROL)) & DECON_GLOBAL_IDLE) && mach_absolute_time() - began < limit) {
+		delay(50);
+	}
+	if (!(global & DECON_GLOBAL_IDLE)) {
+		dpuWrite(fDecon, DECON_TRIG_CONTROL, trig);
+		fbSay("fb_mode: DECON not idle in 100 ms (global %#x): nothing written\n", global);
+		return false;
+	}
+
+	/* the panel: display_mode_cmdtbl for 1080x2316 (120HS: with the rev52+ set_fps_param_seq subset) */
+	{
+		static const uint8_t key1On[] = { 0x9F, 0xA5, 0xA5 }, key2On[] = { 0xF0, 0x5A, 0x5A };
+		static const uint8_t key2Off[] = { 0xF0, 0xA5, 0xA5 }, key1Off[] = { 0x9F, 0x5A, 0x5A };
+		static const uint8_t dsc[] = { 0x01 };
+		static const uint8_t caset[] = { 0x2A, 0x00, 0x00, 0x04, 0x37 }, paset[] = { 0x2B, 0x00, 0x00, 0x09, 0x0B };
+		static const uint8_t scaler[] = { 0xBA, 0x02 };
+		static const uint8_t osc[] = { 0xF2, 0xC1, 0xB4, 0x04, 0x00, 0x01, 0x20, 0x00, 0x10, 0x10, 0x00, 0x14, 0xBC,
+		    0x20, 0x00, 0x10, 0x10, 0x00 };
+		static const uint8_t oscSel[] = { 0x6A, 0x21, 0x0F };                  /* @0x12 */
+		static const uint8_t vttNs[] = { 0xB1, 0x0C, 0x60 }, vttHs[] = { 0xB1, 0x0C, 0x40 };   /* @0x2B,0x3D / @0x43,0x55 */
+		static const uint8_t vfpOptNs[] = { 0xB1, 0x0C, 0x22 }, vfpOptHs[] = { 0xB1, 0x0C, 0x02 }; /* @0x3F / @0x57 */
+		static const uint8_t fps[] = { 0x60, 0x08, 0x00 }, gammaUpdate[] = { 0xF7, 0x0F };
+
+		ok = panelWriteAt(key1On, sizeof(key1On), 0) && panelWriteAt(key2On, sizeof(key2On), 0);
+		IOSleep(17);                                                    /* Samsung: wait 1 vsync */
+		ok = ok && dsimPacket(DSI_DSC_PRA, dsc, 1) && dsimPacket(DSI_DSC_PPS, kPpsC2sFhd, sizeof(kPpsC2sFhd)) &&
+		    panelWriteAt(caset, sizeof(caset), 0) && panelWriteAt(paset, sizeof(paset), 0) &&
+		    panelWriteAt(scaler, sizeof(scaler), 0) && (!hs || (
+		    panelWriteAt(osc, sizeof(osc), 0) && panelWriteAt(oscSel, sizeof(oscSel), 0x12) &&
+		    panelWriteAt(vttNs, sizeof(vttNs), 0x2B) && panelWriteAt(vttNs, sizeof(vttNs), 0x3D) &&
+		    panelWriteAt(vttHs, sizeof(vttHs), 0x43) && panelWriteAt(vttHs, sizeof(vttHs), 0x55) &&
+		    panelWriteAt(vfpOptNs, sizeof(vfpOptNs), 0x3F) && panelWriteAt(vfpOptHs, sizeof(vfpOptHs), 0x57) &&
+		    panelWriteAt(fps, sizeof(fps), 0))) && panelWriteAt(gammaUpdate, sizeof(gammaUpdate), 0) &&
+		    panelWriteAt(key2Off, sizeof(key2Off), 0) && panelWriteAt(key1Off, sizeof(key1Off), 0);
+		if (!ok) {
+			fbSay("fb_mode: a panel command did not go out (FIFO %#x): the panel may be half-switched\n",
+			    dpuRead(fDsim, DSIM_FIFOCTRL));
+		}
+	}
+	for (unsigned i = 0; i < sizeof(dsim) / sizeof(dsim[0]); i++) {
+		dpuWrite(fDsim, dsim[i].off, (dpuRead(fDsim, dsim[i].off) & ~dsim[i].mask) | (dsim[i].fhd & dsim[i].mask));
+	}
+	dpuWrite(fDsim, DSIM_UNDERRUN_CTRL_R, (dpuRead(fDsim, DSIM_UNDERRUN_CTRL_R) & ~0xffffu) | lpNew);
+	for (unsigned i = 0; i < sizeof(kC2sDecon) / sizeof(kC2sDecon[0]); i++) {
+		dpuWrite(fDecon, kC2sDecon[i].off,
+		    (dpuRead(fDecon, kC2sDecon[i].off) & ~kC2sDecon[i].mask) | (kC2sDecon[i].fhd & kC2sDecon[i].mask));
+	}
+	if (gBootPic && !gBootPicDone && !fScalerOn && fBase != NULL && fRowBytes >= 1440 * 4) {
+		gBootPicDone = true;
+		bootPictureScale(fBase, fRowBytes, 1440, nh, width, height);
+	}
+	dpuWrite(fDecon, 0x100C + 0x30 * (uint32_t) fWin, ((height - 1) << 16) | (width - 1));       /* WIN_END_POSITION */
+	{
+		volatile uint8_t * dppS = (volatile uint8_t *) ml_io_map((vm_offset_t) (DPU_DPP_PHYS + 0x1000ULL * (fScanCh + 1)), 0x1000);
+
+		if (fDma != NULL) {
+			dpuWrite(fDma, IDMA_IMG_SIZE_REG, (height << 16) | width);
+		}
+		if (dppS != NULL) {
+			dpuWrite(dppS, DPP_IMG_SIZE_REG, (height << 16) | width);
+			dpuWrite(dppS, DPP_SCALED_IMG_SIZE_REG, (height << 16) | width);
+		}
+		if (fScalerReady && fDpp5 != NULL) {
+			dpuWrite(fDpp5, DPP_SCALED_IMG_SIZE_REG, (height << 16) | width);
+			dpuWrite(fDpp5, DPP_MAIN_H_RATIO_REG, (uint32_t) (((uint64_t) fWidth << 20) / width));
+			dpuWrite(fDpp5, DPP_MAIN_V_RATIO_REG, (uint32_t) (((uint64_t) fHeight << 20) / height));
+		}
+	}
+	dpuWrite(fDecon, DECON_SHADOW_UPDATE, DECON_SHADOW_GLOBAL | (1u << fWin));
+	dpuWrite(fDecon, DECON_TRIG_CONTROL, trig);
+	fPanelWidth = width;
+	fPanelHeight = height;
+	if (gWarmOn) dpuWrite(fDecon, 0x2004, (height << 16) | width);
+	gModeHz = hs ? 120 : 60;
+	publishModes();
+	messageClients(kIOMessageServicePropertyChange);
+	fbSay("fb_mode: %ux%u at %u Hz set (panel commands %s); DSIM RESOL %#x THRESHOLD %u SLICE01 %#x underrun %#x\n",
+	    width, height, gModeHz, ok ? "all sent" : "NOT ALL SENT", dpuRead(fDsim, DSIM_RESOL_R), dpuRead(fDsim, DSIM_THRESHOLD_R),
+	    dpuRead(fDsim, DSIM_SLICE01_R), dpuRead(fDsim, DSIM_UNDERRUN_CTRL_R));
 	return ok;
 }
 

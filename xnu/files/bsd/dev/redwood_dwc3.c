@@ -140,6 +140,7 @@
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
+#include <sys/redwood_dbgport.h>
 #include <sys/errno.h>
 #include <sys/param.h>
 #include <sys/sysctl.h>
@@ -460,6 +461,12 @@ con(const char *format, ...)
 	vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
 	loader_log_line(line);
+}
+
+static void
+con_poke(const char *s)
+{
+	con("poke: %s\n", s);
 }
 
 static void
@@ -1762,7 +1769,7 @@ console(char *line)
 		    "[PORT [PATH]] (a TCP connection and an HTTP GET, the bytes back), wifi stat (en0's frames by size and kind, IP, UDP "
 		    "and TCP counts), wifi names [off] (DNS questions and answers, TCP connections, as they come), touch X Y "
 		    "[X2 Y2 [MS]] (a tap or a swipe, in thousandths of the screen), button lock|home|up|down (a press), usb [restart | "
-		    "drop MS | unplug MS | muic MS | vbus MS | watch on|off] (the link and the cable), return (end the run)\n");
+		    "drop MS | unplug MS | muic MS | vbus MS | watch on|off] (the link and the cable), poke CMD (kern.redwood.poke: poke help), return (end the run)\n");
 	} else if (strcmp(line, "stat") == 0) {
 		con("usb: %s, %s speed, %llu resets, %llu requests (%llu stalled), %llu bytes sent, %llu received, %u lost, %llu events, "
 		    "%llu shots, %llu restarts\n", usb_state, high_speed ? "high" : "full", n_resets, n_setups, n_stalls, n_in, n_out,
@@ -1825,6 +1832,8 @@ console(char *line)
 		redwood_bt_console(arg);
 	} else if (strcmp(line, "ufs") == 0) {
 		redwood_ufs_summary("asked on the USB console", 1);
+	} else if (strcmp(line, "poke") == 0) {
+		redwood_dbgport_console(arg, con_poke);
 	} else if (strcmp(line, "return") == 0) {
 		con("usb: ending the run: the loader will restart the phone\n");
 		want_return = true;     /* done by tick() once this event is handled and the controller let go */

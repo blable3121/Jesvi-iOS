@@ -449,6 +449,27 @@ run(const char *line)
 	}
 }
 
+void
+redwood_dbgport_console(const char *line, void (*say)(const char *line))
+{
+	char piece[256];
+	const char *p, *e;
+
+	lck_mtx_lock(&dbgport_mtx);
+	run(line);
+	for (p = out_buf; *p != 0; p = *e ? e + 1 : e) {
+		size_t n;
+
+		for (e = p; *e != 0 && *e != '\n'; e++) {
+		}
+		n = (size_t)(e - p) < sizeof(piece) - 1 ? (size_t)(e - p) : sizeof(piece) - 1;
+		memcpy(piece, p, n);
+		piece[n] = 0;
+		say(piece);
+	}
+	lck_mtx_unlock(&dbgport_mtx);
+}
+
 static int
 poke_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {

@@ -10,4 +10,6 @@
 
 typedef void (*redwood_dbgport_fn)(const uint64_t *v, unsigned n, char *out, size_t cap);
 int redwood_dbgport_add(const char *name, const char *help, redwood_dbgport_fn fn);
+/* the USB console's "poke CMD": the same as kern.redwood.poke, the answer line by line to say() */
+void redwood_dbgport_console(const char *line, void (*say)(const char *line));
 #endif
