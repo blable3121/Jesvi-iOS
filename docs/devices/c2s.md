@@ -34,6 +34,6 @@ order of `list-scen` (bus scenarios); the 64-byte Samsung header differs, so c2s
 - **Data volume:** userdata is LBA 3129344, 59343872 blocks of 4096 (256 GB model), not the S20+'s 2850304/28382208,
   so the kernel refused writes and the HFS data volume did not mount. Boot-arg `ufs_data=3129344:59343872`.
 - **Screen:** the panel is 1440x3088 (S-Boot's window ends at 1439,3087); Mu-y2s reports 1440x3200. Boot-args
-  `panel_height=3088` (loader) and `fb_scaler=0 fb_mode=0` (the scaler path assumes 1440x3200).
+  `fb_panel_h=3088` (kernel framebuffer) and `fb_scaler=0 fb_mode=0` (the scaler path assumes 1440x3200).
 - **USB gadget:** enumerates only when Log access started the controller first; Windows reports a device-descriptor
   failure (also with `usb_gadget_fs=1`). Not solved.

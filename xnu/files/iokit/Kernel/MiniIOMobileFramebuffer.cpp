@@ -470,6 +470,11 @@ static uint8_t  gFBCalls[128];          /* how many calls of each selector were 
 static TUNABLE(uint32_t, gFBWidth, "fbwidth", kFBDefaultWidth);
 static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBDefaultHeight);
 /*
+ * fb_panel_h=N: the panel shows fewer rows than the boot framebuffer has (Note20 Ultra, c2s: Mu-y2s's
+ * 1440x3200 on a 1440x3088 panel, S-Boot's window ends at row 3087). Frames are drawn into the top N rows.
+ */
+static TUNABLE(uint32_t, gPanelHeight, "fb_panel_h", 0);
+/*
  * Boot-arg fbscale=2: the same 375 x 812 points drawn at two pixels a point instead of three.
  * Everything that is drawn is drawn by the processor, and this is 2.25 times fewer pixels to
  * draw; the picture is then enlarged to the panel and is that much less sharp.
@@ -1006,6 +1011,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	fBase = (uint8_t *) vinfo.v_baseaddr;
 	fPanelWidth = vinfo.v_width;
 	fPanelHeight = vinfo.v_height;
+	if (gPanelHeight != 0 && gPanelHeight < fPanelHeight) {
+		fPanelHeight = gPanelHeight;
+	}
 	fRowBytes = vinfo.v_rowbytes;
 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
