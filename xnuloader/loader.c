@@ -6762,6 +6762,10 @@ efi_main(efi_handle image, efi_system_table *st)
 			bootui = 0;
 			screen_quiet = 0;
 		}
+		/* c2s bring-up: "logaccess=1" opens the menu's Log access at every start (no volume key, no run) */
+		if (starts_with(c, "logaccess=1") && (c == pi.cmdline || c[-1] == ' ')) {
+			y2s_want_log_access = 1;
+		}
 	}
 	if (have_payload && pi.devmode) {
 		bootui = 0;             /* dev mode (x1slte.sh DEVMODE=1): the HackiOS menu with its countdown, and the text */
