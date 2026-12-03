@@ -3706,6 +3706,19 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		ba->video.v_rowBytes = SCREEN.stride;
 		ba->video.v_width = SCREEN.width;
 		ba->video.v_height = SCREEN.height;
+		/*
+		 * panel_height=N: the panel shows fewer rows than the firmware's framebuffer has (Note20 Ultra, c2s:
+		 * Mu-y2s's 1440x3200 on a 1440x3088 panel; S-Boot's window ends at row 3087). The kernel draws N rows.
+		 */
+		for (const char *c = pi.cmdline; *c; c++) {
+			if (starts_with(c, "panel_height=") && (c == pi.cmdline || c[-1] == ' ')) {
+				uint64_t h = parse_number(c + 13, 10);
+				if (h != 0 && h < SCREEN.height) {
+					ba->video.v_height = h;
+				}
+				break;
+			}
+		}
 		ba->video.v_depth = 32;
 	}
 	/*

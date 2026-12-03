@@ -24,3 +24,16 @@ Differences from z3s that need proof on the phone: panel height (3088 vs 3200) i
 framebuffer, super size (larger: offsets taken from y2s still fit), S Pen (not driven).
 Stock N986B boot DT table: SHA-256 30c57690... (340952 bytes). Its FDT differs from the shared S20 tree only in the
 order of `list-scen` (bus scenarios); the 64-byte Samsung header differs, so c2s builds use their own stock DTBH.
+
+## Bring-up findings (2026-12-03, N986BXXSIHYH3)
+
+- **UEFI storage:** a UFS read straight into 0xff000000 fails, and Mu's UfsDxe never clears a failed transfer, so every
+  later read and write fails too. The loader now reads only through its own `ufs_buffer` (Y2S_LOG_FLASH builds).
+- **Kernel:** boots on core 0 through arm_init, the UFS driver, touch power, charger and USB gadget, mounts the root
+  and starts `launchd` (log returned with `loader_return_after=45`).
+- **Data volume:** userdata is LBA 3129344, 59343872 blocks of 4096 (256 GB model), not the S20+'s 2850304/28382208,
+  so the kernel refused writes and the HFS data volume did not mount. Boot-arg `ufs_data=3129344:59343872`.
+- **Screen:** the panel is 1440x3088 (S-Boot's window ends at 1439,3087); Mu-y2s reports 1440x3200. Boot-args
+  `panel_height=3088` (loader) and `fb_scaler=0 fb_mode=0` (the scaler path assumes 1440x3200).
+- **USB gadget:** enumerates only when Log access started the controller first; Windows reports a device-descriptor
+  failure (also with `usb_gadget_fs=1`). Not solved.

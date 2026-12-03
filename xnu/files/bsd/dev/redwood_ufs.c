@@ -92,6 +92,12 @@ extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);   /* osfmk/arm
  */
 #define UFS_Y2S_DATA_FIRST   2850304ULL
 #define UFS_Y2S_DATA_BLOCKS  28382208ULL
+/*
+ * Another phone on this image path has its own userdata (the Note20 Ultra, c2s: LBA 3129344, 59343872 blocks):
+ * boot-arg ufs_data=FIRST:BLOCKS (4096-byte blocks of LUN 0) says where it is; without it, the S20+'s above.
+ */
+static uint64_t ufs_data_first = UFS_Y2S_DATA_FIRST;
+static uint64_t ufs_data_blocks = UFS_Y2S_DATA_BLOCKS;
 #define UFS_Y2S_STORE_FIRST  16384ULL                  /* the partition's blocks: 64 MiB in */
 #define UFS_Y2S_STORE_BLOCKS 1048576ULL                /* 4 GiB */
 
@@ -2296,6 +2302,18 @@ redwood_ufs_init(void)
 		int all = 0;
 		bool have_win = PE_parse_boot_arg_str("ufs_win", win, sizeof(win)) && win[0] != 0;
 		(void)PE_parse_boot_argn("ufs_userdata_all", &all, sizeof(all));
+		char data[64] = { 0 };
+		if (PE_parse_boot_arg_str("ufs_data", data, sizeof(data)) && data[0] != 0) {
+			char *p = data;
+			uint64_t first = strtoq(p, &p, 0), blocks = 0;
+			if (*p == ':') {
+				blocks = strtoq(p + 1, NULL, 0);
+			}
+			if (first != 0 && blocks != 0) {
+				ufs_data_first = first;
+				ufs_data_blocks = blocks;
+			}
+		}
 		if (have_win) {
 			char *p = win;
 			win_first = strtoq(p, &p, 0);
@@ -2308,19 +2326,19 @@ redwood_ufs_init(void)
 			why = "there is no userdata";
 		} else if (!ufs_native_on || ufs_lun[i] != 0) {
 			why = "it is not read by this kernel's own driver, on LUN 0";
-		} else if (ufs_page->part[i].start_lba != UFS_Y2S_DATA_FIRST || ufs_page->part[i].blocks != UFS_Y2S_DATA_BLOCKS ||
+		} else if (ufs_page->part[i].start_lba != ufs_data_first || ufs_page->part[i].blocks != ufs_data_blocks ||
 		    ufs_page->part[i].block_size != 4096) {
 			why = "it is not where, or the size, it was";
 		} else if (!have_win && all != 1) {
 			why = "no ufs_win=FIRST:BLOCKS given (the whole of userdata needs ufs_userdata_all=1)";
-		} else if (have_win && (win_blocks == 0 || win_first + win_blocks > UFS_Y2S_DATA_BLOCKS ||
+		} else if (have_win && (win_blocks == 0 || win_first + win_blocks > ufs_data_blocks ||
 		    win_first + win_blocks < win_first)) {
 			why = "ufs_win is empty or outside userdata";
 		} else if (have_win) {
-			if (!ufshc_set_write_window(0, UFS_Y2S_DATA_FIRST + win_first, win_blocks)) {
+			if (!ufshc_set_write_window(0, ufs_data_first + win_first, win_blocks)) {
 				why = "the driver took no window";
 			}
-		} else if (!ufshc_set_write_window(0, UFS_Y2S_DATA_FIRST, UFS_Y2S_DATA_BLOCKS)) {
+		} else if (!ufshc_set_write_window(0, ufs_data_first, ufs_data_blocks)) {
 			why = "the driver took no window";
 		}
 		if (why != NULL) {
@@ -2335,9 +2353,9 @@ redwood_ufs_init(void)
 		} else {
 			ufs_write_part = (int)i;
 			ufs_write_first = 0;
-			ufs_write_end = UFS_Y2S_DATA_BLOCKS;
+			ufs_write_end = ufs_data_blocks;
 			ufs_log("ufs: /dev/ufs_userdata and /dev/rufs_userdata take writes (iOS's data volume, %llu MB, "
-			    "ufs_userdata_all=1); everything else of the storage is read only\n", (UFS_Y2S_DATA_BLOCKS * 4096) >> 20);
+			    "ufs_userdata_all=1); everything else of the storage is read only\n", (ufs_data_blocks * 4096) >> 20);
 		}
 	}
 
@@ -2356,8 +2374,8 @@ redwood_ufs_init(void)
 			}
 		}
 		/* with ufs_win (IOS_DATA_GB in release.conf) the rest of userdata is not iOS's: leave it out of the capacity */
-		if (ufs_write_part >= 0 && ufs_write_end - ufs_write_first < UFS_Y2S_DATA_BLOCKS) {
-			total -= (UFS_Y2S_DATA_BLOCKS - (ufs_write_end - ufs_write_first)) * 4096ULL;
+		if (ufs_write_part >= 0 && ufs_write_end - ufs_write_first < ufs_data_blocks) {
+			total -= (ufs_data_blocks - (ufs_write_end - ufs_write_first)) * 4096ULL;
 		}
 		ufs_log("ufs: the storage: %llu MB in all, given to iOS as disk0\n", total >> 20);
 		RedwoodStorageReport(total);
