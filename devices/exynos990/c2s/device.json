@@ -32,7 +32,7 @@
     "kernel_offset": 33554432,
     "kernel_max_bytes": 20971520,
     "root_offset": 54525952,
-    "super_log_offset": 8975810560
+    "super_log_offset": 9717153792
   },
   "evidence": "docs/devices/c2s.md",
   "splash_partition_bytes": 8388608
