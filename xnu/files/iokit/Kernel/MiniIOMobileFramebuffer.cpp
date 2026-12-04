@@ -2367,12 +2367,23 @@ IOMobileFramebuffer::blSend(uint32_t dbv, uint32_t aor, const uint8_t *gamma, bo
 	bool ok;
 
 	if (panelIsC2s()) {
-		/* canvas2: 53 (HBM off; 0x28 = dimming between steps), 51 DBV; no AOR, no gamma, no key needed */
+		/*
+		 * canvas2 (Samsung's set_bl_cmdtbl): keys 1 and 2 on, 53 (0x28 = dimming between steps), 51 DBV,
+		 * F7 0F (gamma update: without it the panel keeps the old level), keys off. Tested by hand 2026-12-03.
+		 */
+		const uint8_t k1on[] = { 0x9f, 0xa5, 0xa5 }, k2on[] = { 0xf0, 0x5a, 0x5a };
+		const uint8_t k2off[] = { 0xf0, 0xa5, 0xa5 }, k1off[] = { 0x9f, 0x5a, 0x5a };
 		const uint8_t hbm[] = { 0x53, (uint8_t) (gDim && smooth ? 0x28 : 0x20) };
 		const uint8_t wrdisbv[] = { 0x51, (uint8_t) (dbv >> 8 & 0x03), (uint8_t) (dbv & 0xff) };
+		const uint8_t update[] = { 0xf7, 0x0f };
+		bool done;
 
 		(void) gamma;
-		return dsimWrite(hbm, sizeof(hbm)) && dsimWrite(wrdisbv, sizeof(wrdisbv));
+		done = dsimWrite(k1on, sizeof(k1on)) && dsimWrite(k2on, sizeof(k2on)) && dsimWrite(hbm, sizeof(hbm)) &&
+		    dsimWrite(wrdisbv, sizeof(wrdisbv)) && dsimWrite(update, sizeof(update));
+		(void) dsimWrite(k2off, sizeof(k2off));
+		(void) dsimWrite(k1off, sizeof(k1off));
+		return done;
 	}
 	ok = dsimWrite(keyOn, sizeof(keyOn));
 	if (gamma != NULL) {
