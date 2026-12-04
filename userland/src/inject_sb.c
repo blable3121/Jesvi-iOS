@@ -580,10 +580,37 @@ setup_activation_state(id self, __unused SEL selector)
 
 /* -[SBSetupManager _setSetupRequiredReason:]: 0 = no need for the setup assistant */
 static void (*original_set_setup_required_reason)(id self, SEL selector, long reason);
+static bool boot_arg_is_set(const char *word);
+
+/*
+ * oobe=1 among the boot-args (c2s, 2026-12-03): the setup assistant ("hello") is let through, to look at. At every
+ * SpringBoard start purplebuddy's preferences are put back to "not set up" (the shipped ones say SetupDone and
+ * ForceNoBuddy), and SpringBoard's reason is passed on as iOS gives it. Without oobe=1: as before.
+ */
+static bool oobe;
+
+static void
+oobe_reset_setup(void)
+{
+	CFStringRef app = CFSTR("com.apple.purplebuddy");
+
+	CFPreferencesSetValue(CFSTR("SetupDone"), kCFBooleanFalse, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSetValue(CFSTR("ForceNoBuddy"), kCFBooleanFalse, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSetValue(CFSTR("SetupState"), NULL, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSetValue(CFSTR("SetupLastExit"), NULL, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSetValue(CFSTR("SetupFinishedAllSteps"), NULL, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSynchronize(app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	say("redwood: oobe=1: purplebuddy set back to not set up; the setup assistant is let through\n");
+}
 
 static void
 set_setup_required_reason(id self, SEL selector, long reason)
 {
+	if (oobe) {
+		say("redwood: SpringBoard wants the setup assistant (reason %ld); oobe=1: let through\n", reason);
+		original_set_setup_required_reason(self, selector, reason);
+		return;
+	}
 	if (reason != 0) {
 		say("redwood: SpringBoard wants the setup assistant (reason %ld); not here\n", reason);
 	}
@@ -1708,6 +1735,10 @@ redwood_springboard_init(void)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	activation = replace_method("SBLockdownManager", "_setupActivationState", 0x1c4bc8dfcUL, (IMP)setup_activation_state);
+	oobe = boot_arg_is_set("oobe=1");
+	if (oobe) {
+		oobe_reset_setup();
+	}
 	_dyld_register_func_for_add_image(image_added);         /* Siri's orb, whose framework comes late */
 	original_set_setup_required_reason = (void (*)(id, SEL, long))replace_method("SBSetupManager",
 	    "_setSetupRequiredReason:", 0x1c4cdd3a4UL, (IMP)set_setup_required_reason);
