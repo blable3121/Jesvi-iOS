@@ -176,6 +176,7 @@ redwood_dsay(const char *format, ...)
 		return 0;
 	}
 	printf("%s", line);
+	loader_log_line(line);          /* printf alone never reaches the loader's log, so the USB console (c2s, 2026-12-04) */
 	n = strlen(line);
 	if (n > 0 && line[n - 1] == '\n') {
 		line[n - 1] = 0;
