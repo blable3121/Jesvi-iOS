@@ -56,6 +56,7 @@ void dbg_fb_cal(const uint64_t * v, unsigned n, char * out, size_t cap);
 void dbg_fb_factory(const uint64_t *v, unsigned n, char *out, size_t cap);
 void dbg_fb_warm(const uint64_t *v, unsigned n, char *out, size_t cap);
 void dbg_fb_aod(const uint64_t *v, unsigned n, char *out, size_t cap);
+void dbg_fb_dcs(const uint64_t *v, unsigned n, char *out, size_t cap);
 }
 class IOMobileFramebuffer;
 static IOMobileFramebuffer * gFbLive;           /* the one framebuffer, for fb.mode */
@@ -356,6 +357,22 @@ static const uint16_t gPanelDBV[] = {
 };
 static_assert(sizeof(gPanelNits) / sizeof(gPanelNits[0]) == sizeof(gPanelDBV) / sizeof(gPanelDBV[0]), "one DBV per step");
 
+/*
+ * c2s (Note20 Ultra, fb_panel_h=3088): the S6E3HAC "canvas2" takes its brightness as standard DCS 51 (WRDISBV, 10 bits,
+ * 0x005..0x3FF over Samsung's 256 normal steps, 2..500 nits: canvas2_a3_s0_brt_table / canvas2_a3_s0_lum_tbl), with
+ * 53 (HBM off) -- not the hubble3's 6A/B1/CA, which on this panel are the oscillator and timing registers (6A at
+ * fb_bl=1 left the c2s screen black). Duplicate nits dropped.
+ */
+static const uint16_t gC2sNits[] = {
+	2, 3, 5, 6, 8, 9, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 26, 27, 29, 30, 32, 33, 34, 36, 37, 39, 40, 42, 43, 44, 46, 47, 49, 50, 52, 53, 54, 56, 57, 59, 60, 62, 63, 64, 66, 67, 69, 70, 71, 72, 74, 75, 77, 78, 80, 81, 82, 84, 85, 87, 88, 90, 91, 93, 94, 95, 97, 98, 100, 101, 103, 104, 105, 107, 108, 110, 111, 113, 114, 115, 116, 118, 119, 121, 122, 123, 125, 126, 128, 129, 131, 132, 133, 135, 136, 138, 139, 141, 142, 143, 145, 146, 148, 149, 151, 152, 153, 155, 156, 158, 159, 160, 162, 163, 164, 166, 167, 169, 170, 172, 173, 174, 176, 177, 179, 180, 182, 183, 185, 188, 190, 193, 195, 198, 200, 203, 205, 208, 210, 213, 215, 218, 220, 223, 225, 228, 230, 233, 235, 238, 241, 243, 246, 248, 251, 253, 256, 258, 261, 263, 265, 268, 270, 273, 275, 278, 280, 283, 285, 288, 290, 293, 295, 298, 300, 303, 305, 308, 310, 313, 315, 318, 320, 323, 325, 328, 330, 333, 335, 338, 340, 342, 345, 348, 350, 353, 355, 358, 360, 363, 365, 368, 370, 373, 375, 378, 380, 383, 385, 388, 390, 393, 395, 398, 400, 403, 405, 408, 410, 413, 415, 418, 420, 422, 425, 427, 430, 432, 435, 437, 440, 442, 445, 447, 450, 453, 455, 458, 460, 463, 465, 468, 470, 473, 475, 478, 480, 483, 485, 488, 490, 493, 495, 498, 500,
+};
+static const uint16_t gC2sDBV[] = {
+	0x005, 0x005, 0x009, 0x009, 0x00A, 0x00A, 0x00E, 0x00E, 0x013, 0x013, 0x014, 0x014, 0x017, 0x017, 0x01A, 0x01B, 0x01D, 0x01F, 0x021, 0x024, 0x026, 0x028, 0x02A, 0x02C, 0x02E, 0x031, 0x033, 0x035, 0x038, 0x03A, 0x03C, 0x03F, 0x041, 0x044, 0x046, 0x049, 0x04B, 0x04E, 0x050, 0x053, 0x055, 0x058, 0x05B, 0x05D, 0x060, 0x063, 0x065, 0x068, 0x06B, 0x06E, 0x070, 0x073, 0x076, 0x079, 0x07C, 0x07F, 0x082, 0x084, 0x087, 0x08A, 0x08D, 0x090, 0x093, 0x096, 0x099, 0x09C, 0x09F, 0x0A2, 0x0A5, 0x0A8, 0x0AB, 0x0AE, 0x0B2, 0x0B5, 0x0B8, 0x0BB, 0x0BE, 0x0C1, 0x0C5, 0x0C8, 0x0CB, 0x0CE, 0x0D1, 0x0D5, 0x0D8, 0x0DB, 0x0DE, 0x0E2, 0x0E5, 0x0E8, 0x0EC, 0x0EF, 0x0F2, 0x0F6, 0x0F9, 0x0FC, 0x100, 0x103, 0x107, 0x10A, 0x10E, 0x111, 0x114, 0x118, 0x11B, 0x11F, 0x122, 0x126, 0x129, 0x12D, 0x130, 0x134, 0x138, 0x13B, 0x13F, 0x142, 0x146, 0x149, 0x14D, 0x151, 0x154, 0x158, 0x15C, 0x15F, 0x163, 0x167, 0x16A, 0x16E, 0x172, 0x175, 0x179, 0x17D, 0x181, 0x184, 0x188, 0x18C, 0x190, 0x193, 0x197, 0x19B, 0x19F, 0x1A3, 0x1A6, 0x1AA, 0x1AE, 0x1B2, 0x1B6, 0x1BA, 0x1BD, 0x1C1, 0x1C5, 0x1C9, 0x1CD, 0x1D1, 0x1D5, 0x1D9, 0x1DD, 0x1E1, 0x1E4, 0x1E8, 0x1EC, 0x1EC, 0x1F0, 0x1F3, 0x1F7, 0x1FB, 0x1FF, 0x203, 0x207, 0x20A, 0x20E, 0x212, 0x216, 0x21A, 0x21E, 0x222, 0x226, 0x229, 0x22D, 0x231, 0x235, 0x239, 0x23D, 0x241, 0x245, 0x249, 0x24D, 0x251, 0x255, 0x259, 0x25D, 0x261, 0x265, 0x269, 0x26D, 0x271, 0x275, 0x279, 0x27D, 0x281, 0x285, 0x289, 0x28D, 0x291, 0x295, 0x29A, 0x29E, 0x2A2, 0x2A6, 0x2AA, 0x2AE, 0x2B2, 0x2B6, 0x2BA, 0x2BF, 0x2C3, 0x2C7, 0x2C9, 0x2D1, 0x2D9, 0x2E1, 0x2EA, 0x2F2, 0x2FA, 0x302, 0x30A, 0x312, 0x31B, 0x323, 0x32B, 0x333, 0x33B, 0x343, 0x34B, 0x354, 0x35C, 0x364, 0x36C, 0x374, 0x37C, 0x385, 0x38D, 0x395, 0x39D, 0x3A5, 0x3AD, 0x3B6, 0x3BE, 0x3C6, 0x3CE, 0x3D6, 0x3DE, 0x3E6, 0x3EF, 0x3F7, 0x3FF,
+};
+static_assert(sizeof(gC2sNits) / sizeof(gC2sNits[0]) == sizeof(gC2sDBV) / sizeof(gC2sDBV[0]), "one DBV per step");
+static inline bool
+panelIsC2s(void);
+
 #include "MiniIOMobileFramebufferCalibration.h"
 static TUNABLE(uint32_t, gFactoryAuto, "fb_cal", 1);      /* (on by default: user-verified 2026-11-07; checksum-gated) */
 static uint8_t gFactoryData[2][7392], gFactorySavedGamma[34];
@@ -474,6 +491,11 @@ static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBDefaultHeight);
  * 1440x3200 on a 1440x3088 panel, S-Boot's window ends at row 3087). Frames are drawn into the top N rows.
  */
 static TUNABLE(uint32_t, gPanelHeight, "fb_panel_h", 0);
+static inline bool
+panelIsC2s(void)
+{
+	return gPanelHeight == 3088;
+}
 /*
  * Boot-arg fbscale=2: the same 375 x 812 points drawn at two pixels a point instead of three.
  * Everything that is drawn is drawn by the processor, and this is 2.25 times fewer pixels to
@@ -1095,6 +1117,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	redwood_dbgport_add("fb.mode", "[1..4 [lpref]]: live mode (1=1080/120, 2=1080/60, 3=720/120, 4=720/60), "
 	    "with DECON's TE and frame counters over 100 ms before and after; no number: the counters now", dbg_fb_mode);
 	redwood_dbgport_add("fb.cal", "[address length]: read panel calibration SPI flash (JEDEC ID if no args; factory range 0xf0000..0xf8fff, max 128 bytes)", dbg_fb_cal);
+	redwood_dbgport_add("fb.dcs", "B0 [B1..]: one DCS write of these bytes to the panel (B0 0x100+REG N: read N bytes of REG)", dbg_fb_dcs);
 	redwood_dbgport_add("fb.aod", "[PCT]: Always-On Display level, PCT (10..60) % of the slider position, live", dbg_fb_aod);
 	redwood_dbgport_add("fb.warm", "[0|1]: optional mild software True Tone approximation, restore exact prior DQE state on disable", dbg_fb_warm);
 	redwood_dbgport_add("fb.factory", "[0|1]: factory gamma/AOR status, disable/restore, or load/enable verified normal and 120 Hz calibration", dbg_fb_factory);
@@ -2343,6 +2366,14 @@ IOMobileFramebuffer::blSend(uint32_t dbv, uint32_t aor, const uint8_t *gamma, bo
 	const uint8_t offRatio[] = { 0xB1, (uint8_t) (aor >> 8), (uint8_t) aor };
 	bool ok;
 
+	if (panelIsC2s()) {
+		/* canvas2: 53 (HBM off; 0x28 = dimming between steps), 51 DBV; no AOR, no gamma, no key needed */
+		const uint8_t hbm[] = { 0x53, (uint8_t) (gDim && smooth ? 0x28 : 0x20) };
+		const uint8_t wrdisbv[] = { 0x51, (uint8_t) (dbv >> 8 & 0x03), (uint8_t) (dbv & 0xff) };
+
+		(void) gamma;
+		return dsimWrite(hbm, sizeof(hbm)) && dsimWrite(wrdisbv, sizeof(wrdisbv));
+	}
 	ok = dsimWrite(keyOn, sizeof(keyOn));
 	if (gamma != NULL) {
 		uint8_t command[35] = { 0xCA };
@@ -2442,7 +2473,10 @@ IOMobileFramebuffer::displayPower(bool on)
 static uint32_t
 nitsToDBV(uint32_t level)
 {
-	const unsigned steps = sizeof(gPanelNits) / sizeof(gPanelNits[0]);
+	const bool c2s = panelIsC2s();
+	const uint16_t * gPanelNits = c2s ? ::gC2sNits : ::gPanelNits;
+	const uint16_t * gPanelDBV = c2s ? ::gC2sDBV : ::gPanelDBV;
+	const unsigned steps = c2s ? sizeof(::gC2sNits) / sizeof(::gC2sNits[0]) : sizeof(::gPanelNits) / sizeof(::gPanelNits[0]);
 	uint64_t milli = ((uint64_t) level * 1000) >> 16;
 
 	if (level == 0) {
@@ -5575,4 +5609,42 @@ dbg_fb_fade(const uint64_t * v, unsigned n, char * out, size_t cap)
 
 		snprintf(out + at, cap - at, "  (at least %u ms)\n", gOffFadeMs);
 	}
+}
+
+/* fb.dcs (c2s, 2026-12-04): a raw DCS write to the live panel, or a read (first number 0x100 + register, then a count) */
+extern "C" void
+dbg_fb_dcs(const uint64_t *v, unsigned n, char *out, size_t cap)
+{
+	IOMobileFramebuffer *fb = gFramebuffer;
+	uint8_t b[16];
+
+	if (fb == NULL || fb->fDsim == NULL || fb->fDsimLock == NULL || n == 0 || n > sizeof(b)) {
+		snprintf(out, cap, "fb.dcs: B0 [B1..] (up to 16 bytes), or 0x1RR N to read N bytes of register RR\n");
+		return;
+	}
+	if (v[0] >= 0x100 && v[0] <= 0x1ff) {
+		uint32_t count = n > 1 && v[1] >= 1 && v[1] <= sizeof(b) ? (uint32_t) v[1] : 1;
+		int got;
+		size_t at;
+
+		IOLockLock(fb->fDsimLock);
+		fb->fDsimReads = true;
+		got = fb->dsimRead((uint8_t) v[0], b, count);
+		IOLockUnlock(fb->fDsimLock);
+		at = (size_t) snprintf(out, cap, "fb.dcs: read %02x: %d bytes:", (unsigned) (v[0] & 0xff), got);
+		for (int i = 0; i < got && at < cap; i++) {
+			at += (size_t) snprintf(out + at, cap - at, " %02x", b[i]);
+		}
+		if (at < cap) {
+			snprintf(out + at, cap - at, "\n");
+		}
+		return;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		b[i] = (uint8_t) v[i];
+	}
+	IOLockLock(fb->fDsimLock);
+	bool ok = fb->dsimWrite(b, n);
+	IOLockUnlock(fb->fDsimLock);
+	snprintf(out, cap, "fb.dcs: %u bytes from %02x %s\n", n, b[0], ok ? "sent" : "NOT SENT");
 }

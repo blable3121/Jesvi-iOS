@@ -127,6 +127,12 @@ extern int redwood_pmic_ldo_on(unsigned ldo, char *report, size_t report_size);
 #define MAG_POSITION            5
 #define AP_TYPE                 0       /* fragment@91 ssp-ap-type */
 #define GLASS_TYPE              0
+/* c2s (Note20 Ultra, shub_c2s=1): its dtbo's last overlay (fragment@153): acc 0, mag 4, its own matrix; ap-type 1 */
+static const uint8_t mag_pdc_c2s[27] = {
+	0xc0, 0x55, 0xa9, 0xcc, 0x45, 0xb5, 0x00, 0x40, 0xdc, 0x36, 0x51, 0xa0, 0x7e, 0x66,
+	0x02, 0x7a, 0xf5, 0x78, 0x0f, 0xe6, 0xb8, 0x00, 0x01, 0xfd, 0x0c, 0x75, 0x48,
+};
+static uint32_t shub_c2s;
 static const uint8_t mag_pdc[27] = {
 	0x99, 0x52, 0x04, 0xef, 0xf2, 0xe0, 0x00, 0xcf, 0xd3, 0x37, 0x05, 0xbd, 0xcf, 0xca,
 	0xff, 0x47, 0xff, 0x56, 0xa0, 0x5b, 0xbe, 0xfc, 0x04, 0x0f, 0x0a, 0xbe, 0xbc,
@@ -1152,14 +1158,15 @@ ssp_init(void)
 		return false;
 	}
 	say("shub: 5: WHOAMI 0x55\n");
-	b[0] = AP_TYPE;
+	PE_parse_boot_argn("shub_c2s", &shub_c2s, sizeof(shub_c2s));
+	b[0] = shub_c2s ? 1 : AP_TYPE;
 	b[1] = (uint8_t)ap_rev;
 	if (!ssp_cmd(SSP_AP_INFORMATION, SSP_AP2HUB_WRITE, 0, b, 2)) {
 		say("shub: 5: the AP's information not taken\n");
 	}
-	b[0] = ACC_POSITION;
-	b[1] = ACC_POSITION;
-	b[2] = MAG_POSITION;
+	b[0] = shub_c2s ? 0 : ACC_POSITION;
+	b[1] = shub_c2s ? 0 : ACC_POSITION;
+	b[2] = shub_c2s ? 4 : MAG_POSITION;
 	if (!ssp_cmd(SSP_SENSOR_FORMATION, SSP_AP2HUB_WRITE, 0, b, 3)) {
 		say("shub: 5: the formation not taken\n");
 	}
@@ -1172,7 +1179,7 @@ ssp_init(void)
 		ssp.found = (uint64_t)shub_le32(b) | (uint64_t)shub_le32(b + 4) << 32;
 	}
 	if (ssp.found & (1ull << SSP_MAG)) {
-		memcpy(b, mag_pdc, sizeof(mag_pdc));
+		memcpy(b, shub_c2s ? mag_pdc_c2s : mag_pdc, sizeof(mag_pdc));
 		if (!ssp_cmd(SSP_MAG_STATIC_MATRIX, SSP_AP2HUB_WRITE, 0, b, sizeof(mag_pdc))) {
 			say("shub: 5: the magnetometer's matrix not taken\n");
 		}
