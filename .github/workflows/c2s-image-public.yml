@@ -125,7 +125,8 @@ jobs:
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/TrollStore.tar" https://github.com/opa334/TrollStore/releases/download/2.1.1/TrollStore.tar
           ls -l "$RUNNER_TEMP/TrollStore.tar"
-          tar -tf "$RUNNER_TEMP/TrollStore.tar" | grep -q 'TrollStore.app/trollstorehelper'
+          tar -tf "$RUNNER_TEMP/TrollStore.tar" > "$RUNNER_TEMP/ts.list"
+          grep 'TrollStore.app/trollstorehelper' "$RUNNER_TEMP/ts.list"
           echo "TROLLSTORE_TAR=$RUNNER_TEMP/TrollStore.tar" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
