@@ -123,11 +123,15 @@ jobs:
       - name: TrollStore (official opa334 release 2.1.1)
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/TrollStore.tar" https://github.com/opa334/TrollStore/releases/download/2.1.1/TrollStore.tar
+          # the release's TrollStore.tar is gzip inside: unpacked to a plain tar (trollstore_once has no gzip)
+          curl -fsSL -o "$RUNNER_TEMP/TrollStore.tar.gz" https://github.com/opa334/TrollStore/releases/download/2.1.1/TrollStore.tar
+          gzip -dc "$RUNNER_TEMP/TrollStore.tar.gz" > "$RUNNER_TEMP/TrollStore.tar"
           ls -l "$RUNNER_TEMP/TrollStore.tar"
           tar -tf "$RUNNER_TEMP/TrollStore.tar" > "$RUNNER_TEMP/ts.list"
           grep 'TrollStore.app/trollstorehelper' "$RUNNER_TEMP/ts.list"
           echo "TROLLSTORE_TAR=$RUNNER_TEMP/TrollStore.tar" >> "$GITHUB_ENV"
+      - name: Sensor hub firmware present (board inputs' fw-sensors)
+        run: ls -l fw-sensors/bcm_sensorhub_a1.bin
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: mu-y2s
