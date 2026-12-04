@@ -26,8 +26,6 @@ void redwood_input_console_button(__unused const char *a) { NOT_HERE("button"); 
 void redwood_ufs_summary(__unused const char *when, __unused int how) { }
 void redwood_exynos_cpufreq_touch(void) { }
 int redwood_panel_brightness(__unused int level) { return ENODEV; }
-int redwood_fb_scanned(__unused uintptr_t *b, __unused uint32_t *w, __unused uint32_t *h, __unused uint32_t *r,
-    __unused unsigned *i) { return ENODEV; }
 const char *redwood_exynos_camera_shot(__unused uint32_t n, __unused int p) { return "no camera driver on this phone"; }
 const char *redwood_exynos_iris_shot(__unused uint32_t n) { return "no iris camera on this phone"; }
 /* the USB-C switch: the MUIC's firmware leaves D+/D- on the AP's USB (UEFI's fastboot works with no MUIC driver) */

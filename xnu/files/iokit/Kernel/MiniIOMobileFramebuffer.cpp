@@ -4549,6 +4549,54 @@ redwood_fb_thermal_cap(uint32_t nits)
 	}
 }
 
+/*
+ * The USB console's "shot" (redwood_dwc3.c): with fb_scaler the panel reads CoreAnimation's own surface, not the
+ * boot framebuffer, so the shot is of that surface. It is copied here first: the shot goes out over many bulk
+ * packets, and the surface may be swapped away and freed meanwhile. 0: no such surface (the boot framebuffer is
+ * used), 1: base and sizes are the copy's.
+ */
+static uint8_t * gShotCopy;
+static size_t gShotCopySize;
+extern "C" int redwood_fb_scanned(uintptr_t * base, uint32_t * width, uint32_t * height, uint32_t * rowbytes,
+    unsigned * index);
+extern "C" int
+redwood_fb_scanned(uintptr_t * base, uint32_t * width, uint32_t * height, uint32_t * rowbytes, unsigned * index)
+{
+	IOMobileFramebuffer * fb = gFramebuffer;
+	uint32_t sid = gFbShownSid;
+	MiniIOSurface * s;
+	size_t need;
+
+	if (fb == NULL || sid == 0 || (s = MiniIOSurfaceCopy(sid)) == NULL) {
+		return 0;
+	}
+	need = (size_t) s->info.bytesPerRow * s->info.height;
+	if (s->kpixels == NULL || need == 0 || s->info.width == 0 || s->info.offset + need > s->info.allocSize) {
+		MiniIOSurfaceDrop(s);
+		return 0;
+	}
+	if (gShotCopySize < need) {
+		if (gShotCopy != NULL) {
+			IOFreeData(gShotCopy, gShotCopySize);
+		}
+		gShotCopySize = 0;
+		gShotCopy = (uint8_t *) IOMallocData(need);
+		if (gShotCopy == NULL) {
+			MiniIOSurfaceDrop(s);
+			return 0;
+		}
+		gShotCopySize = need;
+	}
+	memcpy(gShotCopy, s->pixels(), need);
+	*base = (uintptr_t) gShotCopy;
+	*width = s->info.width;
+	*height = s->info.height;
+	*rowbytes = s->info.bytesPerRow;
+	*index = sid;
+	MiniIOSurfaceDrop(s);
+	return 1;
+}
+
 /* kern.redwood.display_aod (bsd/dev/redwood_dbgport.c): see gAODDim. Entering fades over 600 ms, leaving over 200. */
 extern "C" int redwood_fb_aod(int value);
 extern "C" int
