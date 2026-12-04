@@ -2224,6 +2224,14 @@ dbg_snd_cal(const uint64_t *v, unsigned n, char *out, size_t cap)
 #define CMU_VTS_PHYS            0x15500000U
 
 static volatile uint8_t *mic_pmu, *mic_apm, *mic_bus1, *mic_cmu_vts;
+
+static bool
+mic_ldo_wanted(void)
+{
+	uint32_t on = 0;
+
+	return PE_parse_boot_argn("mic_ldo", &on, sizeof(on)) && on != 0;
+}
 static bool mic_bus_open, mic_pd_open;
 static volatile bool mic_ios_wants, mic_hw_busy;
 static thread_t mic_worker;
@@ -2495,6 +2503,16 @@ dbg_mic_slif(__unused const uint64_t *v, __unused unsigned n, char *out, size_t 
 			redwood_gpio_func(gpp4, 1, 1);
 			redwood_gpio_set(gpp4, 1, 1);
 		}
+	}
+	/*
+	 * mic_ldo=1 (c2s): the mic biases' supplies are the main PMIC's LDO13M (main_micbias_1p8) and LDO14M
+	 * (sub/3rd_micbias_1p8), found off (CTRL 0); without them the DMICs give zeros (2026-12-04, mic.cap peaks
+	 * 0 -> 123k). Type-2 LDOs: vsel 0 = 1.8 V; 0xc0 = on.
+	 */
+	if (mic_ldo_wanted()) {
+		(void)redwood_pmic_write(1, 0x52, 0xc0);
+		(void)redwood_pmic_write(1, 0x53, 0xc0);
+		IOSleep(5);
 	}
 	/* VTS's DMIC_IF: the AUD path's DMIC_AUD0..2 on (vts_s_lif_dmic_if_en: sfr +0x1000 bits 6..8) */
 	wr(mic_sys, 0x00, rd(mic_sys, 0x00) | 0x1c0);
@@ -3045,6 +3063,10 @@ exynos_mic_stop_path(void)
 	volatile uint8_t *bias = redwood_gpio_bank(REDWOOD_PINCTRL_PERIC0, PINCTRL_PERIC0_GPP4);
 	if (bias != NULL) {
 		redwood_gpio_set(bias, 1, 0);
+	}
+	if (mic_ldo_wanted()) {
+		(void)redwood_pmic_write(1, 0x52, 0x00);
+		(void)redwood_pmic_write(1, 0x53, 0x00);
 	}
 	mic_front_ready = false;
 }
