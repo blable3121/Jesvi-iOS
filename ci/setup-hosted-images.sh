@@ -20,6 +20,9 @@ if sim.is_dir():
 PY
 brew install coreutils gnu-tar gnu-sed findutils bison m4 sevenzip llvm lld ldid \
   ninja meson cmake pkg-config autoconf automake libtool zstd age
+brew tap blacktop/tap
+# newer Homebrew skips third-party taps until they are trusted (macos-15-intel, 2026-12-04)
+brew trust blacktop/tap 2>/dev/null || true
 brew install blacktop/tap/ipsw
 export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
 set +u
