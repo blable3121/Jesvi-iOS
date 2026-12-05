@@ -1092,6 +1092,86 @@ boot_arg_is_set(const char *word)
 	    (at = strstr(args, word)) != NULL && (at == args || at[-1] == ' ');
 }
 
+/*
+ * The same placeholder shows wherever PaperBoardUI fakes a blur of the wallpaper with a picture of
+ * it (PBUIFakeBlurView): the screen of "slide to power off" (2026-12-04) was all of it, a flat
+ * purple from edge to edge with the slider a vibrant magenta over it, where an iPhone shows the
+ * screen behind blurred and darkened. There is no picture of the wallpaper to give it (see above),
+ * but the GPU blurs what is behind a layer well enough -- the dock and the folders are such live
+ * blurs -- so every fake blur gets a live dark one in front of its pictures, which are hidden.
+ * Boot-arg fake_blur=1 leaves PBUIFakeBlurView as iOS has it.
+ */
+typedef struct {
+	double x, y, width, height;
+} rw_rect;
+static void (*original_fake_blur_layout)(id self, SEL selector);
+static char fake_blur_key;
+
+static void
+fake_blur_layout(id self, SEL selector)
+{
+	static unsigned told;
+	id live, subviews;
+	long count;
+
+	original_fake_blur_layout(self, selector);
+	live = objc_getAssociatedObject(self, &fake_blur_key);
+	if (live == nil) {
+		id effect = ((id (*)(id, SEL, long))objc_msgSend)((id)objc_getClass("UIBlurEffect"),
+		    sel_registerName("effectWithStyle:"), 2L);                /* UIBlurEffectStyleDark */
+
+		live = SEND(id, (id)objc_getClass("UIVisualEffectView"), "alloc");
+		live = SEND1(id, live, "initWithEffect:", id, effect);
+		if (live == nil) {
+			return;
+		}
+		SEND1(void, live, "setAutoresizingMask:", unsigned long, 18UL);      /* flexible width and height */
+		SEND1(void, live, "setUserInteractionEnabled:", BOOL, NO);
+		SEND1(void, self, "addSubview:", id, live);
+		objc_setAssociatedObject(self, &fake_blur_key, live, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		SEND(void, live, "release");
+		if (told++ < 4) {
+			say("redwood: a fake blur of the wallpaper (%s %p) gets a live one instead of the placeholder\n",
+			    object_getClassName(self), (void *)self);
+		}
+	}
+	SEND1(void, live, "setFrame:", rw_rect, SEND(rw_rect, self, "bounds"));
+	subviews = SEND(id, self, "subviews");
+	count = subviews ? SEND(long, subviews, "count") : 0;
+	for (long i = 0; i < count; i++) {
+		id view = SEND1(id, subviews, "objectAtIndex:", unsigned long, (unsigned long)i);
+
+		if (view != live) {
+			SEND1(void, view, "setHidden:", BOOL, YES);
+		}
+	}
+	SEND1(void, self, "bringSubviewToFront:", id, live);
+}
+
+static void
+fake_blur_start(void)
+{
+	Class cls = objc_getClass("PBUIFakeBlurView");
+	SEL layout = sel_registerName("layoutSubviews");
+	IMP previous;
+
+	if (boot_arg_is_set("fake_blur=1")) {
+		say("redwood: fake blurs of the wallpaper are left as iOS has them (fake_blur=1)\n");
+		return;
+	}
+	if (cls == NULL) {
+		say("redwood: no PBUIFakeBlurView here; its placeholder stays\n");
+		return;
+	}
+	/* its own layoutSubviews if it has one, else one added to it alone: UIView's stays as it is */
+	original_fake_blur_layout = (void (*)(id, SEL))method_getImplementation(class_getInstanceMethod(class_getSuperclass(cls), layout));
+	previous = class_replaceMethod(cls, layout, (IMP)fake_blur_layout, "v16@0:8");
+	if (previous != NULL) {
+		original_fake_blur_layout = (void (*)(id, SEL))previous;
+	}
+	say("redwood: -[PBUIFakeBlurView layoutSubviews] %s\n", previous ? "replaced" : "added (it had UIView's)");
+}
+
 static void
 prewarm_orb_view_shaders(id self, SEL selector)
 {
@@ -1751,6 +1831,7 @@ redwood_springboard_init(void)
 	    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
 	original_switcher_wallpaper_overlay = (void (*)(id, SEL))replace_method("SBAppSwitcherPageView",
 	    "_createOrDestroyWallpaperOverlayView", 0x1c4af7860UL, (IMP)switcher_wallpaper_overlay);
+	fake_blur_start();
 	/*
 	 * Battery hooks on UIDevice: these are the methods every app and SpringBoard itself calls, so
 	 * hooking them here in the SpringBoard process covers both the status bar and any app that

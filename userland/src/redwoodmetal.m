@@ -9261,9 +9261,11 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointOffset
 		const unsigned extent[3] = { (unsigned)sourceSize.width, (unsigned)sourceSize.height,
 					     (unsigned)sourceSize.depth };
 
-		if (mesa.finish([[_commandBuffer device] mesaDevice], why, n) != 0) {
-			return NO;
-		}
+		/* No rwa_finish first (2026-12-04): it waited for ALL the GPU's queued work at every upload, the
+		 * processor and the GPU taking turns (CoreLocation's prompt: 50 uploads of 8-27 ms each). The write
+		 * goes through Gallium's texture_subdata, whose map waits for the work that uses THIS texture; the
+		 * source is a buffer the processor filled (the GPU writes buffers only in dispatches and blits, and
+		 * both of those are waited for when they are done). */
 		return mesa.texture_write([destination mesaTexture], (unsigned)destinationLevel,
 		    (unsigned)destinationSlice, to, extent,
 		    (const char *)[source contents] + sourceOffset, sourceBytesPerRow, why, n) == 0;
