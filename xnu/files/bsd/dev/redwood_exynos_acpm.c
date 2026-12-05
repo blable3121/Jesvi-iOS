@@ -755,7 +755,7 @@ power_profile(void)
 	return redwood_lowpower && prof_lpm ? PROF_LPM : PROF_NORMAL;
 }
 
-SYSCTL_INT(_kern_redwood, OID_AUTO, lowpower, CTLFLAG_RW | CTLFLAG_LOCKED, &redwood_lowpower, 0,
+SYSCTL_INT(_kern_redwood, OID_AUTO, lowpower, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &redwood_lowpower, 0,
     "Low Power Mode: 1 caps the clocks (redwood_exynos_acpm.c)");
 static int
 sysctl_efficiency SYSCTL_HANDLER_ARGS
@@ -774,18 +774,18 @@ sysctl_efficiency SYSCTL_HANDLER_ARGS
 	thread_wakeup((event_t)&redwood_gov_wake);
 	return 0;
 }
-SYSCTL_PROC(_kern_redwood, OID_AUTO, efficiency, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern_redwood, OID_AUTO, efficiency, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &efficiency, 0, sysctl_efficiency, "I", "Efficiency clock caps: 0 normal, 1 underclocked (requires dvfs=2)");
-SYSCTL_PROC(_kern_redwood, OID_AUTO, efficiency_auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern_redwood, OID_AUTO, efficiency_auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &efficiency_auto, 0, sysctl_efficiency, "I", "Independent automatic cooling: on by default, uses existing thermal samples");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, efficiency_mask, CTLFLAG_RD | CTLFLAG_LOCKED,
     &efficiency_mask, 0, "Automatic cooling bits: A55=1 A76=2 M5=4 GPU=8; memory independent");
-SYSCTL_PROC(_kern_redwood, OID_AUTO, scroff_little, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern_redwood, OID_AUTO, scroff_little, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     NULL, 0, sysctl_scroff_little, "I", "Screen off: the small cores (0-3) only; 1 on (default), 0 off");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark, CTLFLAG_RW | CTLFLAG_LOCKED, &bigpark, 0,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &bigpark, 0,
     "1: the M5s (cpu6-7) parked until the A76s are bigpark_up % busy (Samsung's EMS: big cores last)");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark_up, CTLFLAG_RW | CTLFLAG_LOCKED, &bigpark_up, 0, "A76 busy % that unparks the M5s");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark_down, CTLFLAG_RW | CTLFLAG_LOCKED, &bigpark_down, 0, "A76 busy % under which they park");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark_up, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &bigpark_up, 0, "A76 busy % that unparks the M5s");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark_down, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &bigpark_down, 0, "A76 busy % under which they park");
 SYSCTL_INT(_kern_redwood, OID_AUTO, bigpark_now, CTLFLAG_RD | CTLFLAG_LOCKED, &bigpark_on, 0, "1: the M5s are parked now");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, bigpark_switches, CTLFLAG_RD | CTLFLAG_LOCKED, &bigpark_switches, 0, "park/unpark count");
 SYSCTL_INT(_kern_redwood, OID_AUTO, bigoff_now, CTLFLAG_RD | CTLFLAG_LOCKED,
@@ -868,10 +868,10 @@ static uint32_t gov_frame = 1;                  /* dvfs_frame= (on by default; 0
  */
 static uint32_t gov_frame_khz[] = { 1456000, 2106000, 1898000, 572000 };  /* cl0, cl1, cl2, g3d (gov[] order) */
 static uint32_t gov_frame_ticks;                /* ticks with the frame floor on (for the 10 s line) */
-SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl0, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[0], 0, "frame floor, A55 kHz");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl1, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[1], 0, "frame floor, A76 kHz");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl2, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[2], 0, "frame floor, M5 kHz");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_g3d, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[3], 0, "frame floor, GPU kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl0, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &gov_frame_khz[0], 0, "frame floor, A55 kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl1, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &gov_frame_khz[1], 0, "frame floor, A76 kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl2, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &gov_frame_khz[2], 0, "frame floor, M5 kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_g3d, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &gov_frame_khz[3], 0, "frame floor, GPU kHz");
 
 /* the lowest rung the touch booster holds cluster `g` at now (0: no boost) */
 static unsigned
@@ -913,9 +913,9 @@ gov_min_rung(unsigned g)
 }
 uint32_t redwood_wake_boost_ms = 1000;  /* kern.redwood.wake_boost_ms: the frame floor after a key press / display on */
 static int gov_last_busy[8];            /* each gov[] entry's last busy % (for the big-core parking) */
-SYSCTL_UINT(_kern_redwood, OID_AUTO, gov_lowfloor, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_lowfloor, 0,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, gov_lowfloor, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &gov_lowfloor, 0,
     "1: Samsung's idle floors (A76 845, M5 962 MHz); 0: the old 1066 / 1196");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, wake_boost_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &redwood_wake_boost_ms, 0,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, wake_boost_ms, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &redwood_wake_boost_ms, 0,
     "frame floor held after a key press or the display coming on, ms");
 
 /*
@@ -977,19 +977,19 @@ dyn_apply(const struct dyn *r, int t, unsigned g, uint32_t *cap)
 		*cap = up;
 	}
 }
-SYSCTL_UINT(_kern_redwood, OID_AUTO, dyncap, CTLFLAG_RW | CTLFLAG_LOCKED, &dyncap, 0,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, dyncap, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyncap, 0,
     "1: M5/GPU ceilings slide with temperature (profile ranges); 0: fixed m5_max/gpu_max");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_m5_hi, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_m5.hi, 0, "M5 ceiling when cool, kHz");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_m5_lo, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_m5.lo, 0, "M5 ceiling when hot, kHz");
-SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_m5_tlo, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_m5.t_lo, 0, "BIG zone C up to which the M5 may burst");
-SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_m5_thi, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_m5.t_hi, 0, "BIG zone C from which the M5 sits at its floor");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_gpu_hi, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_gpu.hi, 0, "GPU ceiling when cool, kHz");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_gpu_lo, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_gpu.lo, 0, "GPU ceiling when hot, kHz");
-SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_gpu_tlo, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_gpu.t_lo, 0, "G3D zone C up to which the GPU may burst");
-SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_gpu_thi, CTLFLAG_RW | CTLFLAG_LOCKED, &dyn_gpu.t_hi, 0, "G3D zone C from which the GPU sits at its floor");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, m5_max, CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_m5_hi, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_m5.hi, 0, "M5 ceiling when cool, kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_m5_lo, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_m5.lo, 0, "M5 ceiling when hot, kHz");
+SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_m5_tlo, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_m5.t_lo, 0, "BIG zone C up to which the M5 may burst");
+SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_m5_thi, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_m5.t_hi, 0, "BIG zone C from which the M5 sits at its floor");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_gpu_hi, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_gpu.hi, 0, "GPU ceiling when cool, kHz");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, dyn_gpu_lo, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_gpu.lo, 0, "GPU ceiling when hot, kHz");
+SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_gpu_tlo, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_gpu.t_lo, 0, "G3D zone C up to which the GPU may burst");
+SYSCTL_INT(_kern_redwood, OID_AUTO, dyn_gpu_thi, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &dyn_gpu.t_hi, 0, "G3D zone C from which the GPU sits at its floor");
+SYSCTL_UINT(_kern_redwood, OID_AUTO, m5_max, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &m5_max_khz, 0, "Additional Mongoose M5 ceiling in kHz; 0 disables this ceiling");
-SYSCTL_UINT(_kern_redwood, OID_AUTO, gpu_max, CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_UINT(_kern_redwood, OID_AUTO, gpu_max, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &gpu_max_khz, 0, "Additional GPU ceiling in kHz; 0 disables this ceiling");
 static void bigpark_set_default(uint32_t on);
 static void
@@ -1039,9 +1039,9 @@ sysctl_perf_profile SYSCTL_HANDLER_ARGS
 	thread_wakeup((event_t)&redwood_gov_wake);
 	return 0;
 }
-SYSCTL_PROC(_kern_redwood, OID_AUTO, perf_profile, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_perf_profile,
+SYSCTL_PROC(_kern_redwood, OID_AUTO, perf_profile, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, NULL, 0, sysctl_perf_profile,
     "I", "0 cool (Samsung-like), 1 balanced (default), 2 performance");
-SYSCTL_INT(_kern_redwood, OID_AUTO, perf_therm_offset, CTLFLAG_RW | CTLFLAG_LOCKED, &perf_therm_offset, 0,
+SYSCTL_INT(_kern_redwood, OID_AUTO, perf_therm_offset, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &perf_therm_offset, 0,
     "degrees added to the thermal steps (profile sets it)");
 
 static uint32_t gov_ticks[8][2];        /* busy, all: the last reading of each core */
@@ -1085,9 +1085,9 @@ gov_busy(unsigned g)
  * active, so enabling the new policy never weakens existing cooling. */
 static int gpu_ladder, gpu_sustain;
 static uint32_t gpu_policy_cap;
-SYSCTL_INT(_kern_redwood, OID_AUTO, gpu_ladder, CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_INT(_kern_redwood, OID_AUTO, gpu_ladder, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &gpu_ladder, 0, "Samsung-derived GPU thermal ladder (experimental)");
-SYSCTL_INT(_kern_redwood, OID_AUTO, gpu_sustain, CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_INT(_kern_redwood, OID_AUTO, gpu_sustain, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
     &gpu_sustain, 0, "455 MHz cap after 10 s at >=85 percent GPU load and >=78 C");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, gpu_policy_cap, CTLFLAG_RD | CTLFLAG_LOCKED,
     &gpu_policy_cap, 0, "GPU policy ceiling in kHz; 0 means no additional cap");
