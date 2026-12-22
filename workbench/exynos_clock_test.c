@@ -29,6 +29,15 @@ static struct hakios_board phone = { .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 
+static uint64_t first_cores, last_cores;
+int cluster_id_to_pset_id[8] = { 5, 6 };
+void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset, uint64_t preferred, uint64_t avoided)
+{
+	CHECK(pset == 6, "set %u", pset);
+	first_cores = preferred;
+	last_cores = avoided;
+}
+
 #define CHANNELS_AT     0x7100u
 #define PLUGINS_AT      0x7600u
 #define NAME_AT         0x7702u         /* (a name need not begin at a word) */
@@ -296,6 +305,17 @@ main(int argc, char **argv)
 		limit = 40;
 		memory_look(90, true);
 		CHECK(khz_of[MEMORY] == 1014000 && khz_of[BUS] == 400000, "hot: %u %u", khz_of[MEMORY], khz_of[BUS]);
+		{
+			ml_topology_info_t cores = { .num_cpus = 7 };
+
+			for (uint32_t i = 0; i < 7; i++) {
+				cores.cpus[i].cluster_id = i < 2 || i == 3 || i == 5;
+			}
+			clocks[1].cores = 0x03;
+			clocks[2].cores = 0x28;
+			prefer_big(&cores);
+			CHECK(first_cores == 0x28 && last_cores == 0x03, "%llx then %llx", (unsigned long long)first_cores, (unsigned long long)last_cores);
+		}
 		CHECK(cache_ask(CACHE_ON, false, 0) == 0, "off");
 		CHECK(cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS) == CACHE_FOR_PROCESSORS && cache_ask(CACHE_ON, true, 1) == 1 &&
 		    cache_state[CACHE_ON] == 1, "on: %u", cache_state[CACHE_ON]);

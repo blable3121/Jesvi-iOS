@@ -30,6 +30,7 @@
 #include "mmio.h"
 #include "time.h"
 
+extern void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred, uint64_t avoided);
 extern processor_t thread_bind(processor_t processor);                  /* osfmk/kern/sched_prim.h, for its own */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
 
@@ -339,29 +340,31 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 }
 
 /*
- * The memory waits for nobody: a processor that misses its caches runs no faster than it answers. As fast as it goes
- * while the interface moves or a core is busy, as S-Boot had it after MEMORY_STILL_LOOKS of neither. The bus is raised
+ * The memory waits for nobody: a processor that misses its caches runs no faster than it answers. As fast as the heat lets
+ * it while the interface moves or a core is busy, as S-Boot had it after MEMORY_STILL_LOOKS of neither. The bus is raised
  * before it and lowered after it: the fastest memory is not to run with a slow bus (the ECT's "minlock").
  */
 #define MEMORY_STILL_LOOKS      20
 static void
 memory_look(uint32_t busiest, bool moving)
 {
-	const bool fast = limit > 50 && (moving || busiest >= 70);
-	uint32_t want;
+	uint32_t want, most;
+	bool fast;
 
 	if (memory.speeds == 0 || bus.speeds == 0) {
 		return;
 	}
+	most = speed_for(&memory, memory.khz[memory.speeds - 1]);
+	fast = most > memory_calm && (moving || busiest >= 70);
 	memory_still = fast ? 0 : memory_still + 1;
-	if (!fast && limit > 50 && memory_still < MEMORY_STILL_LOOKS) {
+	if (!fast && most > memory_calm && memory_still < MEMORY_STILL_LOOKS) {
 		return;
 	}
 	want = fast ? bus.khz[bus.speeds - 1] : bus_calm;
 	if (want > bus.now && clock_set(BUS, want)) {
 		bus.now = want;
 	}
-	want = fast ? memory.khz[memory.speeds - 1] : memory_calm;
+	want = fast ? most : memory_calm;
 	if (want != memory.now && (!fast || bus.now == bus.khz[bus.speeds - 1]) && clock_set(MEMORY, want)) {
 		memory.now = want;
 	}
@@ -401,6 +404,30 @@ limit_by_heat(uint32_t chip, int battery)
 		limit_chip += 5;
 	}
 	limit = MIN(limit_chip, by_battery);
+}
+
+/*
+ * The two big cores before the two middle ones, for all that is not for the small ones: a load all over 3 MB takes them
+ * 18 ns, for they have that much cache, and the middle ones 50 to 110. (Opening an application is code and data not
+ * touched for a while: SpringBoard's main thread waited for them half of its time, on a middle core -- the first with
+ * nothing to do, by number.) Said to the scheduler as Apple's performance controller says it: the cores it looks at
+ * first, and those a thread leaves when another has nothing to do. Boot-arg big_first=0: by number.
+ */
+static void
+prefer_big(const ml_topology_info_t *topology)
+{
+	const uint32_t middle = clocks[1].cores, big = clocks[2].cores;
+	uint32_t on = 1;
+
+	PE_parse_boot_argn("big_first", &on, sizeof(on));
+	if (on != 0 && big != 0 && middle != 0) {
+		const uint32_t cluster = topology->cpus[__builtin_ctz(big)].cluster_id;
+
+		if (cluster == topology->cpus[__builtin_ctz(middle)].cluster_id) {
+			sched_perfcontrol_edge_cpu_rotation_bitmasks_set((uint32_t)cluster_id_to_pset_id[cluster], big, middle);
+			hakios_say("clocks: work goes to the big cores first (%x, then %x)\n", big, middle);
+		}
+	}
 }
 
 #ifndef HAKIOS_MMIO_TEST
@@ -614,6 +641,7 @@ hakios_exynos_clock_init(void)
 
 		clocks[core & 0x100 ? 2 : (core & 7) >= 4 ? 1 : 0].cores |= 1u << i;
 	}
+	prefer_big(topology);
 	/* (S-Boot measures too, and may have left the sensors on: only those that say nothing are started) */
 	if (hottest() == 0) {
 		(void)ask(CHANNEL_HEAT, m);

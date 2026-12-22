@@ -346,6 +346,7 @@ int SecureDTGetProperty(const DTEntry entry, const char *name, void const **valu
 typedef struct {
 	uint32_t phys_id;
 	uint32_t l2_access_penalty;     /* 0 on the big cores, as the kernel's own tables say of them */
+	unsigned int cluster_id;
 } ml_topology_cpu_t;
 typedef struct {
 	unsigned int num_cpus;
