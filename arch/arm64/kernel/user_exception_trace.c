@@ -496,3 +496,47 @@ ustacks_init(void)
 	thread_call_enter_delayed(ustacks_call, deadline);
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, ustacks_init);
+
+/*
+ * Where kernel thread TID was when it last gave its processor away: its return addresses, unslid, and, first, what it
+ * goes on with if it waits without a stack (drivers/board/cputop.c, for a thread nobody named). How many.
+ */
+unsigned hakios_kernel_thread_where(uint64_t tid, uint64_t *at, unsigned most);
+unsigned
+hakios_kernel_thread_where(uint64_t tid, uint64_t *at, unsigned most)
+{
+	unsigned n = 0;
+	thread_t thread;
+
+	task_lock(kernel_task);
+	queue_iterate(&kernel_task->threads, thread, thread_t, task_threads) {
+		if (thread_tid(thread) != tid) {
+			continue;
+		}
+		if (thread->continuation != NULL && n < most) {
+			at[n++] = VM_KERNEL_UNSLIDE(thread->continuation);
+		}
+		const vm_offset_t stack = thread->kernel_stack;
+		const struct arm_kernel_saved_state *saved = (const struct arm_kernel_saved_state *)thread->machine.kstackptr;
+
+		if (stack != 0 && (vm_offset_t)saved >= stack && (vm_offset_t)saved < stack + kernel_stack_size) {
+			uint64_t fp = saved->fp;
+
+			if (n < most) {
+				at[n++] = VM_KERNEL_UNSLIDE(ptrauth_strip((void *)saved->lr, ptrauth_key_return_address));
+			}
+			while (n < most && fp >= stack && fp < stack + kernel_stack_size - 16 && (fp & 7) == 0) {
+				const uint64_t next = ((const uint64_t *)fp)[0], lr = ((const uint64_t *)fp)[1];
+
+				at[n++] = VM_KERNEL_UNSLIDE(ptrauth_strip((void *)lr, ptrauth_key_return_address));
+				if (next <= fp) {
+					break;
+				}
+				fp = next;
+			}
+		}
+		break;
+	}
+	task_unlock(kernel_task);
+	return n;
+}

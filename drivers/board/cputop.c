@@ -76,6 +76,8 @@ static uint64_t thread_ids[CPUTOP_THREADS];
 static uint32_t threads_was_count[2];
 static int threads_was_pid[2];
 
+extern unsigned hakios_kernel_thread_where(uint64_t tid, uint64_t *at, unsigned most);   /* user_exception_trace.c */
+
 /* the threads of process PID that took most since the last look at it (place 0: the kernel's, 1: another's) */
 static void
 cputop_threads(uint32_t place, int pid, const char *name)
@@ -122,6 +124,16 @@ cputop_threads(uint32_t place, int pid, const char *name)
 		if (fill_taskthreadinfo(proc_task(p), threads_now[best].id, true, &info, NULL, NULL) == 0) {
 			at += info.pth_name[0] != 0 ? snprintf(line + at, sizeof(line) - (size_t)at, " %s %llu", info.pth_name, threads_now[best].took / NSEC_PER_MSEC) :
 			    snprintf(line + at, sizeof(line) - (size_t)at, " #%llu(pri %d) %llu", threads_now[best].id, info.pth_curpri, threads_now[best].took / NSEC_PER_MSEC);
+		}
+		if (place == 0 && info.pth_name[0] == 0 && threads_now[best].took > cputop_seconds * NSEC_PER_SEC / 20) {
+			uint64_t where[12];
+			const unsigned frames = hakios_kernel_thread_where(threads_now[best].id, where, 12);
+			char stack[256] = "";
+
+			for (unsigned i = 0, to = 0; i < frames && to < sizeof(stack) - 20; i++) {
+				to += (unsigned)snprintf(stack + to, sizeof(stack) - to, " %llx", where[i]);
+			}
+			hakios_tl("cputop: #%llu was at%s\n", threads_now[best].id, stack);
 		}
 		threads_now[best].took = 0;
 	}
