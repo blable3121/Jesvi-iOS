@@ -7,7 +7,7 @@
  *   sensors=1      the hub started, and whatever Darwin's side wants streams (include/board/motion.h)
  *   hub=N          how far (6): 1 looked at only, 2 powered, 3 its ROM asked for its version, 4 the firmware loaded and
  *                  started, 5 its sensors set up, 6 samples
- *   hub_log=1      the first bytes of every message, and what the hub says of itself
+ *   hub_log=1      what the hub says of itself; 2: the first bytes of every message too
  *   hub_rev=N      the board's revision told to the hub (23)
  *
  * What is where (the phone's device tree; Samsung's cmucal-*.c for the clocks):
@@ -68,6 +68,7 @@ extern bool hakios_backlight_display_on(void);
 #define CLOCKS_TOP              0x1a330000u
 #define TOP_PERIC0_GATE         0x20d0u
 #define FIRMWARE                "bcm_sensorhub_a1.bin"                  /* (made by scripts/mk-fw-sensorhub.py) */
+#define CALIBRATION             "bcm_sensorhub_cal.bin"                 /* (this phone's own; may be missing: see calibrate()) */
 #define FIRMWARE_ENTRY          0x00800161u
 
 /* what the device tree says of how the chips sit in this phone */
@@ -175,7 +176,7 @@ say_frame(const char *way, const uint8_t *p, size_t n)
 	char line[3 * 24 + 1];
 	size_t k = 0;
 
-	if (talkative == 0 || frames_said++ > 4000) {
+	if (talkative < 2 || frames_said++ > 4000) {
 		return;
 	}
 	for (size_t i = 0; i < n && i < 24; i++) {
@@ -528,6 +529,7 @@ send_reliable(const uint8_t *p, uint16_t size)
 
 static struct shub_ssp_rx answers;
 static void take_answers(void);
+static void keep_calibration(const uint8_t *p, size_t at, size_t n, const char *whose);
 
 static void
 say_text(const char *what, const uint8_t *p, size_t n)
@@ -746,6 +748,8 @@ take_answers(void)
 
 			hub.frames++;
 			hub.ready += c.init_done;
+			keep_calibration(c.gyro_cal, 0, SSP_GYRO_CAL_BYTES, "gyroscope");
+			keep_calibration(c.mag_cal, SSP_GYRO_CAL_BYTES, SSP_MAG_CAL_BYTES, "magnetometer");
 			if (wrong != SSP_FRAME_OK && hub.bad++ < 8) {
 				hakios_say("hub: a frame of %zu bytes not understood from byte %zu on (%02x %02x)\n", n, c.stopped_at,
 				    d[c.stopped_at], c.stopped_at + 1 < n ? d[c.stopped_at + 1] : 0);
@@ -817,6 +821,58 @@ send_time(void)
 	(void)send_words(words, sizeof(words));
 }
 
+/*
+ * What this phone's gyroscope and magnetometer are off by, found by the hub over the phone's life: the hub says it when it
+ * knows better and forgets it with its power. Samsung keeps it in /efs/FactoryApp/gyro_cal_data, the gyroscope's twelve
+ * bytes and the magnetometer's thirteen after them; those 25, taken from the phone's own, are fw/CALIBRATION in the image.
+ * Without: the magnetometer reads the phone's own magnets with the Earth's until the phone was turned about for a while.
+ */
+static uint8_t calibration[SSP_GYRO_CAL_BYTES + SSP_MAG_CAL_BYTES];
+static unsigned calibrations;                   /* how often the hub has said a new one */
+
+static bool
+any_byte(const uint8_t *p, size_t n)
+{
+	uint8_t any = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		any |= p[i];
+	}
+	return any != 0;
+}
+
+static void
+keep_calibration(const uint8_t *p, size_t at, size_t n, const char *whose)
+{
+	if (p != NULL && any_byte(p, n) && memcmp(calibration + at, p, n) != 0) {
+		memcpy(calibration + at, p, n);
+		if (calibrations++ < 20) {
+			hakios_say("hub: the %s: calibrated anew\n", whose);
+		}
+	}
+}
+
+static bool
+calibrate(void)
+{
+	const uint8_t *file;
+	uint64_t size = 0;
+	bool told = true;
+
+	if (!any_byte(calibration, sizeof(calibration)) &&
+	    (file = hakios_image_file("fw", CALIBRATION, &size, NULL)) != NULL && size >= sizeof(calibration)) {
+		memcpy(calibration, file, sizeof(calibration));
+	}
+	if ((hub.found >> SSP_GYRO & 1) && any_byte(calibration, SSP_GYRO_CAL_BYTES)) {
+		told &= ask(SSP_GYRO_CAL, SSP_AP2HUB_WRITE, calibration, SSP_GYRO_CAL_BYTES);
+	}
+	if ((hub.found >> SSP_MAG & 1) && any_byte(calibration + SSP_GYRO_CAL_BYTES, SSP_MAG_CAL_BYTES)) {
+		told &= ask(SSP_MAG_CAL, SSP_AP2HUB_WRITE, calibration + SSP_GYRO_CAL_BYTES, SSP_MAG_CAL_BYTES);
+	}
+	hakios_say("hub: calibration: %s\n", !any_byte(calibration, sizeof(calibration)) ? "none kept" : told ? "given to it" : "not taken");
+	return told;
+}
+
 static bool ready(void) { return hub.ready != 0; }
 
 /* What Samsung's initialize_mcu() tells the hub of the phone it is in, and what sensors it has found. */
@@ -850,6 +906,7 @@ set_up(void)
 		memcpy(b, magnetic_matrix, sizeof(magnetic_matrix));
 		told &= ask(SSP_MAG_MATRIX, SSP_AP2HUB_WRITE, b, sizeof(magnetic_matrix));
 	}
+	told &= calibrate();
 	hub.range = ask(SSP_GET_ACCEL_RANGE, SSP_AP2HUB_READ, b, 1) && b[0] != 0 ? b[0] : 8;
 	memset(b, 0, 8);
 	if ((hub.found >> SSP_PROXIMITY & 1) && ask(SSP_PROX_THRESHOLDS, SSP_AP2HUB_READ, b, 8) &&
@@ -1101,6 +1158,7 @@ hakios_bcm4775_init(void)
 	PE_parse_boot_argn("hub", &steps, sizeof(steps));
 	PE_parse_boot_argn("hub_log", &talkative, sizeof(talkative));
 	PE_parse_boot_argn("hub_rev", &revision, sizeof(revision));
+	hakios_motion_field_calibrated();       /* (the hub's: Darwin's own calibrator on top of it finds what is not there) */
 	if (steps != 0 && kernel_thread_start_priority(hub_thread, NULL, THREAD_PRIORITY, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios sensors");
 		thread_deallocate(thread);

@@ -425,6 +425,33 @@ steps_start(void)
 	dispatch_resume(timer);
 }
 
+/*
+ * 10. A field that comes calibrated. Some sensor hubs (an Exynos Galaxy's) take the phone's own magnets off the field
+ *     themselves and say how sure they are; the kernel says so in kern.hakios.field_calibrated. locationd's calibrator on
+ *     top of that finds biases that are not there, tens of microtesla, and a phone that lies still has no heading at all
+ *     until it was turned about. CompassIgnoreCalibration, a preference of locationd's own (read at 0x100aebc10), takes the
+ *     field as it is; set at every start, for root and for mobile. Boot-arg loc_magcal=1 leaves it to the calibrator.
+ *     After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
+ */
+static void
+field_as_it_is(void)
+{
+	char arguments[1024] = "";
+	size_t size = sizeof(arguments) - 1, n = sizeof(int);
+	int calibrated = 0;
+	CFStringRef domain = CFSTR("com.apple.locationd"), key = CFSTR("CompassIgnoreCalibration");
+
+	if (sysctlbyname("kern.hakios.field_calibrated", &calibrated, &n, NULL, 0) != 0 || calibrated == 0)
+		return;
+	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "loc_magcal=1") != NULL)
+		calibrated = 0;
+	CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+	CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+	note("#hklocd,compass,field taken as calibrated,%d%d", calibrated, 0);
+}
+
 __attribute__((constructor)) static void
 init(void)
 {
@@ -436,6 +463,7 @@ init(void)
 		if (fd >= 0) { dup2(fd, 2); close(fd); }
 	}
 	apply_patches();
+	field_as_it_is();
 	steps_start();          /* (the phone's step counter, as the sensor processor's: 8 above) */
 }
 

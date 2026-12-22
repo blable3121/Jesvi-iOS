@@ -241,6 +241,8 @@ hub_told(uint8_t what, const uint8_t *d, uint16_t n)
 	case 0xf1: CHECK(n == 3, "%u", n); break;
 	case 0xec: CHECK(n == 1, "%u", n); break;
 	case 0xfd: CHECK(n == 27, "%u", n); break;
+	case 0xcd: CHECK(n == 12, "%u", n); break;
+	case 0x46: CHECK(n == 13, "%u", n); break;
 	case 0xf2: CHECK(n == 8, "%u", n); memcpy(chip.thresholds, d, 8); break;
 	case 0xa7: CHECK(n == 8, "%u", n); chip.times++; break;
 	default: CHECK(false, "told what it does not know: %02x", what);
@@ -580,9 +582,15 @@ hakios_test_wr(vm_offset_t a, uint32_t value)
 	}
 }
 
+static const uint8_t *own_calibration;          /* 25 bytes: this phone's, in the image */
+
 const uint8_t *
 hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out __unused)
 {
+	if (strcmp(dir, "fw") == 0 && strcmp(name, "bcm_sensorhub_cal.bin") == 0) {
+		*size = own_calibration != NULL ? 25 : 0;
+		return own_calibration;
+	}
 	CHECK(strcmp(dir, "fw") == 0 && strcmp(name, "bcm_sensorhub_a1.bin") == 0, "%s/%s", dir, name);
 	*size = firmware_size;
 	return no_firmware ? NULL : firmware;
@@ -677,6 +685,7 @@ from_cold(void)
 	CHECK(chip.told[0xf1][0] == 0 && chip.told[0xf1][1] == 0 && chip.told[0xf1][2] == 4, "%u", chip.told[0xf1][2]);
 	CHECK(chip.told_times[0xec] == 1 && chip.told[0xec][0] == 0, "%u", chip.told[0xec][0]);
 	CHECK(memcmp(chip.told[0xfd], matrix, 27) == 0, "the magnetometer's matrix");
+	CHECK(chip.told_times[0xcd] == 0 && chip.told_times[0x46] == 0, "a calibration nobody has");
 	CHECK(memcmp(chip.thresholds, limits, 8) == 0, "%02x %02x", chip.thresholds[0], chip.thresholds[1]);
 	CHECK(chip.ms[SSP_ACCEL] == 60 && chip.ms[SSP_LIGHT] == 250, "%u %u", chip.ms[SSP_ACCEL], chip.ms[SSP_LIGHT]);
 	CHECK(!chip.on[SSP_GYRO] && !chip.on[SSP_MAG] && !chip.on[SSP_PROXIMITY], "a sensor nobody asked for is on");
@@ -694,6 +703,32 @@ from_cold(void)
 	CHECK(value_of(0x15850020) == 0xffffffff && value_of(0x15850000) == 0xff1fffff, "%x %x", value_of(0x15850020), value_of(0x15850000));
 	CHECK(spi_khz(&bus) == 6250, "%u kHz", spi_khz(&bus));
 	CHECK(fake_threads_started == fake_threads_released, "%u %u", fake_threads_started, fake_threads_released);
+}
+
+/* what this phone's sensors are off by: told to the hub, kept when it says better, told again to a hub started anew */
+static void
+calibration_is_kept(void)
+{
+	uint8_t own[25], better[14] = { SSP_REC_MAG_CAL }, turn[13] = { SSP_REC_GYRO_CAL };
+
+	for (unsigned i = 0; i < sizeof(own); i++) {
+		own[i] = (uint8_t)(i + 1);
+	}
+	own_calibration = own;
+	comes_up();
+	CHECK(chip.told_times[0xcd] == 1 && memcmp(chip.told[0xcd], own, 12) == 0, "the gyroscope's: %u", chip.told_times[0xcd]);
+	CHECK(chip.told_times[0x46] == 1 && memcmp(chip.told[0x46], own + 12, 13) == 0, "the magnetometer's: %u", chip.told_times[0x46]);
+	CHECK(field_calibrated == 1, "Darwin's side is not told");
+	hub_sends(turn, sizeof(turn));          /* (nothing but zeros: not one) */
+	memset(better + 1, 0x5a, 13);
+	hub_sends(better, sizeof(better));
+	CHECK(WITHIN(5000, calibration[12] == 0x5a), "%s", log_text);
+	CHECK(memcmp(calibration, own, 12) == 0 && calibrations == 1, "%u", calibrations);
+	chip.silent = true;
+	CHECK(WITHIN(30000, chip.resets == 2), "%s", log_text);
+	chip.silent = false;
+	CHECK(WITHIN(30000, chip.told_times[0x46] == 2 && AT_THE_START), "%s", log_text);
+	CHECK(memcmp(chip.told[0x46], better + 1, 13) == 0 && memcmp(chip.told[0xcd], own, 12) == 0, "the hub's own was forgotten");
 }
 
 static void
@@ -995,6 +1030,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "not_asked_for", not_asked_for }, { "from_cold", from_cold }, { "samples", samples },
+		{ "calibration_is_kept", calibration_is_kept },
 		{ "follows_what_is_wanted", follows_what_is_wanted }, { "says_it_is_awake", says_it_is_awake },
 		{ "takes_half_of_it", takes_half_of_it }, { "loses_some", loses_some }, { "damages_one", damages_one },
 		{ "nobody_there", nobody_there }, { "no_firmware_in_the_image", no_firmware_in_the_image }, { "no_power_chip", no_power_chip },

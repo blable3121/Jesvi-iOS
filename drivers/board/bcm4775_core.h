@@ -447,6 +447,10 @@ shub_patch_check(const uint8_t *p, size_t len, struct shub_patch_info *info)
 #define SSP_GET_ACCEL_RANGE     0xE1    /* read 1: g, at a count of 32768 */
 #define SSP_AP_INFORMATION      0xB6    /* write 2: the phone's type, the board's revision */
 #define SSP_GLASS_TYPE          0xEC    /* write 1 */
+#define SSP_MAG_CAL             0x46    /* write 13: SSP_REC_MAG_CAL's, as the hub once said them */
+#define SSP_GYRO_CAL            0xCD    /* write 12: SSP_REC_GYRO_CAL's (three counts, s32) */
+#define SSP_GYRO_CAL_BYTES      12
+#define SSP_MAG_CAL_BYTES       13
 #define SSP_MAG_MATRIX          0xFD    /* write 27: how the magnetometer's axes are mixed by the phone around it */
 #define SSP_PROX_THRESHOLDS     0x47    /* read 8 */
 #define SSP_SET_PROX_THRESHOLDS 0xF2    /* write 8: four, big-endian */
@@ -565,6 +569,7 @@ struct shub_sample {
 struct shub_frame_counts {
 	uint32_t samples, init_done, meta, debug, other;
 	size_t stopped_at;              /* where the record that stopped the frame starts */
+	const uint8_t *gyro_cal, *mag_cal;      /* what the hub has found the sensors to be off by, in the frame; NULL: nothing said */
 };
 
 /*
@@ -615,6 +620,7 @@ shub_ssp_frame(const uint8_t *p, size_t len, struct shub_frame_counts *c, void *
 			if (at + 12 > len) {
 				return SSP_FRAME_SHORT;
 			}
+			c->gyro_cal = p + at;
 			at += 12;
 			c->other++;
 			break;
@@ -629,6 +635,7 @@ shub_ssp_frame(const uint8_t *p, size_t len, struct shub_frame_counts *c, void *
 			if (at + 13 > len) {
 				return SSP_FRAME_SHORT;
 			}
+			c->mag_cal = p + at;
 			at += 13;
 			c->other++;
 			break;

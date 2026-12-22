@@ -82,6 +82,7 @@ void hakios_motion_has(unsigned sensor);
 void hakios_motion_streams(uint32_t sensors, bool on, uint32_t rate);
 void hakios_motion_latest(struct hakios_motion *m);
 uint32_t hakios_motion_wanted(void);
+void hakios_motion_field_calibrated(void);              /* the magnetometer's samples come calibrated (kern.hakios.field_calibrated) */
 void hakios_motion_tell(void (*function)(void));        /* called when what is wanted was changed */
 struct hakios_qrtr_ops;
 /* The audio DSP is up and linked: with boot-arg sensors=1, the sensors are asked for over its router. */

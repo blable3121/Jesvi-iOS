@@ -137,7 +137,17 @@ sysctl_motion_ring SYSCTL_HANDLER_ARGS
 	return error;
 }
 
+static int field_calibrated;            /* the magnetometer's samples are the Earth's field: the hub takes the phone's own off */
+
+void
+hakios_motion_field_calibrated(void)
+{
+	field_calibrated = 1;
+}
+
 SYSCTL_DECL(_kern_hakios);
+SYSCTL_INT(_kern_hakios, OID_AUTO, field_calibrated, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, &field_calibrated, 0,
+    "the magnetometer's samples come calibrated from its hub (components/location reads it)");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, motion_ring, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
     sysctl_motion_ring, "S,hakios_motion_ring", "every sensor's last samples (struct hakios_motion_ring, sys/board/motion.h)");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, sensors_wanted, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
