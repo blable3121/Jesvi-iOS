@@ -62,6 +62,30 @@
 #include "src/commands.c"         /* the commands taken over USB */
 #include "src/ramfb.c"            /* QEMU's display in the shape of the phone's screen */
 
+/*
+ * What our UEFI, built with FIRMWARE_TIMES (arch/arm64/boot/uefi), wrote at the end of the payload's area: how long
+ * each of its drivers took to start. The first half of the driver's GUID says which (its .inf's FILE_GUID).
+ */
+static void
+print_firmware_times(void)
+{
+	const struct {
+		uint32_t magic, count;
+		struct { uint64_t guid, from, to; } image[250];
+	} *times = (void *)(PAYLOAD_BASE + PAYLOAD_MAX_SIZE - 0x2000);
+	uint64_t ms = counter_hz() / 1000;
+
+	if (times->magic != 0x454D4954 /* "TIME" */ || times->count > 250) {
+		return;
+	}
+	for (uint32_t i = 0; i < times->count; i++) {
+		if (times->image[i].to - times->image[i].from > 20 * ms) {
+			print("firmware: at %d ms, %d ms in %x\n", times->image[i].from / ms, (times->image[i].to - times->image[i].from) / ms,
+			    times->image[i].guid);
+		}
+	}
+}
+
 efi_status EFIAPI
 efi_main(efi_handle image, efi_system_table *st)
 {
@@ -100,6 +124,10 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
 	print("platform %s\n", PLAT->name);
+	if (PLAT->counter_hz != 0) {
+		counter_hz_given = PLAT->counter_hz;
+	}
+	print("counter: %d a second, %d ms since it began\n", counter_hz(), READ_SYSREG(CNTVCT_EL0) / (counter_hz() / 1000));
 	if (PLAT->log != NULL) {
 		log_partition = PLAT->log;
 	}
@@ -113,6 +141,8 @@ efi_main(efi_handle image, efi_system_table *st)
 
 	install_exception_hook();
 	wdt_arm();
+
+	print_firmware_times();
 
 	int have_payload = parse_payload(&pi, 0);
 	/* ABL/U-Boot may start the loader without an XNUP payload. That is a

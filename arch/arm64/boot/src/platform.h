@@ -9,6 +9,7 @@ struct platform {
 	uint64_t gic_dist, gic_redist;   /* the distributor; the redistributors, or a GICv2's CPU interface */
 	uint64_t gic_redist_size;        /* the redistributors' region, 0 = 1 MB (8 GICv3 frames of 128 KB) */
 	uint64_t gic_redist_stride;      /* the distance between redistributors, 0 = as GICR_TYPER says */
+	uint64_t counter_hz;             /* the generic timer's counts in a second, where the firmware leaves CNTFRQ_EL0 at 0; 0: it does not */
 	uint64_t uart;                   /* PL011, 0 if none */
 	uint64_t ufs;                    /* the UFS host controller's registers, 0 if the SoC file does not say */
 	int ufs_exynos;                  /* it is Samsung's: a slot is cleared by a one, data only below 4 GB */

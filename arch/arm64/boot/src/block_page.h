@@ -135,7 +135,7 @@ _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
 #define WATCH_MAGIC        0x4843544157524457ULL       /* "WDRWATCH" */
 struct loader_watch {
 	uint64_t magic;
-	uint64_t freq;                 /* CNTFRQ_EL0, for stage_at */
+	uint64_t freq;                 /* counter_hz(), for stage_at */
 	volatile uint64_t beats;       /* passes of the loop while a kernel runs */
 	volatile uint64_t stage_at;    /* CNTVCT_EL0 when the stage began */
 	volatile uint32_t stage, detail;

@@ -109,6 +109,6 @@ dsu_command(char *cmd)
 	}
 	resident_rd_size = want;
 	print("dsu: %d bytes read into the resident area in %d ms\n", want,
-	    (READ_SYSREG(CNTVCT_EL0) - t0) / (READ_SYSREG(CNTFRQ_EL0) / 1000));
+	    (READ_SYSREG(CNTVCT_EL0) - t0) / (counter_hz() / 1000));
 	fb_reply("OKAY", "");
 }

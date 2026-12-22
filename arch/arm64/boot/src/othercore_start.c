@@ -100,7 +100,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 
 	started = last_pet = last_battery = last_beat_at = READ_SYSREG(CNTVCT_EL0);
 	block_area.watch.magic = WATCH_MAGIC;
-	block_area.watch.freq = READ_SYSREG(CNTFRQ_EL0);
+	block_area.watch.freq = counter_hz();
 	block_area.watch.beats = 0;
 	watch_stage(WATCH_PASS, 0);
 	print("core %x: the firmware answers %d to the request to start it\n", mpidr, (uint64_t)status);

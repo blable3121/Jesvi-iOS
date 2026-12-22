@@ -156,7 +156,7 @@ hc_wr(uint32_t off, uint32_t v)
 static uint64_t
 hc_ms_since(uint64_t then)
 {
-	return (READ_SYSREG(CNTVCT_EL0) - then) * 1000 / READ_SYSREG(CNTFRQ_EL0);
+	return (READ_SYSREG(CNTVCT_EL0) - then) * 1000 / counter_hz();
 }
 
 /* UEFI's list in, and running: what UEFI's driver needs to read or write */

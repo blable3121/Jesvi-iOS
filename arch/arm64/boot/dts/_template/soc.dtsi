@@ -202,6 +202,8 @@
 		                                // then its CPU interface, the node's second reg entry
 		gic-redist-size = <0x100000>;   // optional: the redistributors' region; 1 MB (eight cores) if left out
 		gic-redist-stride = <0x20000>;  // optional: the distance between redistributors; as the GIC says if left out
+		counter-hz = <26000000>;        // optional: the generic timer's counts in a second, where the firmware leaves
+		                                // CNTFRQ_EL0 at 0 (Samsung's does; the vendor tree's timer node says it)
 		uart = <0x09000000>;            // optional: a PL011 for the kernel's serial console (the emulator has one)
 		cores = <8>;                    // the cpu@ nodes
 		core-shift = <8>;               // where the core's number is in its reg: 8 for 0x000, 0x100 ..., 0 for 0, 1 ...

@@ -95,7 +95,7 @@ ufs_hash_partition(efi_block_io *bio, const char *name, uint64_t bytes)
 		}
 	}
 	print("ufs: %s: fnv %x over %d bytes, %d ms\n", name, h, bytes,
-	    (READ_SYSREG(CNTVCT_EL0) - started) * 1000 / READ_SYSREG(CNTFRQ_EL0));
+	    (READ_SYSREG(CNTVCT_EL0) - started) * 1000 / counter_hz());
 }
 
 /* CRC-32 as GPT uses it (IEEE 802.3, reflected, 0xedb88320) */

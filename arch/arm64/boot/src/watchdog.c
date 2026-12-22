@@ -37,7 +37,7 @@ smc_call(uint64_t id, uint64_t a1, uint64_t a2, uint64_t *r1, uint64_t *r2)
 static void
 wdt_pet(void)
 {
-	uint64_t freq = READ_SYSREG(CNTFRQ_EL0);
+	uint64_t freq = counter_hz();
 
 	if (wdt_armed && READ_SYSREG(CNTVCT_EL0) - host_last_cmd < HOST_SILENCE_SECONDS * freq) {
 		if (PLAT->exynos_watchdog != 0) {

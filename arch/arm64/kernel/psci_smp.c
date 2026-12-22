@@ -557,7 +557,8 @@ void
 psci_smp_sleep_boot_cpu(void)
 {
 	cpu_data_t *cdp = getCpuDatap();
-	uint64_t frequency = __builtin_arm_rsr64("CNTFRQ_EL0");
+	/* (not CNTFRQ_EL0: Samsung's firmware leaves 0 there) */
+	uint64_t frequency = gPEClockFrequencyInfo.dec_clock_rate_hz;
 	uint64_t tick = frequency * PSCI_SLEEP_TICK_MS / 1000, alive = frequency * PSCI_SLEEP_ALIVE_S;
 	uint64_t began, now, next, last_alive, wake_at = 0, test_at = 0, pending = 0, isr = 0, other = 0;
 	uint32_t intid;

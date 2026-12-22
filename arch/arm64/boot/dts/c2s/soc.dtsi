@@ -21,6 +21,8 @@
 		// watchdog_cl0@10050000, which S-Boot leaves running, and CMU_PERIS with its clock's gate
 		exynos-watchdog = <0x10050000>;
 		exynos-watchdog-cmu = <0x10020000>;
+		// the generic timer runs at 26 MHz and S-Boot leaves CNTFRQ_EL0 at 0
+		counter-hz = <26000000>;
 		psci = "smc";
 		// The A55s 0 to 3 and the A76s 4 and 5 are one cluster to MPIDR, the M5s the other: no shift says that.
 		cores = <8>;

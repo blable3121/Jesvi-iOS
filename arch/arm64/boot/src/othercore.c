@@ -364,7 +364,7 @@ static void usb_poll_command(void);
 static uint64_t
 seconds_since(uint64_t then)
 {
-	return (READ_SYSREG(CNTVCT_EL0) - then) / READ_SYSREG(CNTFRQ_EL0);
+	return (READ_SYSREG(CNTVCT_EL0) - then) / counter_hz();
 }
 
 /* Reverse a stretch of memory in place. */

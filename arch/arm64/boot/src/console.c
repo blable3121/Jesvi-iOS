@@ -79,6 +79,20 @@ print(const char *fmt, ...)
 #define READ_SYSREG(name) ({ uint64_t _v; __asm__ volatile ("mrs %0, " #name : "=r" (_v)); _v; })
 
 /*
+ * The counter's ticks in a second. The firmware leaves them in CNTFRQ_EL0, which only it can write; Samsung's
+ * leaves 0 there, and the board says it (counter-hz). Without one, a guess: every wait here divides by it.
+ */
+static uint64_t counter_hz_given = 24000000;
+
+static uint64_t
+counter_hz(void)
+{
+	uint64_t hz = READ_SYSREG(CNTFRQ_EL0);
+
+	return hz != 0 ? hz : counter_hz_given;
+}
+
+/*
  * Write back and drop cached copies of a range. Required for memory the
  * kernel will touch with the MMU (and so the data cache) off: its early code
  * builds page tables that way, and a stale cached copy of those pages would

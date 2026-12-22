@@ -290,7 +290,7 @@ block_io2_probe(efi_handle h, efi_block_io *bio)
 	efi_status (EFIAPI *check_event)(void *) = (efi_status (EFIAPI *)(void *))BS->check_event;
 	static efi_block_io2_token tokens[8];
 	efi_block_io2 *bio2 = NULL;
-	uint64_t bs = bio->media->block_size, t0, t_sync, t_issue = 0, t_all, freq = READ_SYSREG(CNTFRQ_EL0);
+	uint64_t bs = bio->media->block_size, t0, t_sync, t_issue = 0, t_all, freq = counter_hz();
 	uint64_t returned_done = 0, pending, polls = 0;
 	efi_status s;
 
