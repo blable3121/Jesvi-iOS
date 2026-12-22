@@ -638,13 +638,13 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 * bits a colour into the surface it asked for -- the lock screen's clock, a distance and its slope -- and the window
 	 * server took them for BGRA by what the surface said: lines and dots all over the digits.
 	 */
-	static int tenBits = -1;
-	if (tenBits < 0) {
+	static int metalDraws = -1;
+	if (metalDraws < 0) {
 		uint32_t metal = 0;
 
-		tenBits = PE_parse_boot_argn("metal", &metal, sizeof(metal)) && metal != 0;
+		metalDraws = PE_parse_boot_argn("metal", &metal, sizeof(metal)) && metal != 0;
 	}
-	if (format == 'w30r' || (format == 'l10r' && !tenBits) || format == 'w30R') {
+	if (format == 'w30r' || (format == 'l10r' && !metalDraws) || format == 'w30R') {
 		format = 'BGRA';
 	}
 	/*
@@ -813,6 +813,27 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 */
 	if (wrapped != NULL && bpr > MINISURF_MAX_BYTES_PER_ROW) {
 		s->release();
+		return NULL;
+	}
+	/*
+	 * ... and with Metal, whose device answers MINISURF_ROW_ALIGN for the rows of a surface's textures (the GPU reads
+	 * and writes linear pictures at no less), a picture of other rows can never be a texture. CoreImage wraps a bitmap
+	 * without asking (_CreateWrappedSurface: CoreGraphics rounds its rows to 32 bytes), is given no texture, and leaves
+	 * the last step of the drawing out without a word: Settings' icons of 22 to 40 points a side were blank, those whose
+	 * rows were 64's by luck were right. Refused here, it takes its other way: a surface of its own, copied out after.
+	 */
+	if (wrapped != NULL && metalDraws > 0 && planeCount == 0 && height > eh && bpr % MINISURF_ROW_ALIGN != 0) {
+		static unsigned int refused;
+
+		if (refused < 24) {
+			char who[MAXCOMLEN + 1] = "";
+
+			refused++;
+			proc_selfname(who, sizeof(who));
+			IOLog("MiniIOSurface: %s: a picture of %u x %u with rows of %u is not wrapped\n", who, width, height, bpr);
+		}
+		s->release();
+		*error = kIOReturnNotAligned;
 		return NULL;
 	}
 	if (planeCount == 0) {
