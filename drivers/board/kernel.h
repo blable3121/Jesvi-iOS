@@ -18,6 +18,7 @@ extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern kern_return_t thread_terminate(thread_t thread);
 extern void thread_set_thread_name(thread_t thread, const char *name);
 extern void IOSleep(unsigned int milliseconds);
+extern void delay(int microseconds);
 extern void loader_log_putc(char c);
 extern void loader_return(void);
 extern dev_t mdevlookup(int devid);
