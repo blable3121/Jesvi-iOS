@@ -85,6 +85,7 @@ enum {
 #define SWAP26_SHIFT            0x48                    /* ... with these fields that much further on */
 #define SWAP_LAYERS             4
 
+#define kFBNotifyFrameInfo      3                       /* a picture was shown: when (tellShown()) */
 #define kFBNotifyVSync          5
 #define kFBNotifyTypes          8
 #define kFBRefreshHz            60                      /* matches the 60 Hz hardware scanout left by DisplayDxe; overridable via fb_hz */
@@ -93,6 +94,7 @@ enum {
 #define FRAME_PAUSE             90                      /* from so many on, nothing was moving: not a slow frame */
 #define SWAP_GPU_MS             500                     /* a frame the GPU has not drawn by then is shown as it is */
 #define SWAP_NEW_MS             33                      /* ... and one not yet given to the GPU at all is waited for this long (show()) */
+#define TELL_SLOTS              8                       /* pictures shown that the window server is still to be told of */
 #define SHOWN_SLOTS             8                       /* the surfaces whose last shown submission is kept (fShown) */
 #define SWAP_HELD_MS            700                     /* a swap that cannot be taken by then is not shown at all */
 
@@ -407,6 +409,7 @@ struct panel_scan {
 	uint32_t        ref_frame;
 };
 static struct panel_scan gPanel;
+static IOSimpleLock * gPanelLock;       /* (told: the model is written by whoever looks, and by several at once) */
 #define SCAN_MARGIN_US  250             /* kept between a band's writing and the readout of it */
 
 static inline uint64_t
@@ -429,7 +432,8 @@ scanObserve(void)
 		/* (an Exynos' controller says when a refresh began: board/exynos_dpp.c. None for a while: the last period goes on) */
 		uint64_t began, sending;
 
-		if (hakios_exynos_refresh(&frame, &began, &sending)) {
+		IOSimpleLockLock(gPanelLock);
+		if (hakios_exynos_refresh(&frame, &began, &sending) && began >= gPanel.start) {
 			gPanel.start = began;
 			gPanel.frame = frame;
 			if (frame - gPanel.ref_frame >= 240) {
@@ -440,6 +444,7 @@ scanObserve(void)
 				}
 			}
 		}
+		IOSimpleLockUnlock(gPanelLock);
 		return;
 	}
 	if (!gPanel.ok || !hakios_display_scan(&frame, &line)) {
@@ -744,6 +749,17 @@ public:
 	bool flushTaken(const char * who);
 	void exynosShow(uint64_t address, uint32_t width, uint32_t height, uint32_t stride);
 	unsigned flipBack(void);
+	/*
+	 * The pictures given to the panel whose refresh the window server is still to be told of. It asks for that by itself (its
+	 * "frame info": when a swap was presented) and lines its own timer up with the times it gets; told that there is no such
+	 * thing, it counts refreshes of exactly 60 a second on its own, and against a panel of 59.66 a picture is shown twice, or
+	 * never, every three seconds.
+	 */
+	struct { uint32_t swap; uint64_t given; } fToTell[TELL_SLOTS];
+	uint32_t                fTellFirst, fTellCount;
+	IOLock *                fTellLock;
+	class IOMobileFramebufferUserClient * fTeller;  /* the one that asked; with fTellLock */
+	void tellShown(uint32_t swap, uint64_t given);
 	bool pollFlipSettle(void);
 	void flipSettle(void);
 	void flipShow(unsigned buffer);
@@ -981,6 +997,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	fLock = IOLockAlloc();
 	fFlipLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
+	fTellLock = IOLockAlloc();
 	bzero(fLayers, sizeof(fLayers));        /* no layer yet */
 	if (kernel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
@@ -2006,7 +2023,7 @@ IOMobileFramebuffer::scanCalibrate(void)
 	uint32_t frame, line, frames[2] = { 0, 0 }, lines[2] = { 0, 0 }, firstFrame = 0;
 	bool counting = false;
 
-	if (hakios_exynos_refresh_start()) {
+	if ((gPanelLock != NULL || (gPanelLock = IOSimpleLockAlloc()) != NULL) && hakios_exynos_refresh_start()) {
 		uint64_t first = 0, began, sending, ns;
 
 		gPanel.lines = fPanelHeight;
@@ -2976,6 +2993,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		record(recorded);
 	}
 	fSwapsShown++;
+	tellShown(swapWord(swap, SWAP_ID), drawn);
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu composed %llu target %llu late %u lead %llu\n",
 		    swapWord(swap, SWAP_ID), micros(ready), micros(shown), micros(drawn), micros(composed),
@@ -3093,11 +3111,20 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	bool                    fVSyncRunning;
 	bool                    fClosed;
 
+	thread_call_t           fTellCall;
+	uint32_t                fTellMask;              /* which of frameInfoNames it wants */
+	uint32_t                fTellTries;             /* the refresh waited for has not been heard of yet: looked that often */
+	uint64_t                fTellPeriod;            /* (for the log) */
+
 	static void vsyncFired(thread_call_param_t self, thread_call_param_t unused);
 	void vsync(void);
 	void armVSync(void);
+	static void tellFired(thread_call_param_t self, thread_call_param_t unused);
+	void tell(void);
+	void tellStop(void);
 
 public:
+	void armTell(uint64_t given);
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -3110,6 +3137,116 @@ private:
 };
 
 OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+
+/* What can be told of a picture that was shown, by the names CoreAnimation asks for; a message has their values in this order. */
+static const char frameInfoNames[][64] = { "Presentation_time" };
+#define FRAME_INFO_NAMES        (sizeof(frameInfoNames) / sizeof(frameInfoNames[0]))
+#define TELL_AFTER_US           150                     /* looked for that long after a refresh is due to begin */
+#define TELL_TRIES              4
+
+/* A picture was given to the panel (its address written, the flush asked for): the refresh after shows it. */
+void
+IOMobileFramebuffer::tellShown(uint32_t swap, uint64_t given)
+{
+	if (fTellLock == NULL || !gPanel.ok) {
+		return;
+	}
+	IOLockLock(fTellLock);
+	if (fTeller != NULL) {
+		if (fTellCount == TELL_SLOTS) {
+			fTellFirst = (fTellFirst + 1) % TELL_SLOTS;
+			fTellCount--;
+		}
+		fToTell[(fTellFirst + fTellCount) % TELL_SLOTS] = { swap, given };
+		if (fTellCount++ == 0) {
+			fTeller->armTell(given);
+		}
+	}
+	IOLockUnlock(fTellLock);
+}
+
+/* With the owner's fTellLock: looked again just after the refresh that begins next after `given'. */
+void
+IOMobileFramebufferUserClient::armTell(uint64_t given)
+{
+	scanObserve();
+	fTellTries = 0;
+	thread_call_enter_delayed(fTellCall, scanNextStart(given) + usToAbs(TELL_AFTER_US));
+}
+
+void
+IOMobileFramebufferUserClient::tellFired(thread_call_param_t self, thread_call_param_t unused __unused)
+{
+	((IOMobileFramebufferUserClient *) self)->tell();
+}
+
+/* Told: every picture given before the panel's latest refresh began, with the time the first refresh after it began. */
+void
+IOMobileFramebufferUserClient::tell(void)
+{
+	OSAsyncReference64 ref;
+	io_user_reference_t args[2 + FRAME_INFO_NAMES];
+
+	IOLockLock(fLock);
+	IOLockLock(fOwner->fTellLock);
+	if (fClosed || fOwner->fTeller != this) {
+		IOLockUnlock(fOwner->fTellLock);
+		IOLockUnlock(fLock);
+		return;
+	}
+	scanObserve();
+	while (fOwner->fTellCount != 0) {
+		const uint32_t swap = fOwner->fToTell[fOwner->fTellFirst].swap;
+		const uint64_t given = fOwner->fToTell[fOwner->fTellFirst].given, now = mach_absolute_time();
+		const uint64_t start = gPanel.start, period = gPanel.period;
+		uint64_t shown;
+
+		if (start > given) {
+			shown = start - (start - given - 1) / period * period;          /* (the first after it, if there were more) */
+		} else {
+			/* not heard of: a little later again, and at last (a panel gone to sleep) when it would have been */
+			shown = scanNextStart(given);
+			if (shown > now || ++fTellTries < TELL_TRIES) {
+				thread_call_enter_delayed(fTellCall, (shown > now ? shown : now) + usToAbs(TELL_AFTER_US));
+				break;
+			}
+		}
+		fTellTries = 0;
+		fOwner->fTellFirst = (fOwner->fTellFirst + 1) % TELL_SLOTS;
+		fOwner->fTellCount--;
+		if (fTellMask != 0 && fPorts[kFBNotifyFrameInfo] != NULL && fCallbacks[kFBNotifyFrameInfo] != 0) {
+			unsigned n = 0;
+
+			setAsyncReference64(ref, fPorts[kFBNotifyFrameInfo], fCallbacks[kFBNotifyFrameInfo], fRefcons[kFBNotifyFrameInfo], fTask);
+			args[n++] = fTellMask;
+			args[n++] = swap;
+			args[n++] = shown;
+			sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, n, kIOUserNotifyOptionCanDrop);
+			if (gTouchLat) {
+				hakios_tl("tl: i %u shown at %llu told at %llu\n", swap, micros(shown), micros(mach_absolute_time()));
+			}
+		}
+	}
+	IOLockUnlock(fOwner->fTellLock);
+	IOLockUnlock(fLock);
+}
+
+/* No more of it (the client goes, or has no use for it). */
+void
+IOMobileFramebufferUserClient::tellStop(void)
+{
+	if (fOwner != NULL && fOwner->fTellLock != NULL) {
+		IOLockLock(fOwner->fTellLock);
+		if (fOwner->fTeller == this) {
+			fOwner->fTeller = NULL;
+			fOwner->fTellCount = 0;
+		}
+		IOLockUnlock(fOwner->fTellLock);
+	}
+	if (fTellCall != NULL) {
+		thread_call_cancel_wait(fTellCall);
+	}
+}
 
 bool
 IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
@@ -3140,7 +3277,8 @@ IOMobileFramebufferUserClient::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fVSyncCall = thread_call_allocate(&IOMobileFramebufferUserClient::vsyncFired, this);
-	return fLock != NULL && fVSyncCall != NULL;
+	fTellCall = thread_call_allocate(&IOMobileFramebufferUserClient::tellFired, this);
+	return fLock != NULL && fVSyncCall != NULL && fTellCall != NULL;
 }
 
 IOReturn
@@ -3154,6 +3292,7 @@ IOMobileFramebufferUserClient::clientClose(void)
 	if (fVSyncCall != NULL) {
 		thread_call_cancel_wait(fVSyncCall);
 	}
+	tellStop();
 	if (!isInactive()) {
 		terminate();
 	}
@@ -3167,6 +3306,11 @@ IOMobileFramebufferUserClient::free(void)
 		thread_call_cancel_wait(fVSyncCall);
 		thread_call_free(fVSyncCall);
 		fVSyncCall = NULL;
+	}
+	if (fTellCall != NULL) {
+		tellStop();
+		thread_call_free(fTellCall);
+		fTellCall = NULL;
 	}
 	for (unsigned i = 0; i < kFBNotifyTypes; i++) {
 		if (fPorts[i] != NULL) {
@@ -3410,6 +3554,13 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			uint8_t old[SWAP_SIZE];
 
 			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
+			if (gTouchLat && gFBCalls[kFBMethodSwapEnd] % 64 == 0) {
+				uint64_t t[9];                  /* (the times it wishes for: which is which?) */
+
+				memcpy(t, args->structureInput, sizeof(t));
+				hakios_tl("tl: q %u at %llu: %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", swapWord(old, SWAP_ID), micros(mach_absolute_time()),
+				    micros(t[0]), micros(t[1]), micros(t[2]), micros(t[3]), micros(t[4]), micros(t[5]), micros(t[6]), micros(t[7]), micros(t[8]));
+			}
 			if (gSlow) {
 				slowFrameEnds(swapWord(old, SWAP_ID));
 			}
@@ -3433,7 +3584,26 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
 	case kFBMethodRequestPowerChange:
-	case kFBMethodChangeFrameInfo:
+		return kIOReturnSuccess;
+
+	case kFBMethodChangeFrameInfo:                  /* in: kFBNotifyFrameInfo, which of the names (a bit each) */
+		if (args->scalarInputCount < 2 || in[0] != kFBNotifyFrameInfo) {
+			return kIOReturnSuccess;
+		}
+		IOLockLock(fLock);
+		IOLockLock(fOwner->fTellLock);
+		fTellMask = (uint32_t) in[1] & ((1u << FRAME_INFO_NAMES) - 1);
+		if (fTellMask != 0 && !fClosed) {
+			if (fOwner->fTeller != this) {
+				hakios_tl("MiniIOMobileFramebuffer: the window server is told when each picture was shown\n");
+			}
+			fOwner->fTeller = this;
+		} else if (fOwner->fTeller == this) {
+			fOwner->fTeller = NULL;
+			fOwner->fTellCount = 0;
+		}
+		IOLockUnlock(fOwner->fTellLock);
+		IOLockUnlock(fLock);
 		return kIOReturnSuccess;
 
 	case kFBMethodNotifications:                    /* in: callback (0 = off), its argument, type, 0 */
@@ -3454,13 +3624,19 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		IOLockUnlock(fLock);
 		return kIOReturnSuccess;
 
-	case kFBMethodSupportedFrameInfo:               /* in: type; out: how many, and their tags: none */
+	case kFBMethodSupportedFrameInfo:               /* in: which name; out: how many there are, 0, and the name */
 		if (args->scalarOutputCount >= 1) {
-			out[0] = 0;
-			args->scalarOutputCount = 1;
+			out[0] = gPanel.ok ? FRAME_INFO_NAMES : 0;      /* (without the panel's own refreshes: none, as before) */
+		}
+		if (args->scalarOutputCount >= 2) {
+			out[1] = 0;
 		}
 		if (args->structureOutput != NULL) {
 			bzero(args->structureOutput, args->structureOutputSize);
+			if (gPanel.ok && args->scalarInputCount >= 1 && in[0] < FRAME_INFO_NAMES) {
+				memcpy(args->structureOutput, frameInfoNames[in[0]], args->structureOutputSize < sizeof(frameInfoNames[0]) ?
+				    args->structureOutputSize : sizeof(frameInfoNames[0]));
+			}
 		}
 		return kIOReturnSuccess;
 
