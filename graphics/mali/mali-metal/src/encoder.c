@@ -3739,23 +3739,24 @@ mm_draw_wants_range(const struct mm_pass *pass, const struct mm_draw *d)
    return false;
 }
 
-/* MM_SAY=TEXT: the draws whose functions' names have TEXT in them, 400 a process: what they draw into and read, and how */
+/* MM_SAY=TEXT (MM_SAY=all: every one): the draws whose functions' names have TEXT in them, each different one once: what
+ * they draw into and read */
 static void
 mm_say_draw(const struct mm_draw *d)
 {
    static const char *text;
-   static unsigned said;
+   static uint32_t said[512]; /* (the lines' hashes; two that meet in a slot say each other again, no more) */
    char line[700];
    if (!text) {
       text = getenv("MM_SAY");
       text = text ? text : "";
    }
-   if (!text[0] || !strstr(d->pipeline->label, text) || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) >= 400)
+   if (!text[0] || (strcmp(text, "all") != 0 && !strstr(d->pipeline->label, text)))
       return;
    int at = snprintf(line, sizeof(line), "draw: %s: into", d->pipeline->label);
    for (unsigned i = 0; i < d->pipeline->rt_count && at < (int)sizeof(line) - 80; i++)
       at += snprintf(line + at, sizeof(line) - at, " %s", util_format_short_name(d->pipeline->rt_formats[i]));
-   at += snprintf(line + at, sizeof(line) - at, ", viewport %.0f %.0f %.0f %.0f; reads", d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
+   at += snprintf(line + at, sizeof(line) - at, " reads");
    for (unsigned i = 0; i < d->texture_count && at < (int)sizeof(line) - 100; i++) {
       const struct mm_image *t = d->textures[i];
       if (t)
@@ -3763,7 +3764,11 @@ mm_say_draw(const struct mm_draw *d)
                         util_format_short_name(t->view.format), t->image.props.extent_px.width, t->image.props.extent_px.height,
                         drm_is_afbc(t->image.props.modifier) ? " AFBC" : "");
    }
-   mm_log("%s", line);
+   uint32_t hash = 2166136261u;
+   for (const char *c = line; *c; c++)
+      hash = (hash ^ (uint8_t)*c) * 16777619u;
+   if (__atomic_exchange_n(&said[hash % ARRAY_SIZE(said)], hash, __ATOMIC_RELAXED) != hash)
+      mm_log("%s", line);
 }
 
 bool
