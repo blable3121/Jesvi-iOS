@@ -566,6 +566,17 @@ fi
 if [ -n "${SIGNIN:-}" ]; then
 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
+# A library of ours in an application costs it dyld's own quick start: with DYLD_INSERT_LIBRARIES the loaders prepared in
+# the shared cache are not used, and each library an application is linked with is looked for on the disk, by every path it
+# could have, one after the other (the App Store on the Note20: over 1.6 s in stat() at its first start). So the status
+# bar's library is in the applications only on a board whose status bar it moves (build/boards/user_boards.h), and the
+# tweaks' only with a package manager to bring some. APPS_LIBRARY=1: in every one, whatever the board (it also names an
+# uncaught exception on the console).
+if [ -n "$BOARD" ] && [ -z "${APPS_LIBRARY:-}" ] && grep -q "{ \"$BOARD\", 0 }" "$IOS_REPO/build/boards/user_boards.h" 2>/dev/null; then
+	sed_inplace '/libhakios-statusbar\.dylib @apps$/d' "$T/etc/inject.conf"
+	[ -d "$IOS/rootfs/Applications/Sileo.app" ] || sed_inplace '/libhakios-tweaks\.dylib Preferences$/d' "$T/etc/inject.conf"
+	echo "root26-darwin.sh: none of our libraries in the applications ($BOARD's status bar stays where it is)"
+fi
 # The kernel matches executable names, not the build template's @apps token.
 python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
 import pathlib, plistlib, sys
