@@ -138,13 +138,18 @@ bl_auto_level(uint32_t millilux)
 	return bl_auto_curve[BL_AUTO_POINTS - 1].level;
 }
 
-/* the curve moved by the user's own preference (the slider moved while the brightness is automatic) */
+/*
+ * The curve moved by the user's own preference (the slider moved while the brightness is automatic). Never below
+ * BL_AUTO_LEAST: a screen made darker in a lit room is still to be read in a dark one.
+ */
+#define BL_AUTO_LEAST           60
+
 static inline uint32_t
 bl_auto_target(uint32_t millilux, int32_t offset)
 {
 	int32_t level = (int32_t)bl_auto_level(millilux) + offset;
 
-	return level < 0 ? 0 : level > BL_LEVEL_MAX ? BL_LEVEL_MAX : (uint32_t)level;
+	return level < BL_AUTO_LEAST ? BL_AUTO_LEAST : level > BL_LEVEL_MAX ? BL_LEVEL_MAX : (uint32_t)level;
 }
 
 /*

@@ -716,6 +716,13 @@ hakios_backlight_display_on(void)
 	return power != 0;
 }
 
+/* how bright the panel is now, 0 to 1000 */
+uint32_t
+hakios_backlight_shown(void)
+{
+	return profile.backend == BL_NONE ? BL_LEVEL_MAX / 2 : shown_level;
+}
+
 /* a light sensor's reading */
 void
 hakios_als_report(uint32_t millilux, const char *source)

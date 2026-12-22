@@ -108,7 +108,7 @@ test_lux(void)
 		last = level;
 	}
 	CHECK(bl_auto_target(300000, 200) == 730, "%u", bl_auto_target(300000, 200));
-	CHECK(bl_auto_target(300000, -900) == 0, "%u", bl_auto_target(300000, -900));
+	CHECK(bl_auto_target(300000, -900) == BL_AUTO_LEAST, "%u", bl_auto_target(300000, -900));
 	CHECK(bl_auto_target(100000000, 300) == 1000, "%u", bl_auto_target(100000000, 300));
 	/* hysteresis: 10% no, 50% yes, either way */
 	CHECK(!bl_lux_moved(110000, 100000), "10%% is a flicker");

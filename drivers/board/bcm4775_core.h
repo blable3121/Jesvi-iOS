@@ -453,6 +453,9 @@ shub_patch_check(const uint8_t *p, size_t len, struct shub_patch_info *info)
 #define SSP_MAG_CAL_BYTES       13
 #define SSP_MAG_MATRIX          0xFD    /* write 27: how the magnetometer's axes are mixed by the phone around it */
 #define SSP_PROX_THRESHOLDS     0x47    /* read 8 */
+#define SSP_LIGHT_CAL           0x54    /* write 8: two u32, the light sensor's own correction, 100 to 400 hundredths; 0: none */
+#define SSP_PANEL_TYPE          0x56    /* write 4: how much light the panel over the sensor lets through: 0 0.7 %, 1 15 %, 2 40 % */
+#define SSP_PANEL_LIGHT         0x91    /* write 8: s32 the panel's brightness, hundredths of 0 to 255; s32 how long it is dark in a refresh */
 #define SSP_SET_PROX_THRESHOLDS 0xF2    /* write 8: four, big-endian */
 #define SSP_SENSOR_ADD          0xA1    /* write 10: [id][s32 period ms][s32 max latency ms][s8 flags] */
 #define SSP_SENSOR_REMOVE       0xA2    /* write 5: [id][s32 period ms] */

@@ -50,6 +50,7 @@ extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler
 extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
 extern void hakios_als_report(uint32_t millilux, const char *source);   /* the automatic brightness (board/backlight.c) */
 extern bool hakios_backlight_display_on(void);
+extern uint32_t hakios_backlight_shown(void);
 
 #define MCU_REQ                 EXYNOS_PIN(PINS_PERIC1, 0xe0, 5)
 #define MCU_RESP                EXYNOS_PIN(PINS_CMGP, 0x260, 0)
@@ -76,6 +77,8 @@ extern bool hakios_backlight_display_on(void);
 #define MOTION_POSITION         0               /* ssp-acc-position, for the gyroscope too: one chip */
 #define MAGNETIC_POSITION       4
 #define GLASS_TYPE              0
+#define PANEL_TYPE              2       /* (by the last digit of the panel's id, which is a 6: from 4 on) */
+#define LIGHT_CAL_BYTES         8       /* after the gyroscope's and the compass' in the phone's file */
 static const uint8_t magnetic_matrix[27] = {    /* ssp-mag-array */
 	0xc0, 0x55, 0xa9, 0xcc, 0x45, 0xb5, 0x00, 0x40, 0xdc, 0x36, 0x51, 0xa0, 0x7e, 0x66,
 	0x02, 0x7a, 0xf5, 0x78, 0x0f, 0xe6, 0xb8, 0x00, 0x01, 0xfd, 0x0c, 0x75, 0x48,
@@ -852,19 +855,46 @@ keep_calibration(const uint8_t *p, size_t at, size_t n, const char *whose)
 	}
 }
 
+/* How bright the panel over the light sensor is: what it adds is taken off by the hub. Told when it changed by a tenth. */
+static uint32_t panel_told;
+
+static void
+tell_panel(void)
+{
+	const uint32_t now = hakios_backlight_shown();
+	uint8_t b[8] = { 0 };
+
+	if (panel_told != ~0u && (now > panel_told ? now - panel_told : panel_told - now) <= panel_told / 10) {
+		return;
+	}
+	shub_put32(b, now * 255 / 10);
+	if (ask(SSP_PANEL_LIGHT, SSP_AP2HUB_WRITE, b, sizeof(b))) {
+		panel_told = now;
+	}
+}
+
 static bool
 calibrate(void)
 {
-	const uint8_t *file;
 	uint64_t size = 0;
+	const uint8_t *file = hakios_image_file("fw", CALIBRATION, &size, NULL);
 	bool told = true;
 
-	if (!any_byte(calibration, sizeof(calibration)) &&
-	    (file = hakios_image_file("fw", CALIBRATION, &size, NULL)) != NULL && size >= sizeof(calibration)) {
+	if (!any_byte(calibration, sizeof(calibration)) && file != NULL && size >= sizeof(calibration)) {
 		memcpy(calibration, file, sizeof(calibration));
 	}
 	if ((hub.found >> SSP_GYRO & 1) && any_byte(calibration, SSP_GYRO_CAL_BYTES)) {
 		told &= ask(SSP_GYRO_CAL, SSP_AP2HUB_WRITE, calibration, SSP_GYRO_CAL_BYTES);
+	}
+	if (file != NULL && size >= sizeof(calibration) + LIGHT_CAL_BYTES) {
+		uint8_t light[LIGHT_CAL_BYTES];
+
+		for (unsigned i = 0; i < LIGHT_CAL_BYTES; i += 4) {
+			const uint32_t v = shub_le32(file + sizeof(calibration) + i);
+
+			shub_put32(light + i, v >= 100 && v <= 400 ? v : 0);
+		}
+		told &= ask(SSP_LIGHT_CAL, SSP_AP2HUB_WRITE, light, sizeof(light));
 	}
 	if ((hub.found >> SSP_MAG & 1) && any_byte(calibration + SSP_GYRO_CAL_BYTES, SSP_MAG_CAL_BYTES)) {
 		told &= ask(SSP_MAG_CAL, SSP_AP2HUB_WRITE, calibration + SSP_GYRO_CAL_BYTES, SSP_MAG_CAL_BYTES);
@@ -907,6 +937,10 @@ set_up(void)
 		told &= ask(SSP_MAG_MATRIX, SSP_AP2HUB_WRITE, b, sizeof(magnetic_matrix));
 	}
 	told &= calibrate();
+	shub_put32(b, PANEL_TYPE);
+	told &= ask(SSP_PANEL_TYPE, SSP_AP2HUB_WRITE, b, 4);
+	panel_told = ~0u;
+	tell_panel();
 	hub.range = ask(SSP_GET_ACCEL_RANGE, SSP_AP2HUB_READ, b, 1) && b[0] != 0 ? b[0] : 8;
 	memset(b, 0, 8);
 	if ((hub.found >> SSP_PROXIMITY & 1) && ask(SSP_PROX_THRESHOLDS, SSP_AP2HUB_READ, b, 8) &&
@@ -959,7 +993,10 @@ static bool display_was_on;
 static bool
 something_changed(void)
 {
-	return poked || hakios_backlight_display_on() != display_was_on;
+	const uint32_t light = hakios_backlight_shown();
+
+	return poked || hakios_backlight_display_on() != display_was_on ||
+	    (light > panel_told ? light - panel_told : panel_told - light) > panel_told / 10;
 }
 
 static void
@@ -968,6 +1005,7 @@ follow_wanted(void)
 	uint32_t want;
 
 	poked = false;
+	tell_panel();
 	want = hakios_motion_wanted();
 	display_was_on = hakios_backlight_display_on();
 	for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS && !leaving; s++) {

@@ -243,6 +243,8 @@ hub_told(uint8_t what, const uint8_t *d, uint16_t n)
 	case 0xfd: CHECK(n == 27, "%u", n); break;
 	case 0xcd: CHECK(n == 12, "%u", n); break;
 	case 0x46: CHECK(n == 13, "%u", n); break;
+	case 0x54: case 0x91: CHECK(n == 8, "%u", n); break;
+	case 0x56: CHECK(n == 4, "%u", n); break;
 	case 0xf2: CHECK(n == 8, "%u", n); memcpy(chip.thresholds, d, 8); break;
 	case 0xa7: CHECK(n == 8, "%u", n); chip.times++; break;
 	default: CHECK(false, "told what it does not know: %02x", what);
@@ -582,13 +584,14 @@ hakios_test_wr(vm_offset_t a, uint32_t value)
 	}
 }
 
-static const uint8_t *own_calibration;          /* 25 bytes: this phone's, in the image */
+static const uint8_t *own_calibration;          /* this phone's, in the image: 25 bytes, and 8 of the light sensor's */
+static uint64_t own_calibration_size = 25;
 
 const uint8_t *
 hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out __unused)
 {
 	if (strcmp(dir, "fw") == 0 && strcmp(name, "bcm_sensorhub_cal.bin") == 0) {
-		*size = own_calibration != NULL ? 25 : 0;
+		*size = own_calibration != NULL ? own_calibration_size : 0;
 		return own_calibration;
 	}
 	CHECK(strcmp(dir, "fw") == 0 && strcmp(name, "bcm_sensorhub_a1.bin") == 0, "%s/%s", dir, name);
@@ -601,6 +604,8 @@ static volatile uint32_t millilux;
 static volatile bool display = true;
 void hakios_als_report(uint32_t m, const char *source __unused) { millilux = m; lights++; }
 bool hakios_backlight_display_on(void) { return display; }
+static volatile uint32_t panel_light = 500;
+uint32_t hakios_backlight_shown(void) { return panel_light; }
 
 /* the hub sends of its own accord */
 static void
@@ -729,6 +734,28 @@ calibration_is_kept(void)
 	chip.silent = false;
 	CHECK(WITHIN(30000, chip.told_times[0x46] == 2 && AT_THE_START), "%s", log_text);
 	CHECK(memcmp(chip.told[0x46], better + 1, 13) == 0 && memcmp(chip.told[0xcd], own, 12) == 0, "the hub's own was forgotten");
+}
+
+/* the light sensor looks through the panel: the hub is told what panel, how bright it is and what this sensor is off by */
+static void
+the_panel_over_the_light_sensor(void)
+{
+	uint8_t own[33];
+
+	memset(own, 1, sizeof(own));
+	shub_put32(own + 25, 210);
+	shub_put32(own + 29, 4000);             /* (not one a factory writes) */
+	own_calibration = own;
+	own_calibration_size = sizeof(own);
+	comes_up();
+	CHECK(chip.told_times[0x54] == 1 && shub_le32(chip.told[0x54]) == 210 && shub_le32(chip.told[0x54] + 4) == 0, "%u", chip.told_times[0x54]);
+	CHECK(chip.told_times[0x56] == 1 && shub_le32(chip.told[0x56]) == 2, "%u", chip.told_times[0x56]);
+	CHECK(chip.told_times[0x91] == 1 && shub_le32(chip.told[0x91]) == 12750, "%u", shub_le32(chip.told[0x91]));
+	panel_light = 520;                      /* (a little: not told) */
+	usleep(1500000);
+	CHECK(chip.told_times[0x91] == 1, "%u", chip.told_times[0x91]);
+	panel_light = 1000;
+	CHECK(WITHIN(5000, chip.told_times[0x91] == 2) && shub_le32(chip.told[0x91]) == 25500, "%u", shub_le32(chip.told[0x91]));
 }
 
 static void
@@ -1030,7 +1057,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "not_asked_for", not_asked_for }, { "from_cold", from_cold }, { "samples", samples },
-		{ "calibration_is_kept", calibration_is_kept },
+		{ "calibration_is_kept", calibration_is_kept }, { "the_panel_over_the_light_sensor", the_panel_over_the_light_sensor },
 		{ "follows_what_is_wanted", follows_what_is_wanted }, { "says_it_is_awake", says_it_is_awake },
 		{ "takes_half_of_it", takes_half_of_it }, { "loses_some", loses_some }, { "damages_one", damages_one },
 		{ "nobody_there", nobody_there }, { "no_firmware_in_the_image", no_firmware_in_the_image }, { "no_power_chip", no_power_chip },
