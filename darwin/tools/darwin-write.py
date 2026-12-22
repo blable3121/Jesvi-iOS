@@ -116,7 +116,7 @@ def phone(script, binary=False):
                        capture_output=True, timeout=3600)
     if r.returncode != 0:
         raise Refused('the phone said %d: %s' % (r.returncode, (r.stdout + r.stderr).decode(errors='replace')[-400:]))
-    return r.stdout if binary else r.stdout.decode(errors='replace')
+    return r.stdout if binary else r.stdout.decode(errors='replace').replace('\r\n', '\n')      # (adb on Windows ends lines its way)
 
 
 def phone_bytes(command):
