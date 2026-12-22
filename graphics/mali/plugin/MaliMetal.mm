@@ -15,6 +15,7 @@
 #include <IOKit/IOKitLib.h>
 #include <initializer_list>
 #include <dlfcn.h>
+#include <sys/sysctl.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -28,15 +29,17 @@
 #define LOG     "/private/var/log/mali-metal.log"
 #define SWITCHES "/private/var/local/mali-metal.env"
 
-/* one line of ours (the front end's name for it) */
+/* one line of ours (the front end's name for it): the window server's on the console, another program's first ones among
+ * what it says itself (launchd puts that into the kernel's log) */
 extern "C" void sm2_logs(const char *s)
 {
 	static int console, file;
+	static _Atomic int said;
 	static dispatch_once_t once;
 	char line[700];
 
 	dispatch_once(&once, ^{
-		console = strcmp(getprogname(), "backboardd") == 0 ? open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC) : -1;
+		console = strcmp(getprogname(), "backboardd") == 0 ? open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC) : STDERR_FILENO;
 		file = open(LOG, O_WRONLY | O_APPEND | O_CLOEXEC);
 	});
 	int n = snprintf(line, sizeof(line), "Mali[%d %s]: %s\n", getpid(), getprogname(), s);
@@ -44,7 +47,7 @@ extern "C" void sm2_logs(const char *s)
 		n = (int)sizeof(line) - 1;
 		line[n - 1] = '\n';
 	}
-	if (console >= 0)
+	if (console >= 0 && (console != STDERR_FILENO || said++ < 60))
 		write(console, line, (size_t)n);
 	if (file >= 0)
 		write(file, line, (size_t)n);
@@ -203,6 +206,18 @@ static void switches(void)
 	}
 	if (file)
 		fclose(file);
+	/* and one start's own: those among the kernel's boot arguments (MM_AFBC=0) */
+	char args[1024] = "", *rest = args;
+	size_t length = sizeof(args) - 1;
+	sysctlbyname("kern.bootargs", args, &length, NULL, 0);
+	while (char *arg = strsep(&rest, " ")) {
+		char *value = strncmp(arg, "MM_", 3) == 0 ? strchr(arg, '=') : NULL;
+		if (value) {
+			*value++ = 0;
+			setenv(arg, value, 1);
+			say("switch %s=%s, from the boot arguments", arg, value);
+		}
+	}
 	for (auto &o : ours)
 		setenv(o[0], o[1], 0);
 	/* plain rows: what the display and other programs read are not Apple's compressed or ten-bit pictures */
