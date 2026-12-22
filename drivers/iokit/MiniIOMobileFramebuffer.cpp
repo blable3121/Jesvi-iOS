@@ -237,6 +237,9 @@ swapQueue(void)
 static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
 /* boot-arg fb_fps (1, the default): a line a second while something moves, the frames shown in it ("fps:") */
 static TUNABLE(uint32_t, gFps, "fb_fps", 1);
+/* fb_late=1: a line for every frame that comes more than FRAME_LATE ms after the one before while something moves, and where that went */
+#define FRAME_LATE              25
+static TUNABLE(uint32_t, gLate, "fb_late", 0);
 /*
  * Flipping (boot-arg fb_flip, 1 by default where the board names the pipe the firmware scans its framebuffer out through,
  * soc: [display] scanout_pipe, ctl0; board: [screen] flip_region). Written into the one buffer the panel is read from,
@@ -533,6 +536,8 @@ public:
 	 */
 	uint8_t         fLayers[SWAP_SIZE];
 	uint32_t        fShowFresh;                     /* show(): the layers the swap being shown gave anew */
+	uint64_t        fSwapGiven[SWAP_QUEUE];         /* (gLate) when each was given, and the one being shown */
+	uint64_t        fShowGiven;
 	unsigned        fSwapFirst, fSwapsWaiting;
 	/*
 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
@@ -2396,6 +2401,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		memcpy(fSwap[slot] + SWAP_LAYERS_SET, &all, 4);
 	}
 	fSwapFresh[slot] = set & ~cleared;
+	fSwapGiven[slot] = now;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(fSwap[slot], SWAP_SURFACE(layer));
 
@@ -2427,6 +2433,7 @@ IOMobileFramebuffer::presenter(void)
 		memcpy(swap, fSwap[fSwapFirst], SWAP_SIZE);
 		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
 		fShowFresh = fSwapFresh[fSwapFirst];
+		fShowGiven = fSwapGiven[fSwapFirst];
 		IOLockUnlock(fSwapLock);
 		if (!bound) {
 			bound = true;           /* (at the first frame: every core is up by then) */
@@ -2449,6 +2456,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	hakios_cpufreq_hint();                  /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
+	const uint64_t taken = began;
+	uint64_t renewed;                               /* no old picture any more, or no longer waited for */
 	uint32_t layers = 0;
 	MiniIOSurface * recorded = NULL;
 	bool report;
@@ -2488,6 +2497,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		fShown[slot].drawn = s->drawn;
 	}
+	renewed = mach_absolute_time();
 	if (fFlipCount != 0 && fGraphics) {
 		pollFlipSettle();
 	}
@@ -2602,6 +2612,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			fSecLongest = nanos > fSecLongest ? (uint32_t) nanos : fSecLongest;
 			fSecLate += nanos > 20;
 			fSecLate2 += nanos > 34;
+			if (gLate && nanos >= FRAME_LATE) {
+				/* (given before the last one was even shown: the display is what is behind) */
+				hakios_tl("late: %llu ms at %llu: given %s%llu us after the last was shown, taken %llu later; old picture %llu, GPU %llu; surface %u\n",
+				    nanos, micros(began), fShowGiven < fLastFrame ? "-" : "",
+				    micros(fShowGiven < fLastFrame ? fLastFrame - fShowGiven : fShowGiven - fLastFrame),
+				    micros(taken > fShowGiven ? taken - fShowGiven : 0), micros(renewed - taken), micros(ready - renewed),
+				    swapWord(swap, SWAP_SURFACE(0)));
+			}
 		}
 	}
 	fLastFrame = began;

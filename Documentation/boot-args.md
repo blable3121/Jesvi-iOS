@@ -35,6 +35,7 @@ beside the code, so the file named in each heading has the full explanation.
 | `display_probe` | display_probe=1 before any step: read what the firmware left the display controller doing (display_probe() below; two clocks are turned on, nothing else written) |
 | `gpu` | gpu=1, on the phone and with the GPU's firmware in the small image: the GPU is started while the system starts and kept for the window server to draw with (the service HakiosGPU; "the GPU kept on" below). |
 | `gpu_exact` | gpu_exact=0: the core does not wait to be idle before it notes the time |
+| `fb_late` | fb_late=1: a line for every frame more than 25 ms after the one before while something moves: when the window server gave it, how long an old picture and the GPU were waited for |
 | `gpu_log` | gpu_log=1: a line for every submission and the time the core spent on it. On a Mali: a line a second, how long pixels and vertices took and the ten chains that took longest: whose, the picture's size, draws (L: what was there is read first, m: several targets), ms |
 | `gpu_private` | gpu_private=1: the ring and the page of fences for the core's privileged accesses alone, as Linux maps them (MSM_BO_MAP_PRIV): CP_APRIV_CNTL makes the ring's own fetches and writes privileged, and a program's command buffer, run unprivileged, then cannot write into the ring or forge a fence. |
 | `gpu_recover` | gpu_recover=1: a submission the core never finishes does not cost the rest of the run. |
