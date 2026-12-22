@@ -432,7 +432,8 @@ steps_start(void)
  *     until it was turned about. CompassIgnoreCalibration, a preference of locationd's own (read at 0x100aebc10), takes the
  *     field as it is, but says of it that it is not calibrated, and the Compass then shows no degrees ("--"). So the field
  *     is said to be calibrated by hand as well, with nothing to take off (CompassManualCalibration, CompassOffsetManualX,
- *     Y and Z: 0; CLCompassCalculator reads all three, or the level stays 0). Set at every start, for root and for mobile. Boot-arg loc_magcal=1 leaves it to the calibrator.
+ *     Y and Z: 0; CLCompassCalculator reads all three, or the level stays 0). Set at every start, for root and for mobile.
+ *     Boot-arg loc_magcal=1 leaves it to the calibrator.
  *     After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
  */
 static void

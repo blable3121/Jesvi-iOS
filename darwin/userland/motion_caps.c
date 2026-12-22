@@ -14,11 +14,18 @@
  * compared first: another build of the cache is left alone. Boot-arg motion_caps=1: left as it is; motion_say=1: what
  * the application is given is said on the console, once a second (a motion counts from the flag at 131 on; the
  * magnetometer's calibration at 76, the heading at 84 as CMDeviceMotion reads them).
+ *
+ * A field that the sensor hub corrects itself is given to CoreMotion as calibrated by hand (CompassManualCalibration,
+ * inject_locationd_gnss.c, 10). Its compass then says level 1 of it, always, and the mixer turns to north only from
+ * level 3 on (CLSensorFusion9AxisMekf::feedCompassData): the Compass showed 0 degrees whatever the hub said. So level 3
+ * is what a calibration by hand gives here, as the hub says 3 of 3 of its field: one word of the calculator's start.
  * After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
  */
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <objc/runtime.h>
 #include <stdint.h>
@@ -33,6 +40,8 @@
 #define CAPS_ONCE       0x1ee1597b8UL
 #define CAPS_WORD       0x1ee1597c0UL
 #define CAPS_PROCESSOR  (1ULL << 4 | 1ULL << 5 | 1ULL << 6 | 1ULL << 7 | 1ULL << 9)
+
+#define BY_HAND_LEVEL   0x1a88e65acUL   /* CLCompassCalculator's constructor: the level of a calibration by hand */
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
@@ -102,6 +111,23 @@ motion_say(void)
 	}
 }
 
+/* mov w8,#1; str w8,[x19,#1364] -> mov w8,#3 */
+static int
+by_hand_is_level_3(uintptr_t slide)
+{
+	uint32_t *const at = (uint32_t *)(BY_HAND_LEVEL + slide);
+	const vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
+
+	if (at[0] != 0x52800028 || at[1] != 0xb9055668 ||
+	    vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+		return 0;
+	}
+	at[0] = 0x52800068;
+	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+	sys_icache_invalidate(at, sizeof(at[0]));
+	return 1;
+}
+
 static void
 motion_caps(void *unused __attribute__((unused)))
 {
@@ -112,7 +138,7 @@ motion_caps(void *unused __attribute__((unused)))
 	const uintptr_t slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	volatile uint64_t *const word = (volatile uint64_t *)(CAPS_WORD + slide);
 	uint64_t was, began;
-	int fd;
+	int fd, level;
 
 	/* (an application without CoreMotion: nothing to do, and its functions are not to be called) */
 	if (length == 0 || dlopen("/System/Library/Frameworks/CoreMotion.framework/CoreMotion", RTLD_NOLOAD | RTLD_LAZY) == NULL ||
@@ -132,9 +158,10 @@ motion_caps(void *unused __attribute__((unused)))
 	/* (not from the constructor: CoreMotion has not been started yet then, and the function ends the program) */
 	was = ((uint64_t (*)(void))(CAPS_FUNCTION + slide))();
 	*word = was & ~CAPS_PROCESSOR;
+	level = by_hand_is_level_3(slide);
 	if ((fd = open("/dev/console", O_WRONLY | O_NOCTTY)) >= 0) {
-		dprintf(fd, "hakios: CoreMotion in %s: capabilities %#llx, now %#llx, %llu us\n", getprogname(), was, *word,
-		    (mach_absolute_time() - began) / 26);
+		dprintf(fd, "hakios: CoreMotion in %s: capabilities %#llx, now %#llx, calibrated by hand %s, %llu us\n", getprogname(), was, *word,
+		    level ? "is level 3" : "left as it is", (mach_absolute_time() - began) / 26);
 		close(fd);
 	}
 }
