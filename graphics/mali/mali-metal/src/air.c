@@ -995,8 +995,11 @@ mm_pack_open(void)
          return;
    }
    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-   if (fd < 0)
+   if (fd < 0) {
+      if (errno != ENOENT)
+         mm_log("mali-metal: no programs made ahead: %s: %s", path, strerror(errno));
       return;
+   }
    struct stat st;
    if (fstat(fd, &st) == 0 && st.st_size > (off_t)sizeof(struct mm_pack_header)) {
       const struct mm_pack_header *p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -1005,9 +1008,14 @@ mm_pack_open(void)
              p->count <= (st.st_size - sizeof(*p)) / sizeof(p->entries[0])) {
             mm_pack = p;
             mm_pack_size = st.st_size;
+            if (getenv("MM_JOURNAL"))
+               mm_log("mali-metal: %llu programs made ahead in %s", (unsigned long long)p->count, path);
          } else {
+            mm_log("mali-metal: %s is not a pack of programs", path);
             munmap((void *)p, st.st_size);
          }
+      } else {
+         mm_log("mali-metal: no programs made ahead: %s: %s", path, strerror(errno));
       }
    }
    close(fd);
@@ -1722,6 +1730,17 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
          dev->cache_upgrades++;
          hit = false;
       }
+   }
+   if (!hit && getenv("MM_JOURNAL")) {
+      /* what the key is made of, to be held against the same function's in mm-pipelines' output */
+      blake3_hash body, layout_in;
+      _mesa_blake3_compute(fn->bitcode, fn->size, body);
+      _mesa_blake3_compute(vs_layout, vs_layout ? sizeof(*vs_layout) : 0, layout_in);
+      mm_log("mali-metal: miss %s key %02x%02x%02x%02x body %zu %02x%02x fc %u %02x%02x sizes %u %u gpu %llx np %x layout "
+             "%02x%02x%02x pos %u linked %u upgrade %d",
+             fn->entry, key[0], key[1], key[2], key[3], fn->size, body[0], body[1], fn->specialized, fn->fc_hash[0],
+             fn->fc_hash[1], sizes[1], sizes[2], (unsigned long long)gpu_id, (unsigned)noperspective, layout_in[0],
+             layout_in[1], layout_in[2], fn->reads_position, num_linked, (int)dev->cache_upgrades);
    }
    if (!hit) {
       if (mm_cache_only_miss(fn))

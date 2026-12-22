@@ -523,6 +523,73 @@ test_visible_sizes(void)
    mm_fake_gpu_destroy(f);
 }
 
+/* A linked function the shader calls by a name that is not its own (MTLFunctionDescriptor.specializedName), with a
+ * function constant and a static initializer of its own and a local struct of a texture and points filled in a loop;
+ * and the shader hands it to a function of its module, which calls its argument. RenderBox's custom effects are all of
+ * these (iOS 27's icons: every one was refused, and the icons came out without the layers they draw). */
+static void
+test_visible_linked_as(void)
+{
+   vf_switch(true);
+   NmbDevice *dev = mmd_device_open("fake", NULL);
+   CHECK(dev, "linked as: device: %s", mmd_last_error());
+   if (!dev)
+      return;
+   NmbLibrary *vl = mmd_library_new(dev, mm_tint_vs_bc, mm_tint_vs_bc_size, true);
+   NmbLibrary *fl = mmd_library_new(dev, mm_fnarg_fs_bc, mm_fnarg_fs_bc_size, true);
+   NmbLibrary *xl = mmd_library_new(dev, mm_custom_fn_bc, mm_custom_fn_bc_size, true);
+   NmbFunction *vs = vl ? mmd_function_new(vl, "mm_tint_vs") : NULL;
+   NmbFunction *fs = fl ? mmd_function_new(fl, "mm_fnarg_fs") : NULL;
+   const uint32_t seven = 7, zero = 0;
+   const struct NmbConstant k7 = {.index = 1, .type = 33 /* MTLDataTypeUInt */, .bytes = &seven, .length = 4};
+   const struct NmbConstant k0 = {.index = 1, .type = 33, .bytes = &zero, .length = 4};
+   NmbFunction *own = xl ? mmd_function_new_with_descriptor(xl, "mm_custom_fn", NULL, 0, &k0, 1, true) : NULL;
+   NmbFunction *as0 = xl ? mmd_function_new_with_descriptor(xl, "mm_custom_fn", "custom_fn", 0, &k0, 1, true) : NULL;
+   NmbFunction *as7 = xl ? mmd_function_new_with_descriptor(xl, "mm_custom_fn", "custom_fn", 0, &k7, 1, true) : NULL;
+   NmbFunction *bare = xl ? mmd_function_new_with_descriptor(xl, "mm_custom_fn", "custom_fn", 0, NULL, 0, false) : NULL;
+   CHECK(vs && fs && own && as0 && as7 && bare, "linked as: the functions: %s", mmd_last_error());
+   if (vs && fs && own && as0 && as7 && bare) {
+      struct NmbRenderPipelineDescriptor *rpd = calloc(1, sizeof(*rpd));
+      rpd->vertex = vs;
+      rpd->fragment = fs;
+      rpd->colors[0] = (struct NmbColorAttachment){.format = 80, .write_mask = 0xf};
+      rpd->vertex_inputs = 1;
+      rpd->attributes[0] = (struct NmbVertexAttribute){29, 0, 0};
+      rpd->attributes[1] = (struct NmbVertexAttribute){29, 8, 0};
+      rpd->layouts[0] = (struct NmbVertexLayout){16, 1, 1};
+      NmbFunction *linked[1] = {own};
+      rpd->fragment_linked.functions = linked;
+      rpd->fragment_linked.function_count = 1;
+      CHECK(!mmd_render_pipeline_new(dev, rpd) && strstr(mmd_last_error(), "custom_fn, which is not one"),
+            "linked as: under its own name: refused, the name called said: %s", mmd_last_error());
+      linked[0] = bare;
+      CHECK(!mmd_render_pipeline_new(dev, rpd) && strstr(mmd_last_error(), "'variant'"),
+            "linked as: without its required constant: refused, the constant named: %s", mmd_last_error());
+      unsigned long size[2] = {0, 0};
+      for (unsigned i = 0; i < 2; i++) {
+         linked[0] = i ? as7 : as0;
+         NmbRenderPipeline *rp = mmd_render_pipeline_new(dev, rpd);
+         CHECK(rp, "linked as: custom_fn with variant %u: the pipeline compiles: %s", i ? 7 : 0, mmd_last_error());
+         size[i] = rp ? mm_test_fragment_code_size(rp) : 0;
+         mmd_render_pipeline_release(rp);
+      }
+      /* variant 7 samples at a point of the buffer, 0 at one made of the varying: not one binary for both */
+      CHECK(size[0] && size[1] && size[0] != size[1], "linked as: the constant is the function's own: %lu and %lu bytes",
+            size[0], size[1]);
+      free(rpd);
+   }
+   mmd_function_release(vs);
+   mmd_function_release(fs);
+   mmd_function_release(own);
+   mmd_function_release(as0);
+   mmd_function_release(as7);
+   mmd_function_release(bare);
+   mmd_library_release(vl);
+   mmd_library_release(fl);
+   mmd_library_release(xl);
+   mmd_device_release(dev);
+}
+
 /* A render pipeline's linked functions: mm_linked_fs calls mm_visible_fn by name, and the pipeline whose
  * fragmentLinkedFunctions hold it compiles with its body inlined; without it, with a fragment function in its place,
  * or with the switch off, the pipeline is refused by name. */
@@ -623,6 +690,7 @@ mm_test_visible(void)
    test_visible_sizes();
    test_visible_abi();
    test_visible_linked();
+   test_visible_linked_as();
    test_visible_tile();
    if (was)
       setenv("MM_VISIBLE", keep, 1);
