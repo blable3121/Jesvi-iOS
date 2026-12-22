@@ -68,6 +68,8 @@ bool nmb_binary_archive_serialize(NmbBinaryArchive *, const char *path);
 NmbBuffer *nmb_buffer_new(NmbDevice *, uint64_t length, uint64_t options, const void *bytes /* NULL: zeroed */);
 /* Wraps page-aligned memory the caller keeps mapped until the buffer is released (an IOSurface's base, host pages). */
 NmbBuffer *nmb_buffer_new_no_copy(NmbDevice *, void *pointer, uint64_t length, uint64_t options);
+/* The same of an IOSurface, by its ID, which begins at surface_base: whole pages from the one that is in. */
+NmbBuffer *nmb_buffer_new_surface(NmbDevice *, uint32_t surface, void *surface_base, void *pointer, uint64_t length);
 void nmb_buffer_release(NmbBuffer *);
 void *nmb_buffer_contents(const NmbBuffer *);
 uint64_t nmb_buffer_length(const NmbBuffer *);

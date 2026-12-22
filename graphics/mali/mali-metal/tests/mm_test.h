@@ -39,6 +39,7 @@ extern const char *mm_test_self;
 void mm_test_queue(void);
 int mm_test_queue_child(int argc, char **argv);
 void mm_test_drm(void);
+void mm_test_hakios(void); /* HakiOS's service HakiosMali, and what each pass waits for */
 void mm_test_replay(void);
 void mm_test_m3(void);
 void mm_test_compute(void);

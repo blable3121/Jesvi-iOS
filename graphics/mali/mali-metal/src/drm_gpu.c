@@ -511,6 +511,9 @@ drm_wait(void *impl, uint64_t seqno, uint64_t timeout_ns)
    return 0;
 }
 
+static void drm_stats(void *impl, struct mm_drm_stats *out);
+static void drm_gpu_close(void *impl);
+
 static const struct mm_gpu_ops drm_ops = {
    .bo_new = drm_bo_new,
    .bo_import = drm_bo_import,
@@ -518,6 +521,8 @@ static const struct mm_gpu_ops drm_ops = {
    .submit = drm_submit,
    .wait = drm_wait,
    .sync = drm_sync,
+   .stats = drm_stats,
+   .close = drm_gpu_close,
 };
 
 struct mm_gpu *
@@ -567,10 +572,10 @@ mm_drm_gpu_open(void)
    return &g->gpu;
 }
 
-void
-mm_drm_gpu_stats(struct mm_gpu *gpu, struct mm_drm_stats *out)
+static void
+drm_stats(void *impl, struct mm_drm_stats *out)
 {
-   struct mm_drm_gpu *g = gpu->impl;
+   struct mm_drm_gpu *g = impl;
    pthread_mutex_lock(&g->lock);
    *out = g->stats;
    memset(out->live_bos, 0, sizeof(out->live_bos));
@@ -583,35 +588,10 @@ mm_drm_gpu_stats(struct mm_gpu *gpu, struct mm_drm_stats *out)
    pthread_mutex_unlock(&g->lock);
 }
 
-const char *const mm_bo_kind_names[MM_BO_KINDS] = {"pass", "state", "code", "texture", "buffer", "heap", "import",
-                                                   "other"};
-
-unsigned
-mm_bo_kind(const char *name)
+static void
+drm_gpu_close(void *impl)
 {
-   if (!name)
-      return MM_BO_KIND_OTHER;
-   if (!strcmp(name, "mm-pass") || !strcmp(name, "mm-compute"))
-      return MM_BO_KIND_PASS;
-   if (!strcmp(name, "mm-state"))
-      return MM_BO_KIND_STATE;
-   if (!strcmp(name, "mm-code"))
-      return MM_BO_KIND_CODE;
-   if (!strncmp(name, "mmd-texture", 11))
-      return MM_BO_KIND_TEXTURE;
-   if (!strncmp(name, "mmd-buffer", 10))
-      return MM_BO_KIND_BUFFER;
-   if (!strcmp(name, "mm-tiler-heap"))
-      return MM_BO_KIND_HEAP;
-   return MM_BO_KIND_OTHER;
-}
-
-void
-mm_drm_gpu_close(struct mm_gpu *gpu)
-{
-   if (!gpu)
-      return;
-   struct mm_drm_gpu *g = gpu->impl;
+   struct mm_drm_gpu *g = impl;
    if (g->vtc_sync)
       drmSyncobjDestroy(g->fd, g->vtc_sync);
    for (unsigned i = 0; i < MM_DRM_MAX_INFLIGHT; i++) {

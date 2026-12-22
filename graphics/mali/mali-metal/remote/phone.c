@@ -268,6 +268,58 @@ run_once(uint64_t vertex, uint64_t fragment, struct wire_ran *r, bool clocks)
    }
 }
 
+/* ---- passes beside each other ------------------------------------------------------------------------------------ */
+
+static struct wire_ask kept[WIRE_KEPT];
+static unsigned nr_kept;
+static uint64_t given; /* the number of the last of them */
+
+/* As HakiOS's own driver runs them (drivers/board/mali.c): each slot takes its chains in order, a pass's pixels after its
+ * vertices, and a chain after every pass up to its `after`. The first two are said with the order of the atoms, which
+ * leaves what a vertex chain waits for of the pixels; pixels need no more, as those before them are in order. */
+static void
+run_kept(uint32_t (*events)[2], struct wire_ran *r)
+{
+   struct kb_atom atoms[2 * WIRE_KEPT];
+   unsigned n = 0, last[2] = {0, 0}, pixels[WIRE_KEPT + 1] = {0}; /* the newest fragment atom of the first i passes */
+   memset(atoms, 0, sizeof(atoms));
+   memset(events, 0, sizeof(*events) * WIRE_KEPT);
+   for (unsigned i = 0; i < nr_kept; i++) {
+      const struct wire_ask *k = &kept[i];
+      const uint64_t before = given - nr_kept, after = k->after[1] > before ? k->after[1] - before : 0;
+      unsigned mine = 0;
+      if (k->a) {
+         atoms[n] = (struct kb_atom){.jc = k->a, .atom_number = n + 1, .core_req = REQ_CS | REQ_T, .udata = {i, 0}};
+         atoms[n].pre_dep[0].atom = last[1], atoms[n].pre_dep[0].type = last[1] ? 2 /* order */ : 0;
+         atoms[n].pre_dep[1].atom = pixels[after], atoms[n].pre_dep[1].type = pixels[after] ? 1 /* data */ : 0;
+         last[1] = mine = ++n;
+      }
+      if (k->b) {
+         const unsigned vertices = mine ? mine : last[1];
+         atoms[n] = (struct kb_atom){.jc = k->b, .atom_number = n + 1, .core_req = REQ_FS, .udata = {i, 1}};
+         atoms[n].pre_dep[0].atom = vertices, atoms[n].pre_dep[0].type = vertices ? 1 : 0;
+         atoms[n].pre_dep[1].atom = last[0], atoms[n].pre_dep[1].type = last[0] ? 2 : 0;
+         last[0] = ++n;
+      }
+      pixels[i + 1] = last[0];
+   }
+   struct kb_submit s = {.addr = (uint64_t)atoms, .nr_atoms = n, .stride = sizeof(atoms[0])};
+   const uint64_t start = now();
+   if (n && ioctl(gpu, KB_JOB_SUBMIT, &s))
+      die("submit");
+   for (unsigned left = n; left; left--) {
+      struct pollfd p = {.fd = gpu, .events = POLLIN};
+      if (poll(&p, 1, 20000) != 1)
+         die("the GPU does not answer");
+      struct kb_event e;
+      if (read(gpu, &e, sizeof(e)) != sizeof(e))
+         die("event");
+      events[e.udata[0]][e.udata[1]] = e.code;
+   }
+   memset(r, 0, sizeof(*r));
+   r->best_ns = r->middle_ns = now() - start;
+}
+
 static int
 by_time(const void *a, const void *b)
 {
@@ -275,9 +327,11 @@ by_time(const void *a, const void *b)
    return x < y ? -1 : x > y;
 }
 
+/* One pass (vertex, fragment), or with `together` those kept */
 static void
-run(uint64_t vertex, uint64_t fragment, unsigned runs)
+run(uint64_t vertex, uint64_t fragment, unsigned runs, bool together)
 {
+   uint32_t events[WIRE_KEPT][2];
    if (runs < 1)
       runs = 1;
    uint64_t *times = calloc(runs, sizeof(*times));
@@ -292,8 +346,13 @@ run(uint64_t vertex, uint64_t fragment, unsigned runs)
          if (areas[i].mem && (n || !(areas[i].flags & WIRE_QUIET)))
             area_sync(&areas[i], TO_GPU);
       struct wire_ran r;
-      run_once(vertex, fragment, &r, runs > 1);
-      const bool bad = (r.vertex_event | r.fragment_event) > 1;
+      if (together)
+         run_kept(events, &r);
+      else
+         run_once(vertex, fragment, &r, runs > 1);
+      bool bad = (r.vertex_event | r.fragment_event) > 1;
+      for (unsigned i = 0; together && i < nr_kept; i++)
+         bad |= (events[i][0] | events[i][1]) > 1;
       times[n] = r.best_ns;
       const uint64_t v = best.vertex_gpu_ns, f = best.fragment_gpu_ns;
       if (bad || r.best_ns < best.best_ns)
@@ -313,6 +372,10 @@ run(uint64_t vertex, uint64_t fragment, unsigned runs)
    qsort(times, runs, sizeof(*times), by_time);
    best.middle_ns = times[runs / 2];
    free(times);
+   if (together) {
+      put(events, nr_kept * sizeof(events[0]));
+      nr_kept = 0;
+   }
    put(&best, sizeof(best));
    for (unsigned i = 0; i < nr_areas; i++) {
       struct area *a = &areas[i];
@@ -366,7 +429,12 @@ serve(void)
          if (a->sent)
             memcpy(a->sent + (q.a - (uint64_t)a->mem), a->mem + (q.a - (uint64_t)a->mem), q.b);
       } else if (q.op == WIRE_RUN) {
-         run(q.a, q.b, q.runs);
+         run(q.a, q.b, q.runs, false);
+      } else if (q.op == WIRE_GIVE && nr_kept < WIRE_KEPT) {
+         kept[nr_kept++] = q;
+         given++;
+      } else if (q.op == WIRE_GO) {
+         run(0, 0, q.runs, true);
       } else {
          errno = EPROTO;
          die("a word not known");

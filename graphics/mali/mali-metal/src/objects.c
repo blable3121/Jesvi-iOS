@@ -573,7 +573,7 @@ mo_gpu_close(NmbDevice *d)
    else if (d->remote)
       mm_remote_gpu_close(d->gpu);
    else
-      mm_drm_gpu_close(d->gpu);
+      d->gpu->ops->close(d->gpu->impl);
 }
 
 /* ---- device ------------------------------------------------------------------------------------------------- */
@@ -1027,15 +1027,16 @@ mo_res_cache_finish(NmbDevice *d)
    pthread_mutex_destroy(&c->lock);
 }
 
-/* loader: "fake" opens the host tests' fake GPU; NULL, "panfrost" or "starbite" the phone's (src/drm_gpu.c: Panfrost's
- * DRM requests through starbite-drm to StarbiteMali). */
+/* loader: "fake" opens the host tests' fake GPU; NULL, "hakios", "panfrost" or "starbite" the phone's, whichever kernel it
+ * has (src/gpu.c). */
 NmbDevice *
 mmd_device_open(const char *loader, const char *cache)
 {
    const bool fake = loader && strcmp(loader, "fake") == 0;
    const bool remote = mm_remote_gpu_open && loader && strcmp(loader, "remote") == 0;
-   if (!fake && !remote && loader && strcmp(loader, "panfrost") != 0 && strcmp(loader, "starbite") != 0) {
-      MMD_REFUSE("mali-metal: not supported: a GPU backend for \"%s\" (fake, panfrost or starbite)", loader);
+   if (!fake && !remote && loader && strcmp(loader, "hakios") != 0 && strcmp(loader, "panfrost") != 0 &&
+       strcmp(loader, "starbite") != 0) {
+      MMD_REFUSE("mali-metal: not supported: a GPU backend for \"%s\" (fake, hakios, panfrost or starbite)", loader);
       return NULL;
    }
    NmbDevice *d = calloc(1, sizeof(*d));
@@ -1056,7 +1057,7 @@ mmd_device_open(const char *loader, const char *cache)
          free(d);
          return NULL;
       }
-   } else if (!(d->gpu = mm_drm_gpu_open())) {
+   } else if (!(d->gpu = mm_gpu_open())) {
       free(d);
       return NULL;
    }
@@ -2149,10 +2150,10 @@ mmd_buffer_new(NmbDevice *d, uint64_t length, uint64_t options, const void *byte
    return b;
 }
 
-NmbBuffer *
-mmd_buffer_new_no_copy(NmbDevice *d, void *pointer, uint64_t length, uint64_t options)
+/* The caller's memory; or, when SURFACE is an IOSurface's ID and the backend knows what that is, that surface's */
+static NmbBuffer *
+mo_buffer_import(NmbDevice *d, uint32_t surface, void *surface_base, void *pointer, uint64_t length)
 {
-   (void)options;
    if (!d->gpu->ops->bo_import) {
       MMD_REFUSE("mali-metal: not supported: caller memory on this GPU backend");
       return NULL;
@@ -2163,7 +2164,9 @@ mmd_buffer_new_no_copy(NmbDevice *d, void *pointer, uint64_t length, uint64_t op
       return NULL;
    }
    const double t0 = mo_now();
-   const bool imported = d->gpu->ops->bo_import(d->gpu->impl, pointer, length, "mmd-buffer-no-copy", &b->bo);
+   const bool as_surface = surface && d->gpu->ops->bo_surface &&
+                           d->gpu->ops->bo_surface(d->gpu->impl, surface, surface_base, pointer, length, "mmd-surface", &b->bo);
+   const bool imported = as_surface || d->gpu->ops->bo_import(d->gpu->impl, pointer, length, "mmd-buffer-no-copy", &b->bo);
    mo_tls_costs.import += (mo_now() - t0) * 1e3;
    mo_tls_costs.imports++;
    if (!imported) {
@@ -2180,6 +2183,19 @@ mmd_buffer_new_no_copy(NmbDevice *d, void *pointer, uint64_t length, uint64_t op
    d->imports_head = b;
    pthread_mutex_unlock(&d->imports_lock);
    return b;
+}
+
+NmbBuffer *
+mmd_buffer_new_no_copy(NmbDevice *d, void *pointer, uint64_t length, uint64_t options)
+{
+   (void)options;
+   return mo_buffer_import(d, 0, NULL, pointer, length);
+}
+
+NmbBuffer *
+mmd_buffer_new_surface(NmbDevice *d, uint32_t surface, void *surface_base, void *pointer, uint64_t length)
+{
+   return mo_buffer_import(d, surface, surface_base, pointer, length);
 }
 
 void
@@ -4906,6 +4922,8 @@ mo_sync_segment_run(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned first, un
    pthread_mutex_lock(&d->imports_lock);
    for (NmbBuffer *b = d->imports_head; b; b = b->imp_next) {
       const bool iosurface_only = b->is_iosurface && !b->cpu_exposed;
+      if (b->bo.kernel_syncs)
+         continue;
       /* P7: a shadow's CPU writes are cleaned by the load that makes them; what a pass wrote is invalidated, always */
       if (b->shadow && (!after || mm_shadow_mutation == 2))
          continue;
@@ -5237,7 +5255,8 @@ mo_submit_pass(NmbCommandBuffer *cb, struct mm_gpu *gpu, unsigned i, uint64_t *s
    }
    mo_xr_pass(&cb->passes[i], false);
    mo_pass_changed(&cb->passes[i], i, cb, false);
-   if (!gpu->ops->submit(gpu->impl, cb->passes[i].vtc_jc, cb->passes[i].frag_jc, seqno)) {
+   if (!(gpu->ops->give ? gpu->ops->give(gpu->impl, cb->passes[i].pass, cb->passes[i].vtc_jc, cb->passes[i].frag_jc, seqno)
+                        : gpu->ops->submit(gpu->impl, cb->passes[i].vtc_jc, cb->passes[i].frag_jc, seqno))) {
       snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
       if (mm_verbose)
          mo_report_pass(i, &cb->passes[i], false, 0, -2);

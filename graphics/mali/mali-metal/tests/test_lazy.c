@@ -41,7 +41,11 @@
 struct mm_fake_gpu *mm_objects_fake_gpu(struct NmbDevice *d);
 struct mm_device *mm_objects_mm_device(NmbDevice *d);
 
+#if PAN_ARCH >= 9
+#define HEAP_BYTES (64ull << 20)
+#else
 #define HEAP_BYTES (16ull << 20)
+#endif
 
 /* The live buffers of that name, and their bytes */
 static unsigned

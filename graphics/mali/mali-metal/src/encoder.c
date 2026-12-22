@@ -2794,6 +2794,8 @@ mm_pipeline_vs_counts(const struct mm_pipeline *p, uint32_t *vs_textures, uint32
  * N10.2 a pass of more than 128 ranges synced every imported buffer of the process instead, whatever its owner had
  * done with it (N10.1's SIGSEGV: one its owner had unmapped). Out of memory, *all as before (each walk is clamped to
  * the mapping, mm_cache_clean_invalidate_mapped). */
+enum { MM_PIXELS = 1 << MM_CHAIN_FRAGMENT, MM_VERTICES = 1 << MM_CHAIN_VERTEX }; /* the chain that uses it */
+
 static int
 mm_cmp_range(const void *a, const void *b)
 {
@@ -2817,6 +2819,17 @@ mm_range_take_why(struct mm_range *into, const struct mm_range *from)
    }
 }
 
+/* Whether two uses are one range: they overlap, or touch and are used alike. What is only read stays apart from what is
+ * written next to it (another buffer, or surface): nobody waits for it. */
+static bool
+mm_ranges_join(const struct mm_range *a, const struct mm_range *b)
+{
+   const uint64_t end_a = a->gpu + a->size, end_b = b->gpu + b->size;
+   if (a->gpu == end_b || b->gpu == end_a)
+      return a->written == b->written;
+   return a->gpu < end_b && b->gpu < end_a;
+}
+
 static void
 mm_pass_uses_finalize(struct mm_pass *pass)
 {
@@ -2828,12 +2841,13 @@ mm_pass_uses_finalize(struct mm_pass *pass)
    unsigned merged = 0;
    for (unsigned i = 0; i < pass->nr_uses; i++) {
       const struct mm_range r = pass->uses[i];
-      if (merged && r.gpu <= pass->uses[merged - 1].gpu + pass->uses[merged - 1].size) {
+      if (merged && mm_ranges_join(&pass->uses[merged - 1], &r)) {
          const uint64_t hi_prev = pass->uses[merged - 1].gpu + pass->uses[merged - 1].size;
          const uint64_t hi_cur = r.gpu + r.size;
          if (hi_cur > hi_prev)
             pass->uses[merged - 1].size = hi_cur - pass->uses[merged - 1].gpu;
          pass->uses[merged - 1].written |= r.written;
+         pass->uses[merged - 1].chains |= r.chains;
          mm_range_take_why(&pass->uses[merged - 1], &r);
       } else {
          pass->uses[merged++] = r;
@@ -2844,32 +2858,34 @@ mm_pass_uses_finalize(struct mm_pass *pass)
 }
 
 static void
-mm_pass_use(struct mm_pass *pass, uint64_t gpu, uint64_t size, bool written, unsigned kind, unsigned slot)
+mm_pass_use(struct mm_pass *pass, uint64_t gpu, uint64_t size, bool written, unsigned chains, unsigned kind, unsigned slot)
 {
-   const struct mm_range me = {.gpu = gpu, .size = size, .written = written, .kind = (uint8_t)kind,
-                               .slot = (uint8_t)slot, .big = size};
+   const struct mm_range me = {.gpu = gpu, .size = size, .written = written, .chains = (uint8_t)chains,
+                               .kind = (uint8_t)kind, .slot = (uint8_t)slot, .big = size};
    if (!gpu || !size || size > UINT64_MAX - gpu)
       return;
    if (pass->nr_uses) {
       if (pass->nr_uses <= 16 && !pass->uses_dirty) {
          for (unsigned i = 0; i < pass->nr_uses; i++) {
             struct mm_range *u = &pass->uses[i];
-            if (gpu <= u->gpu + u->size && u->gpu <= gpu + size) {
+            if (mm_ranges_join(u, &me)) {
                const uint64_t lo = MIN2(u->gpu, gpu), hi = MAX2(u->gpu + u->size, gpu + size);
                u->gpu = lo;
                u->size = hi - lo;
                u->written |= written;
+               u->chains |= me.chains;
                mm_range_take_why(u, &me);
                return;
             }
          }
       } else {
          struct mm_range *last = &pass->uses[pass->nr_uses - 1];
-         if (gpu <= last->gpu + last->size && last->gpu <= gpu + size) {
+         if (mm_ranges_join(last, &me)) {
             const uint64_t lo = MIN2(last->gpu, gpu), hi = MAX2(last->gpu + last->size, gpu + size);
             last->gpu = lo;
             last->size = hi - lo;
             last->written |= written;
+            last->chains |= me.chains;
             mm_range_take_why(last, &me);
             return;
          }
@@ -2892,10 +2908,10 @@ mm_pass_use(struct mm_pass *pass, uint64_t gpu, uint64_t size, bool written, uns
 
 /* The whole of an image's memory (every level; a view's image is its texture's). */
 static void
-mm_pass_use_image(struct mm_pass *pass, const struct mm_image *img, bool written, unsigned kind, unsigned slot)
+mm_pass_use_image(struct mm_pass *pass, const struct mm_image *img, bool written, unsigned chains, unsigned kind, unsigned slot)
 {
    if (img && !img->memoryless)
-      mm_pass_use(pass, img->plane.base, img->plane.layout.data_size_B, written, kind, slot);
+      mm_pass_use(pass, img->plane.base, img->plane.layout.data_size_B, written, chains, kind, slot);
 }
 
 unsigned
@@ -3125,7 +3141,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
       if (c->store == MM_STORE_STORE)
          pass->store.rts[rt] = pan_fb_store_iview(&c->image->view);
       if (c->load == MM_LOAD_LOAD || c->store == MM_STORE_STORE)
-         mm_pass_use_image(pass, c->image, c->store == MM_STORE_STORE, MM_USE_TARGET, rt);
+         mm_pass_use_image(pass, c->image, c->store == MM_STORE_STORE, MM_PIXELS, MM_USE_TARGET, rt);
       /* MM_MSAA, MTLStoreActionMultisampleResolve: the tile's four samples averaged by the writeback into the
        * one-sample resolve image (MALI_MSAA_AVERAGE, as Panfrost's multisampled render to texture); every tile, as a
        * clear's (the pass begins with no image load) */
@@ -3135,7 +3151,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
             .msaa = PAN_FB_MSAA_COPY_AVERAGE,
             .iview = &c->resolve->view,
          };
-         mm_pass_use_image(pass, c->resolve, true, MM_USE_TARGET, rt);
+         mm_pass_use_image(pass, c->resolve, true, MM_PIXELS, MM_USE_TARGET, rt);
       }
    }
    /* MM_DEPTH: the depth and the stencil attachment, as PanVK's CmdBeginRendering fills pan_fb_load.z/.s and
@@ -3167,7 +3183,7 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
             pass->store.s = pan_fb_store_iview(&a->image->view);
       }
       if (a->load == MM_LOAD_LOAD || a->store == MM_STORE_STORE)
-         mm_pass_use_image(pass, a->image, a->store == MM_STORE_STORE, MM_USE_TARGET, MM_MAX_COLORS + i);
+         mm_pass_use_image(pass, a->image, a->store == MM_STORE_STORE, MM_PIXELS, MM_USE_TARGET, MM_MAX_COLORS + i);
    }
    pass->z_image = desc->depth.image;
    pass->s_image = desc->stencil.image;
@@ -3205,14 +3221,10 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
    GENX(pan_emit_tls)(&pass->tls_info, pass->tls.cpu);
 
    /* The tiler: jm_emit_tiler_desc() / panvk cmd_prepare_tiler_context(). */
-   pan_cast_and_pack(pass->tiler_heap_desc.cpu, TILER_HEAP, heap) {
-      heap.size = dev->tiler_heap.size;
-      heap.base = dev->tiler_heap.gpu;
-      heap.bottom = dev->tiler_heap.gpu;
-      heap.top = dev->tiler_heap.gpu + dev->tiler_heap.size;
-   }
-   pass->hierarchy_mask = GENX(pan_select_tiler_hierarchy_mask)(width, height, dev->tiler_max_levels,
-                                                                pass->layout.tile_size_px, dev->tiler_heap.size);
+   mm_pass_heap_take(pass, 0, dev->tiler_heap.size);
+   /* (for the part of the heap the pass may have to do with: mm_order_next) */
+   pass->hierarchy_mask = GENX(pan_select_tiler_hierarchy_mask)(width, height, dev->tiler_max_levels, pass->layout.tile_size_px,
+                                                                dev->tiler_heap.size / (dev->gpu->ops->give ? 2 : 1));
    pan_cast_and_pack(pass->tiler_ctx_desc.cpu, TILER_CONTEXT, tiler) {
       tiler.hierarchy_mask = pass->hierarchy_mask;
       tiler.fb_width = width;
@@ -3229,6 +3241,31 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
    pass->tiler_ctx.bifrost.desc = pass->tiler_ctx_desc.gpu;
 #endif
    return pass;
+}
+
+uint64_t
+mm_pass_heap_need(const struct mm_pass *pass)
+{
+   return pass->compute ? 0 : pass->heap_need;
+}
+
+uint64_t
+mm_pass_heap_size(const struct mm_pass *pass)
+{
+   return pass->dev->tiler_heap.size;
+}
+
+void
+mm_pass_heap_take(struct mm_pass *pass, uint64_t offset, uint64_t size)
+{
+   pass->heap_at = pass->dev->tiler_heap.gpu + offset;
+   pass->heap_bytes = size;
+   pan_cast_and_pack(pass->tiler_heap_desc.cpu, TILER_HEAP, heap) {
+      heap.size = size;
+      heap.base = pass->heap_at;
+      heap.bottom = pass->heap_at;
+      heap.top = pass->heap_at + size;
+   }
 }
 
 #if PAN_ARCH < 9
@@ -3981,11 +4018,11 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
     * `device` buffer keeps its whole binding (the function indexes it) -- P8: unless it is a vertex function's read
     * at k x vertex_id + c (QuartzCore's fixed_vert_lph_spc; P7's "sync why", phone 2), bounded by the vertices. */
    for (unsigned i = 0; i < d->vs_texture_count; i++)
-      mm_pass_use_image(pass, d->vs_textures[i], false, MM_USE_TEXTURE, i);
+      mm_pass_use_image(pass, d->vs_textures[i], false, MM_VERTICES, MM_USE_TEXTURE, i);
    for (unsigned i = 0; i < d->texture_count; i++)
-      mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
+      mm_pass_use_image(pass, d->textures[i], false, MM_PIXELS, MM_USE_TEXTURE, i);
    if (d->index_size)
-      mm_pass_use(pass, d->index_gpu, (uint64_t)d->vertex_count * d->index_size, false, MM_USE_INDEX, 0);
+      mm_pass_use(pass, d->index_gpu, (uint64_t)d->vertex_count * d->index_size, false, MM_VERTICES, MM_USE_INDEX, 0);
    for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
       if (d->vertex_bytes[b] || mm_sync_mutation == 2)
          continue;
@@ -4005,7 +4042,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
          }
       }
       if (lo < hi)
-         mm_pass_use(pass, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
+         mm_pass_use(pass, d->vertex_buffers[b] + lo, hi - lo, false, MM_VERTICES, MM_USE_VERTEX, b);
    }
    for (unsigned s = 0; s < 2; s++) {
       const struct mm_shader *sh = s ? &p->fs : &p->vs;
@@ -4024,7 +4061,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
             size = size > lo ? size - lo : 0;
          }
          if (size)
-            mm_pass_use(pass, d->buffers[s][i].gpu + lo, size, sh->info.writes_global && device,
+            mm_pass_use(pass, d->buffers[s][i].gpu + lo, size, sh->info.writes_global && device, s ? MM_PIXELS : MM_VERTICES,
                         device ? (s ? MM_USE_FS_DEVICE : MM_USE_VS_DEVICE) : (s ? MM_USE_FS_CONSTANT : MM_USE_VS_CONSTANT),
                         i);
       }
@@ -4039,6 +4076,8 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
          pass->rt_read_mask |= BITFIELD_BIT(rt);
    }
    pass->draws++;
+   /* a packet a vertex, were none shared, 16 bytes more a vertex for the lists of polygons, and a page a draw */
+   pass->heap_need += (uint64_t)d->vertex_count * MAX2(d->instance_count, 1) * (p->vs_layout.generic_size_B + 32) + 4096;
    return true;
 }
 
@@ -4584,12 +4623,12 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
 
    /* What it reads and may write, for the cache maintenance of imported memory. */
    for (unsigned i = 0; i < info->texture_count; i++)
-      mm_pass_use_image(pass, d->textures[i], false, MM_USE_TEXTURE, i);
+      mm_pass_use_image(pass, d->textures[i], false, MM_VERTICES, MM_USE_TEXTURE, i);
    u_foreach_bit(i, images)
-      mm_pass_use_image(pass, d->textures[i], true, MM_USE_TEXTURE, i);
+      mm_pass_use_image(pass, d->textures[i], true, MM_VERTICES, MM_USE_TEXTURE, i);
    for (unsigned i = 0; i < MM_MAX_BUFFERS; i++) {
       if (d->buffers[i].size && d->buffers[i].gpu)
-         mm_pass_use(pass, d->buffers[i].gpu, d->buffers[i].size, (k->device_buffers >> i) & 1, MM_USE_COMPUTE, i);
+         mm_pass_use(pass, d->buffers[i].gpu, d->buffers[i].size, (k->device_buffers >> i) & 1, MM_VERTICES, MM_USE_COMPUTE, i);
    }
    return true;
 }
@@ -4617,12 +4656,11 @@ mm_pass_heap_used(const struct mm_pass *pass)
 {
    if (pass->compute || !pass->tiler_heap_desc.cpu)
       return 0;
-   const struct mm_bo *h = &pass->dev->tiler_heap;
    uint64_t bottom = 0;
    memcpy(&bottom, (const char *)pass->tiler_heap_desc.cpu + 16, 8);
-   if (!h->size || bottom <= h->gpu || bottom > h->gpu + h->size)
+   if (!pass->dev->tiler_heap.size || bottom <= pass->heap_at || bottom > pass->heap_at + pass->heap_bytes)
       return 0;
-   return bottom - h->gpu;
+   return bottom - pass->heap_at;
 }
 
 /* GPU_DONE: the pass's jobs completed cleanly (or never ran), so its buffers may serve the next passes. */
@@ -5118,7 +5156,7 @@ mm_pass_continue(struct mm_pass *pass, struct mm_pass *next)
    bool all;
    const unsigned n = mm_pass_uses(next, &r, &all);
    for (unsigned i = 0; i < n; i++)
-      mm_pass_use(pass, r[i].gpu, r[i].size, r[i].written, r[i].kind, r[i].slot);
+      mm_pass_use(pass, r[i].gpu, r[i].size, r[i].written, r[i].chains, r[i].kind, r[i].slot);
    /* PASS's own load (its first draws come first), NEXT's store (what is kept at the end of both) */
    pass->load = pass->load0;
    memcpy(pass->load_images, pass->load_images0, sizeof(pass->load_images));
@@ -5383,14 +5421,13 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
                 rt, util_format_short_name(pass->layout.rt_formats[rt]), (unsigned long long)r.base, r.row_stride,
                 r.write_enable, r.internal_format);
    }
-   const struct mm_bo *h = &pass->dev->tiler_heap;
    uint64_t plist = 0, bottom = 0, top = 0;
    memcpy(&plist, pass->tiler_ctx_desc.cpu, 8);
    memcpy(&bottom, (const char *)pass->tiler_heap_desc.cpu + 16, 8);
    memcpy(&top, (const char *)pass->tiler_heap_desc.cpu + 24, 8);
    mm_log("mali-metal: hang:   tiler: heap 0x%llx..0x%llx (%llu KiB), descriptor bottom 0x%llx top 0x%llx, polygon list "
-          "0x%llx; frame shader 0x%llx", (unsigned long long)h->gpu, (unsigned long long)(h->gpu + h->size),
-          (unsigned long long)(h->size >> 10), (unsigned long long)bottom, (unsigned long long)top,
+          "0x%llx; frame shader 0x%llx", (unsigned long long)pass->heap_at,
+          (unsigned long long)(pass->heap_at + pass->heap_bytes), (unsigned long long)(pass->heap_bytes >> 10), (unsigned long long)bottom, (unsigned long long)top,
           (unsigned long long)plist, (unsigned long long)pass->frame_shader_code);
    mm_log("mali-metal: hang:   thread storage 0x%llx: scratch %u bytes a thread at 0x%llx", (unsigned long long)pass->tls.gpu,
           pass->max_tls, (unsigned long long)pass->scratch);

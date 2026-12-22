@@ -22,6 +22,7 @@ static const struct {
    {"objects", mm_test_objects, false},
    {"queue", mm_test_queue, false},
    {"drm", mm_test_drm, false},
+   {"hakios", mm_test_hakios, false},
    {"replay", mm_test_replay, false},
    {"m3", mm_test_m3, false},
 #if PAN_ARCH < 9

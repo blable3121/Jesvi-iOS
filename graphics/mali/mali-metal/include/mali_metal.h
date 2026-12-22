@@ -47,7 +47,10 @@ struct mm_bo {
    uint64_t size;
    bool exec;
    bool imported; /* memory the caller owns (newBufferWithBytesNoCopy:, an IOSurface's pages) */
+   bool kernel_syncs; /* imported, but the kernel keeps the caches right around the passes that use it (bo_surface) */
+   uint8_t kind;    /* MM_BO_KIND_*, where the backend says */
    const char *name;
+   uint32_t handle; /* the backend's own */
 };
 
 /* The GPU underneath: on the host, the fake GPU (src/fake_gpu.c); on the phone (M1), starbite-drm's panfrost
@@ -57,6 +60,7 @@ struct mm_bo {
 struct mm_range {
    uint64_t gpu, size;
    bool written;
+   uint8_t chains; /* the pass's chains that use it, by bit (MM_CHAIN_*) */
    /* P8: what the largest single use merged into it was (MM_USE_*, its slot) and its bytes, for "sync why" */
    uint8_t kind, slot;
    uint64_t big;
@@ -66,13 +70,25 @@ enum { MM_USE_TARGET, MM_USE_TEXTURE, MM_USE_INDEX, MM_USE_VERTEX, MM_USE_VS_CON
 extern const char *const mm_use_kind_names[MM_USE_KINDS];
 void mm_range_take_why(struct mm_range *into, const struct mm_range *from);
 
+/* A pass's two chains of jobs: pixels; vertices and tiling, or compute (HAKIOS_MALI_FRAGMENT, HAKIOS_MALI_VERTEX) */
+enum { MM_CHAIN_FRAGMENT, MM_CHAIN_VERTEX, MM_CHAINS };
+
+struct mm_pass;
+struct mm_drm_stats;
+
 struct mm_gpu_ops {
    bool (*bo_new)(void *impl, uint64_t size, bool exec, const char *name, struct mm_bo *out);
    /* Maps caller-owned, page-aligned memory for the GPU (the IOSurface path); NULL where the backend cannot. */
    bool (*bo_import)(void *impl, void *cpu, uint64_t size, const char *name, struct mm_bo *out);
+   /* [cpu, cpu + size) of the IOSurface ID, which begins at BASE in this process. NULL: a surface is caller-owned memory
+    * like any other (bo_import). */
+   bool (*bo_surface)(void *impl, uint32_t id, void *base, void *cpu, uint64_t size, const char *name, struct mm_bo *out);
    void (*bo_free)(void *impl, struct mm_bo *bo);
    /* One submission: the vertex/tiler chain (0: none), then the fragment chain (0: none). seqno: for wait. */
    bool (*submit)(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno);
+   /* The same for a backend that runs passes beside each other: PASS says what it uses, so that each chain waits for
+    * what it needs and no more (src/order.c). NULL: submit, one after the other. */
+   bool (*give)(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno);
    /* 0 done, 1 timed out, -1 failed (fault). */
    int (*wait)(void *impl, uint64_t seqno, uint64_t timeout_ns);
    /* The caller's own memory (bo_import) kept coherent by hand, the Mali not snooping the processors' caches: the
@@ -81,6 +97,8 @@ struct mm_gpu_ops {
    void (*sync)(void *impl, const struct mm_range *ranges, unsigned n);
    /* Whether a GPU address is in the caller's own memory (bo_import), which sync is for. NULL: it may be. */
    bool (*is_imported)(void *impl, uint64_t gpu);
+   void (*stats)(void *impl, struct mm_drm_stats *out); /* NULL: none are kept */
+   void (*close)(void *impl);
 };
 
 struct mm_gpu {
@@ -127,6 +145,10 @@ void mm_fake_gpu_hold(struct mm_fake_gpu *, bool held);
 /* ---- the phone's GPU (src/drm_gpu.c: Panfrost's DRM requests through starbite-drm) ---------------------------- */
 
 struct mm_gpu *mm_drm_gpu_open(void);
+/* HakiOS's own service, HakiosMali (src/hakios_gpu.c) */
+struct mm_gpu *mm_hakios_gpu_open(void);
+/* Whichever of the two this system has (src/gpu.c) */
+struct mm_gpu *mm_gpu_open(void);
 void mm_drm_gpu_close(struct mm_gpu *);
 /* What the backend did (mmtest --verbose, the host tests). host_sync_bytes: imported (cached, caller-owned) memory whose
  * processor cache lines were cleaned and invalidated (DC CIVAC) around the GPU's use of it: the Mali does not snoop the
@@ -749,6 +771,19 @@ bool mm_pass_record_jobs(struct mm_pass *, uint64_t vtc_jc, uint64_t frag_jc);
 bool mm_pass_same_targets(const struct mm_pass *pass, const struct mm_pass *next);
 const char *mm_pass_why_not_continue(const struct mm_pass *pass, const struct mm_pass *next);
 bool mm_pass_uses_conflict(const struct mm_pass *a, const struct mm_pass *b);
+
+/* What each chain of a pass waits for (src/order.c). The numbers are the kernel's: 1, 2, 3 ... as passes are given. */
+struct mm_order;
+struct mm_order *mm_order_new(void);
+void mm_order_free(struct mm_order *);
+bool mm_order_next(struct mm_order *, struct mm_pass *, const struct mm_range *ranges, unsigned n, bool all, uint64_t done,
+                   uint64_t after[MM_CHAINS]);
+void mm_order_given(struct mm_order *, uint64_t number);
+/* The most of the tiler heap the pass's draws may take (0: it draws nothing), the heap's size, and the part of it the
+ * pass's tiler is to use, which is all of it until this says otherwise (before the pass is given to the GPU) */
+uint64_t mm_pass_heap_need(const struct mm_pass *);
+uint64_t mm_pass_heap_size(const struct mm_pass *);
+void mm_pass_heap_take(struct mm_pass *, uint64_t offset, uint64_t size);
 bool mm_pass_continue(struct mm_pass *pass, struct mm_pass *next);
 uint32_t mm_pass_continued(const struct mm_pass *pass);
 /* its size, draws and attachments (memory, level, format, load and store actions as begun), for the log */

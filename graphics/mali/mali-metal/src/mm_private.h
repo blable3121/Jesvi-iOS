@@ -274,6 +274,8 @@ struct mm_pass {
    struct pan_jc vtc_jc;
    struct pan_ptr tls, tiler_heap_desc, tiler_ctx_desc, fbd, frag_job;
    bool holds_heap; /* counted in the device's heap_users until the pass is destroyed */
+   uint64_t heap_at, heap_bytes; /* the part of the heap its tiler uses, by GPU address (mm_pass_heap_take) */
+   uint64_t heap_need;           /* the most its draws can put there */
    uint32_t draws;
    uint32_t skipped; /* draws an experiment left out (mm_sw) */
    uint32_t rt_written_mask; /* bit rt: at least one draw writes attachment rt with non-zero color mask */

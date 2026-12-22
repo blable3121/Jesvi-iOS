@@ -3,7 +3,21 @@
  * the real starbite-drm instead; tools/ios27/metal2/mk-mmtest.sh). --backend fake and --reference work here. */
 #include <errno.h>
 
+#include "../src/iokit.h"
 #include "xf86drm.h"
+
+#ifndef __APPLE__ /* no IOKit either: no service answers */
+void *IOServiceMatching(const char *name) { return (void *)name; }
+io_service_t IOServiceGetMatchingService(mach_port_t port, void *matching) { return (void)port, (void)matching, 0; }
+kern_return_t IOServiceOpen(io_service_t s, mach_port_t t, uint32_t type, io_connect_t *c) { return (void)s, (void)t, (void)type, *c = 0, -1; }
+kern_return_t IOServiceClose(io_connect_t c) { return (void)c, 0; }
+kern_return_t IOObjectRelease(io_object_t o) { return (void)o, 0; }
+kern_return_t
+IOConnectCallStructMethod(io_connect_t c, uint32_t selector, const void *in, size_t in_size, void *out, size_t *out_size)
+{
+   return (void)c, (void)selector, (void)in, (void)in_size, (void)out, (void)out_size, -1;
+}
+#endif
 
 int
 drmOpenWithType(const char *name, const char *busid, int type)
