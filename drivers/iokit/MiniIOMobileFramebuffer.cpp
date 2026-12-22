@@ -282,6 +282,7 @@ static TUNABLE(uint32_t, gScanout, "fb_scanout", 1);
 #define INTF_INTR_CLEAR         0x1c8
 extern "C" void loader_screen_shown(uint64_t phys);
 extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);
+#include "../../bsd/dev/board/exynos_dpp.h"
 extern "C" void hakios_mmio_watch(const char * name, uint32_t phys);
 extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" */
 #define CTL_INTF_FLUSH          0x110
@@ -441,6 +442,8 @@ extern "C" bool hakios_backlight_soft(void);
 extern "C" uint32_t hakios_backlight_dim(void);
 extern "C" void hakios_backlight_set_redraw(void (*redraw)(void));
 
+static bool gLightByWindow;     /* (an Exynos 990: the display controller darkens the picture itself, fExynos) */
+
 static inline uint32_t
 dimPixel(uint32_t pixel, uint32_t dim)
 {
@@ -454,7 +457,7 @@ dimPixel(uint32_t pixel, uint32_t dim)
 static void
 toPanel(uint8_t * to, const uint8_t * from, size_t bytes)
 {
-	uint32_t dim = hakios_backlight_dim();
+	uint32_t dim = gLightByWindow ? 256 : hakios_backlight_dim();
 
 	if (dim >= 256) {
 		memcpy(to, from, bytes);
@@ -598,6 +601,11 @@ public:
 	bool            fPipeScaled, fScanoutOK;
 	uint32_t        fScaledW, fScaledH, fScaledStride;
 	uint32_t        fStatScanned, fStatFlushLate;
+	/* an Exynos 990's display controller (board/exynos_dpp.c) in the pipe's and the control path's place, and the picture it
+	 * was given last: shown again when the light changes, which is the controller's to make there */
+	bool            fExynos;
+	uint64_t        fShownAt;
+	uint32_t        fShownWidth, fShownHeight, fShownStride;
 	/* boot-arg fb_diff=1: which pixels of the panel each frame changed (it costs: the panel's memory is slow to read) */
 	bool            fDiff;
 	uint64_t        fDiffPixels;
@@ -648,6 +656,9 @@ public:
 	void scanCalibrate(void);
 	void record(MiniIOSurface * s);
 	void flipStart(void);
+	bool pipeFind(unsigned * frames, size_t frame);
+	bool flushTaken(const char * who);
+	void exynosShow(uint64_t address, uint32_t width, uint32_t height, uint32_t stride);
 	unsigned flipBack(void);
 	bool pollFlipSettle(void);
 	void flipSettle(void);
@@ -965,7 +976,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	if (gScan) {
 		scanCalibrate();
 	}
-	if (gDoubleBuffer || hakios_backlight_soft()) {
+	if (gDoubleBuffer || (hakios_backlight_soft() && !fExynos)) {
 		vm_size_t backBufferSize = (vm_size_t) fPanelHeight * fRowBytes;
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 		    kIODirectionInOut, backBufferSize, 64);
@@ -984,7 +995,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		fBackBuffer = NULL;
 		fBackBufferDescriptor = NULL;
 	}
-	if (fBackBuffer != NULL && hakios_backlight_soft()) {
+	if ((fBackBuffer != NULL || fExynos) && hakios_backlight_soft()) {
 		fLightCall = thread_call_allocate(&IOMobileFramebuffer::lightCall, this);
 		gLightFramebuffer = this;
 		hakios_backlight_set_redraw(&IOMobileFramebuffer::lightChanged);
@@ -1046,32 +1057,27 @@ mapPhysical(uint64_t phys, uint64_t length, IOOptionBits cache)
  * as before -- unless the board names the pipe, the control path and the reservation, and the pipe is seen fetching the
  * firmware's framebuffer (so that what is written there is what this driver takes it for).
  */
-void
-IOMobileFramebuffer::flipStart(void)
+bool
+IOMobileFramebuffer::pipeFind(unsigned * frames, size_t frame)
 {
 	const struct hakios_board * board = hakios_board();
-	size_t frame;
 	unsigned count;
 
-	fFront = 0;
-	fPending = FLIP_NONE;
-	if (!gFlip || board == NULL || board->display.scanout_pipe == 0 || board->display.ctl0 == 0 || board->display.flip_region == 0 ||
-	    vinfo.v_physaddr == 0) {
-		return;
+	if (board == NULL || board->display.scanout_pipe == 0 || board->display.ctl0 == 0 || board->display.flip_region == 0) {
+		return false;
 	}
 	/* the display block's registers have a clock only once it is turned on (the firmware takes it away: a read of the
 	 * pipe without it was an SError, 205615-run.log): the panel scan's own start turns it on, as display_probe does */
 	if (!hakios_display_scan_start()) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the display block's registers have no clock: off\n");
-		return;
+		return false;
 	}
-	frame = ((size_t) fPanelHeight * fRowBytes + 0xfffff) & ~(size_t) 0xfffff;
 	count = (unsigned) (board->display.flip_region / frame);
 	count = count > FLIP_BUFFERS ? FLIP_BUFFERS : count;
 	if (count < 2) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the reservation of %#x bytes holds %u frames of %zu: off\n", board->display.flip_region,
 		    count, frame);
-		return;
+		return false;
 	}
 	fPipeRegs = (volatile uint32_t *) mapPhysical(board->display.scanout_pipe, 0x1000, kIOMapInhibitCache);
 	fCtlRegs = (volatile uint32_t *) mapPhysical(board->display.ctl0, 0x1000, kIOMapInhibitCache);
@@ -1082,7 +1088,7 @@ IOMobileFramebuffer::flipStart(void)
 	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
 	if (fPipeRegs == NULL || fCtlRegs == NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe's or the control path's registers not mapped: off\n");
-		return;
+		return false;
 	}
 	{
 		hakios_mmio_watch("the scanout pipe's SRC0_ADDR", fPipePhys + SSPP_SRC0_ADDR);
@@ -1092,10 +1098,30 @@ IOMobileFramebuffer::flipStart(void)
 		if (fetched != (uint32_t) vinfo.v_physaddr) {
 			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
 			    board->display.scanout_pipe, fetched, (unsigned long long) vinfo.v_physaddr);
-			return;
+			return false;
 		}
 	}
 	fIntfRegs = board->display.intf != 0 ? (volatile uint32_t *) mapPhysical(board->display.intf, 0x1000, kIOMapInhibitCache) : NULL;
+	fFlipBit = board->display.scanout_flush_bit;
+	*frames = count;
+	return true;
+}
+
+void
+IOMobileFramebuffer::flipStart(void)
+{
+	const size_t frame = ((size_t) fPanelHeight * fRowBytes + 0xfffff) & ~(size_t) 0xfffff;
+	unsigned count = FLIP_BUFFERS;
+
+	fFront = 0;
+	fPending = FLIP_NONE;
+	if (!gFlip || vinfo.v_physaddr == 0) {
+		return;
+	}
+	fExynos = gLightByWindow = hakios_exynos_scan_start(vinfo.v_physaddr, fPanelWidth, fPanelHeight);
+	if (!fExynos && !pipeFind(&count, frame)) {
+		return;
+	}
 	fFlipPhys[0] = vinfo.v_physaddr;
 	fFlipVirt[0] = fBase;
 	/*
@@ -1142,13 +1168,12 @@ IOMobileFramebuffer::flipStart(void)
 		}
 	}
 	fFlipBytes = frame;
-	fFlipBit = board->display.scanout_flush_bit;
 	fFlipCount = count;
 	fFront = 0;
 	fPending = FLIP_NONE;
 	/* the pipe's registers scanout changes, as the firmware left them (the pipe's own, which answer while it fetches; of
 	 * its scaler only the switch, the one register of it that answers while it is off) */
-	{
+	if (!fExynos) {
 		static const uint32_t at[13] = { SSPP_SRC_SIZE, SSPP_SRC_XY, SSPP_SRC_YSTRIDE0, 0x100, 0x104, 0x108, 0x110, 0x114, 0x118,
 						 0x120, 0x124, 0x128, QSEED_OP_MODE };
 
@@ -1161,9 +1186,9 @@ IOMobileFramebuffer::flipStart(void)
 		    "%#x, scaler %#x\n", fPipeSaved[0], fPipeSaved[1], fPipeSaved[2], fPipeSaved[3], fPipeSaved[4], fPipeSaved[5], fPipeSaved[12]);
 	}
 	fScanoutOK = scanSlots != 0;
-	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through the pipe at %#x (its flush bit "
+	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through %s %#x (its flush bit "
 	    "%u in the control path at %#x)\n", count, frame >> 10, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1],
-	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), board->display.scanout_pipe, fFlipBit, board->display.ctl0);
+	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), fExynos ? "an Exynos channel" : "the pipe at", fPipePhys, fFlipBit, fCtlPhys);
 	if (fIntfRegs != NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the interface's interrupt status %#x before the first flip\n", fIntfRegs[INTF_INTR_STATUS / 4]);
 		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
@@ -1244,6 +1269,32 @@ IOMobileFramebuffer::pipeUnscaled(void)
 	fPipeScaled = false;
 }
 
+/* has the controller taken what was flushed last? */
+bool
+IOMobileFramebuffer::flushTaken(const char * who)
+{
+	if (fExynos) {
+		return hakios_exynos_scan_taken();
+	}
+	hakios_mmio_watch(who, fCtlPhys + CTL_FLUSH);
+	const bool taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
+	hakios_mmio_watch(NULL, 0);
+	return taken;
+}
+
+/* (fExynos) a picture over the panel from the next refresh on, as bright as the light is now; for the loader, all of it */
+void
+IOMobileFramebuffer::exynosShow(uint64_t address, uint32_t width, uint32_t height, uint32_t stride)
+{
+	const uint32_t dim = fFlipQuiescing || !hakios_backlight_soft() ? 256 : hakios_backlight_dim();
+
+	hakios_exynos_scan_show(address, width, height, stride, dim >= 256 ? 255 : dim);
+	fShownAt = address;
+	fShownWidth = width;
+	fShownHeight = height;
+	fShownStride = stride;
+}
+
 /*
  * The frame flushed last taken by the panel: waited for until the flush's bit clears (the hardware clears it as the new
  * address takes, at a refresh), then what was on the panel before it leaves it -- a surface of the window server's let
@@ -1255,14 +1306,12 @@ IOMobileFramebuffer::pollFlipSettle(void)
 {
 	MiniIOSurface * drop = NULL;
 
-	if (fFlipQuiescing || fFlipLock == NULL || !fGraphics || fFlipCount == 0 || fCtlRegs == NULL) {
+	if (fFlipQuiescing || fFlipLock == NULL || !fGraphics || fFlipCount == 0) {
 		return false;
 	}
 	IOLockLock(fFlipLock);
 	if (fPending != FLIP_NONE || fPendingSurface != NULL) {
-		hakios_mmio_watch("ctl0 CTL_FLUSH (pollFlipSettle)", fCtlPhys + CTL_FLUSH);
-		const bool taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
-		hakios_mmio_watch(NULL, 0);
+		const bool taken = flushTaken("ctl0 CTL_FLUSH (pollFlipSettle)");
 		if (taken) {
 			if (fFrontSurface != NULL) {
 				OSDecrementAtomic((volatile SInt32 *) &fFrontSurface->shownReading);
@@ -1298,9 +1347,7 @@ IOMobileFramebuffer::flipSettle(void)
 		bool taken = false;
 
 		for (uint32_t waited = 0; waited < 250 && !taken; waited++) {          /* (25 ms: three refreshes) */
-			hakios_mmio_watch("ctl0 CTL_FLUSH (flipSettle)", fCtlPhys + CTL_FLUSH);
-			taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
-			hakios_mmio_watch(NULL, 0);
+			taken = flushTaken("ctl0 CTL_FLUSH (flipSettle)");
 			if (!taken) {
 				delay_for_interval(100, NSEC_PER_USEC);
 			}
@@ -1329,6 +1376,24 @@ IOMobileFramebuffer::flipSettle(void)
 	}
 	/* the interface starved since the last look (its underrun): counted, and in the first frames after the first flips the
 	 * sign that the controller cannot fetch this kernel's memory -- flipping undone */
+	if (fExynos) {
+		const uint32_t errors = hakios_exynos_scan_errors();
+
+		if (errors != 0) {
+			fStatUnderruns++;
+			if (fFlipChecks < 30) {
+				IOLog("MiniIOMobileFramebuffer: flipping: the channel says %#x after %u flips: undone, frames are copied\n", errors,
+				    fFlipChecks);
+				exynosShow(fFlipPhys[0], fPanelWidth, fPanelHeight, fRowBytes);
+				fBase = fFlipVirt[0];
+				fFlipCount = 0;
+				loader_screen_shown(0);
+				return;
+			}
+		}
+		fFlipChecks++;
+		return;
+	}
 	hakios_mmio_watch("intf INTR_STATUS (flipSettle)", fIntfPhys + INTF_INTR_STATUS);
 	const uint32_t intr = fIntfRegs != NULL ? fIntfRegs[INTF_INTR_STATUS / 4] : 0;
 	hakios_mmio_watch(NULL, 0);
@@ -1386,8 +1451,12 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
 void
 IOMobileFramebuffer::flipShow(unsigned buffer)
 {
-	pipeUnscaled();
-	flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, fFlipPhys[buffer], fFlipBit, fIntfIndex);
+	if (fExynos) {
+		exynosShow(fFlipPhys[buffer], fPanelWidth, fPanelHeight, fRowBytes);
+	} else {
+		pipeUnscaled();
+		flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, fFlipPhys[buffer], fFlipBit, fIntfIndex);
+	}
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockLock(fFlipLock);
 	}
@@ -1411,8 +1480,12 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 		return;
 	}
 	OSIncrementAtomic((volatile SInt32 *) &held->shownReading);
-	pipeScaled(held);
-	flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, address, fFlipBit, fIntfIndex);
+	if (fExynos) {
+		exynosShow(address, held->info.width, held->info.height, held->info.bytesPerRow);
+	} else {
+		pipeScaled(held);
+		flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, address, fFlipBit, fIntfIndex);
+	}
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockLock(fFlipLock);
 	}
@@ -1924,7 +1997,11 @@ void
 IOMobileFramebuffer::redrawForLight(void)
 {
 	IOLockLock(fLock);
-	if (fBackBuffer != NULL && fGraphics) {
+	if (fExynos) {
+		if (fShownAt != 0 && fGraphics) {
+			exynosShow(fShownAt, fShownWidth, fShownHeight, fShownStride);
+		}
+	} else if (fBackBuffer != NULL && fGraphics) {
 		toPanel(fBase, fBackBuffer, (size_t) fPanelHeight * fRowBytes);
 	}
 	IOLockUnlock(fLock);
