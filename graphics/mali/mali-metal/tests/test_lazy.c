@@ -32,6 +32,12 @@
 #include "mm_tri_air.h"
 #include "mmd_abi.h"
 
+#if PAN_ARCH >= 9 /* MM_TILER_HEAP_BYTES */
+#define HEAP_MIB "64"
+#else
+#define HEAP_MIB "16"
+#endif
+
 struct mm_fake_gpu *mm_objects_fake_gpu(struct NmbDevice *d);
 struct mm_device *mm_objects_mm_device(NmbDevice *d);
 
@@ -268,8 +274,8 @@ test_lazy_device(void)
    CHECK(fr.ok, "the first render pass, a draw, completed: %s", mmd_last_error());
    CHECK(live_named(f, "mm-tiler-heap", &hb) == 1 && hb == HEAP_BYTES && live_named(f, "mm-sample-positions", &pb) == 1 &&
             hs.makes == 1 && hs.bytes == HEAP_BYTES && hs.positions_bytes == pb && live_bytes(f) >= before + hb + pb,
-         "it made one heap of 16 MiB and the sample positions (%u heaps, %llu bytes)", hs.makes, (unsigned long long)hb);
-   CHECK(strstr(lazy_line, "16 MiB made at the first render pass (MM_LAZY_HEAP=1)"), "and said so: %s", lazy_line);
+         "it made one heap of " HEAP_MIB " MiB and the sample positions (%u heaps, %llu bytes)", hs.makes, (unsigned long long)hb);
+   CHECK(strstr(lazy_line, HEAP_MIB " MiB made at the first render pass (MM_LAZY_HEAP=1)"), "and said so: %s", lazy_line);
    CHECK(f->nr_submits == submits0 + 1, "one submission");
    if (f->nr_submits == submits0 + 1) {
       const struct mm_fake_submit s = f->submits[(f->nr_submits - 1) % MM_FAKE_MAX_SUBMITS];
@@ -526,7 +532,7 @@ test_idle_heap_release(void)
          "MM_IDLE_HEAP=1: memory pressure gives the heap back (%llu bytes freed, %u heaps live, %u releases)",
          (unsigned long long)freed, idle_heaps(&x), hs.releases);
    CHECK(live_named(x.f, "mm-sample-positions", NULL) == 1, "the sample positions stay");
-   CHECK(strstr(lazy_line, "tiler heap: 16 MiB given back") && strstr(lazy_line, "MM_IDLE_HEAP=1"),
+   CHECK(strstr(lazy_line, "tiler heap: " HEAP_MIB " MiB given back") && strstr(lazy_line, "MM_IDLE_HEAP=1"),
          "and it says so: \"%s\"", lazy_line);
    CHECK(live_bytes(x.f) < (1u << 20), "what is left is under 1 MiB (%llu bytes)", (unsigned long long)live_bytes(x.f));
    CHECK(mm_objects_trim(x.dev, "test: pressure again") == 0 && hs.releases == 1, "a second trim frees nothing more");
@@ -539,7 +545,7 @@ test_idle_heap_release(void)
    mm_device_heap_stats(x.md, &hs);
    CHECK(x.fr.ok && idle_heaps(&x) == 1 && hs.makes == 2 && hs.bytes == HEAP_BYTES,
          "the next render pass makes the heap again and completes (%u heaps, made %u times)", idle_heaps(&x), hs.makes);
-   CHECK(strstr(lazy_line, "tiler heap: 16 MiB made again"), "and it says so: \"%s\"", lazy_line);
+   CHECK(strstr(lazy_line, "tiler heap: " HEAP_MIB " MiB made again"), "and it says so: \"%s\"", lazy_line);
    lazy_pass(&x.fr);
    mm_device_heap_stats(x.md, &hs);
    CHECK(x.fr.ok && idle_heaps(&x) == 1 && hs.makes == 2, "the pass after it uses the same heap");

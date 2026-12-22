@@ -57,7 +57,7 @@ _Static_assert(sizeof(struct kb_atom) == 64 && sizeof(struct kb_event) == 24 && 
 #define KB_MEM_SYNC      _IOW(0x80, 15, struct kb_sync)
 enum { CPU_RD = 1, CPU_WR = 2, GPU_RD = 4, GPU_WR = 8, GPU_EX = 16, COHERENT_LOCAL = 1 << 11, CACHED_CPU = 1 << 12,
        SAME_VA = 1 << 13, NEED_MMAP = 1 << 14 };
-enum { REQ_FS = 1, REQ_CS = 2, REQ_T = 4 };
+enum { REQ_FS = 1, REQ_CS = 2, REQ_T = 4, REQ_CLOCK = 1 << 7 /* the GPU sees the system counter */ };
 #define TRACKING_PAGE (3ul << 12)
 enum { TO_GPU = 1, TO_CPU = 2 };
 
@@ -178,12 +178,58 @@ now(void)
    return t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 
-static void
-run_once(uint64_t vertex, uint64_t fragment, struct wire_ran *r)
+/* A chain between two jobs that write the time (the system counter's) into `page`: *first the chain with them, the return
+ * the last job of the chain's own, which goes on to the second and has to be ended again. */
+static uint32_t *
+timed(uint8_t *page, uint64_t *first)
 {
+   uint32_t *last = NULL;
+   for (uint64_t jc = *first; jc; jc = last[6] | (uint64_t)last[7] << 32)
+      last = (uint32_t *)(area_of(jc, 128)->mem + (jc - (uint64_t)area_of(jc, 128)->mem));
+   memset(page, 0, 512);
+   for (unsigned i = 0; i < 2; i++) {
+      uint32_t *w = (uint32_t *)(page + i * 128);
+      const uint64_t to = (uint64_t)page + 256 + i * 64, next = i ? 0 : *first;
+      w[4] = 2 << 1 /* write a value */ | (i ? 1 << 8 /* once all before it are done */ : 0) | (0xfff0 + i) << 16;
+      memcpy(&w[6], &next, 8);
+      memcpy(&w[8], &to, 8);
+      w[10] = 2; /* the system counter's */
+   }
+   const uint64_t end = (uint64_t)page + 128;
+   memcpy(&last[6], &end, 8);
+   *first = (uint64_t)page;
+   return last;
+}
+
+static uint64_t
+between(const uint8_t *page)
+{
+   const uint64_t a = *(const uint64_t *)(page + 256), b = *(const uint64_t *)(page + 320);
+   uint64_t hz;
+   __asm__("mrs %0, cntfrq_el0" : "=r"(hz));
+   return b > a ? (b - a) * 1000000000 / hz : 0;
+}
+
+static void
+run_once(uint64_t vertex, uint64_t fragment, struct wire_ran *r, bool clocks)
+{
+   static uint8_t *page;
+   uint32_t *last[2] = {NULL, NULL};
+   if (clocks && !page)
+      page = (uint8_t *)area_new(4096, WIRE_QUIET);
+   if (clocks && page) {
+      if (vertex)
+         last[0] = timed(page, &vertex);
+      if (fragment)
+         last[1] = timed(page + 2048, &fragment);
+      area_sync(area_of((uint64_t)page, 4096), TO_GPU);
+      for (unsigned i = 0; i < 2; i++)
+         if (last[i])
+            area_sync(area_of((uint64_t)last[i], 4), TO_GPU);
+   }
    struct kb_atom atoms[2] = {
-      {.jc = vertex, .atom_number = 1, .core_req = REQ_CS | REQ_T},
-      {.jc = fragment, .atom_number = 2, .core_req = REQ_FS},
+      {.jc = vertex, .atom_number = 1, .core_req = REQ_CS | REQ_T | (clocks ? REQ_CLOCK : 0)},
+      {.jc = fragment, .atom_number = 2, .core_req = REQ_FS | (clocks ? REQ_CLOCK : 0)},
    };
    if (vertex)
       atoms[1].pre_dep[0].atom = 1, atoms[1].pre_dep[0].type = 1 /* data */;
@@ -210,6 +256,16 @@ run_once(uint64_t vertex, uint64_t fragment, struct wire_ran *r)
    r->vertex_ns = mid - start;
    r->fragment_ns = end - mid;
    r->best_ns = r->middle_ns = end - start;
+   if (clocks && page) {
+      area_sync(area_of((uint64_t)page, 4096), TO_CPU);
+      for (unsigned i = 0; i < 2; i++)
+         if (last[i]) {
+            area_sync(area_of((uint64_t)last[i], 4), TO_CPU); /* its state, before the line is written */
+            last[i][6] = last[i][7] = 0;
+         }
+      r->vertex_gpu_ns = last[0] ? between(page) : 0;
+      r->fragment_gpu_ns = last[1] ? between(page + 2048) : 0;
+   }
 }
 
 static int
@@ -226,39 +282,30 @@ run(uint64_t vertex, uint64_t fragment, unsigned runs)
       runs = 1;
    uint64_t *times = calloc(runs, sizeof(*times));
    struct wire_ran best = {.best_ns = ~0ull};
-   static bool ran;
-   bool again = false;
    for (unsigned n = 0; n < runs; n++) {
-      if (n || again) /* as it was before the first: the GPU writes its jobs' states, and the heap's fill */
+      if (n) /* as it was before the first: the GPU writes its jobs' states, and the heap's fill */
          for (unsigned i = 0; i < nr_areas; i++)
             if (areas[i].mem && areas[i].sent)
                for (uint64_t at = 0, len; (len = changed(&areas[i], &at)); at += len)
                   memcpy(areas[i].mem + at, areas[i].sent + at, len);
       for (unsigned i = 0; i < nr_areas; i++)
-         if (areas[i].mem && (n || again || !(areas[i].flags & WIRE_QUIET)))
+         if (areas[i].mem && (n || !(areas[i].flags & WIRE_QUIET)))
             area_sync(&areas[i], TO_GPU);
       struct wire_ran r;
-      run_once(vertex, fragment, &r);
-      /* The first chain of a context fails in about one start of three, with 0x60 (no tiler memory) or 0x58 (invalid
-       * data), and the same chain over the same memory then runs every time (19 of 19, 20 starts). Not cured by a wait,
-       * a second sync, a null or a cache flush job before it, or other addresses; rarer (4 of 64) with 128 MB taken
-       * first. The cause is not known. A chain that is wrong fails again. */
+      run_once(vertex, fragment, &r, runs > 1);
       const bool bad = (r.vertex_event | r.fragment_event) > 1;
-      again = bad && !ran;
-      ran = true;
-      if (!again) {
-         times[n] = r.best_ns;
-         if (bad || r.best_ns < best.best_ns)
-            best = r;
+      times[n] = r.best_ns;
+      const uint64_t v = best.vertex_gpu_ns, f = best.fragment_gpu_ns;
+      if (bad || r.best_ns < best.best_ns)
+         best = r;
+      if (n) {
+         best.vertex_gpu_ns = v < r.vertex_gpu_ns ? v : r.vertex_gpu_ns;
+         best.fragment_gpu_ns = f < r.fragment_gpu_ns ? f : r.fragment_gpu_ns;
       }
       for (unsigned i = 0; i < nr_areas; i++)
          if (areas[i].mem && areas[i].sent)
             area_sync(&areas[i], TO_CPU);
-      if (again) {
-         fprintf(stderr, "mali-phone: the context's first chain failed (0x%x, 0x%x): once more\n", r.vertex_event,
-                 r.fragment_event);
-         n--;
-      } else if (bad) {
+      if (bad) {
          runs = n + 1;
          break;
       }
@@ -284,6 +331,16 @@ run(uint64_t vertex, uint64_t fragment, unsigned runs)
 static void
 serve(void)
 {
+   /* The driver's pool of pages emptied. Once it is full (16384 pages: after some fifty contexts) a new context's first
+    * chain failed in about one start of three, with 0x60 (no tiler memory) or 0x58 (invalid data), while the same chain
+    * over the same memory then ran every time; with a pool not full, never (200 starts). Why is not known. */
+   for (unsigned i = 0; i < 2; i++) {
+      const int f = open("/sys/class/misc/mali0/device/mem_pool_max_size", O_WRONLY | O_CLOEXEC);
+      if (f < 0 || write(f, i ? "16384" : "0", i ? 5 : 1) < 0)
+         perror("mali-phone: mem_pool_max_size");
+      if (f >= 0)
+         close(f);
+   }
    gpu = open("/dev/mali0", O_RDWR | O_CLOEXEC);
    if (gpu < 0)
       die("/dev/mali0");

@@ -201,8 +201,10 @@ remote_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
       fprintf(stderr, "remote GPU: submission %u FAILED: vertex/tiler event 0x%x, fragment event 0x%x%s\n", r->submits,
               ran.vertex_event, ran.fragment_event, r->dead ? " (the phone is gone)" : "");
    else if (r->runs > 1)
-      fprintf(stderr, "remote GPU: submission %u: best %.1f us (vertex %.1f, fragment %.1f), middle %.1f us of %u runs\n",
-              r->submits, ran.best_ns / 1e3, ran.vertex_ns / 1e3, ran.fragment_ns / 1e3, ran.middle_ns / 1e3, r->runs);
+      fprintf(stderr, "remote GPU: submission %u: best %.1f us (vertex %.1f, fragment %.1f), middle %.1f us of %u runs; by the GPU's "
+              "clock: vertex-gpu %.1f, fragment-gpu %.1f\n",
+              r->submits, ran.best_ns / 1e3, ran.vertex_ns / 1e3, ran.fragment_ns / 1e3, ran.middle_ns / 1e3, r->runs,
+              ran.vertex_gpu_ns / 1e3, ran.fragment_gpu_ns / 1e3);
    const bool gone = r->dead;
    pthread_mutex_unlock(&r->lock);
    if (gone)

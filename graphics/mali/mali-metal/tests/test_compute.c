@@ -469,7 +469,7 @@ test_texture_1d(void)
    NmbTexture *v1 = tex[4] ? mmd_texture_new_view(tex[4], 53 /* R32Uint */, 0, lv, sl, false) : NULL;
    CHECK(v1, "a 1D view of a 1D texture as R32Uint: %s", mmd_last_error());
    mmd_texture_release(v1);
-   CHECK(tex[4] && !mmd_texture_new_view(tex[4], 55, 2, lv, sl, false) && strstr(cs_refusal.reason, "1D views"),
+   CHECK(tex[4] && !mmd_texture_new_view(tex[4], 55, 2, lv, sl, false) && strstr(cs_refusal.reason, "a view of type 2, slices 0+1 of a texture of type 0"),
          "a 2D view of a 1D texture is refused by name");
    struct NmbRenderPassDescriptor rp = {.width = 1024, .height = 1};
    rp.colors[0].texture = tex[4];

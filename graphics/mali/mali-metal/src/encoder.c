@@ -929,7 +929,12 @@ PAN_POOL_ALLOCATOR(struct mm_pool, mm_pool_alloc)
 
 /* The tiler heap: panvk's JM path gives the tiler a fixed heap BO; 16 MB is what the first G72 draw used
  * (tools/ios27/gpu/starlte-g72-tri.c, HEAP_BYTES) and what the hierarchy mask is chosen against. */
+#if PAN_ARCH >= 9
+/* the vertices' positions and varyings are in it too: 32 bytes and more each (16 MiB are full at half a million) */
+#define MM_TILER_HEAP_BYTES (64u << 20)
+#else
 #define MM_TILER_HEAP_BYTES (16u << 20)
+#endif
 
 /* N10: the switches for experiments on a phone (mtl2-env lines, read at device open; none set changes nothing), and
  * where MM_VERBOSE's lines go: MM_LOG_FILE, up to MM_LOG_MAX_MB (16), else standard error (/dev/null in backboardd). */
@@ -1003,7 +1008,7 @@ mm_switches_init(void)
    mm_sw.skip_blend_shaders = mm_env_uint("MM_SKIP_BLEND_SHADERS", 0, 1);
    mm_sw.skip_textured = mm_env_uint("MM_SKIP_TEXTURED", 0, 1);
    mm_sw.no_tiler = mm_env_uint("MM_NO_TILER", 0, 1);
-   mm_sw.tiler_heap_bytes = mm_env_uint("MM_TILER_HEAP_MB", 16, 256) << 20;
+   mm_sw.tiler_heap_bytes = mm_env_uint("MM_TILER_HEAP_MB", MM_TILER_HEAP_BYTES >> 20, 256) << 20;
    if (!mm_sw.tiler_heap_bytes)
       mm_sw.tiler_heap_bytes = MM_TILER_HEAP_BYTES;
    mm_sw.hang_reports = mm_env_uint("MM_HANG_REPORTS", 1, 1000);

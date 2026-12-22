@@ -1256,6 +1256,233 @@ t_heavy(void)
    free(want);
 }
 
+/* ---- order: every draw over all to the right of its own two columns, dear ones (many vertices) between cheap ones: were
+ * two that follow one another swapped, the later one's columns would show the earlier one ---- */
+static void
+t_order(void)
+{
+   enum { DRAWS = 720, W = 1440, H = 32, GRID = 56 };
+   static float want[W * H][4];
+   NmbTexture *t = tex(2, BGRA8, W, H, 1, 1, 1, 5);
+   NmbRenderPipeline *p = pipe_free(rpd(g.tint_vs, g.tint_fs, BGRA8, true));
+   uint32_t *ix = malloc(GRID * GRID * 24);
+   for (unsigned i = 0; i < GRID * GRID; i++) {
+      const uint32_t a = i / GRID * (GRID + 1) + i % GRID, b[6] = {a, a + 1, a + GRID + 1, a + GRID + 1, a + 1, a + GRID + 2};
+      memcpy(ix + i * 6, b, 24);
+   }
+   NmbBuffer *ib = mmd_buffer_new(dev, GRID * GRID * 24, 0, ix), *vb = mmd_buffer_new(dev, (GRID + 1) * (GRID + 1) * 16, 0, NULL);
+   free(ix);
+   if (!t || !p || !ib || !vb) {
+      report(false, "setup: %s", mmd_last_error());
+      return;
+   }
+   float *v = mmd_buffer_contents(vb);
+   for (unsigned i = 0; i < (GRID + 1) * (GRID + 1); i++) /* two targets wide: moved so that its left edge is where it should */
+      v[i * 4] = (i % (GRID + 1)) * 4.0f / GRID - 1, v[i * 4 + 1] = 1 - (i / (GRID + 1)) * 2.0f / GRID, v[i * 4 + 2] = v[i * 4 + 3] = 0;
+   for (unsigned turn = 0; turn < 6; turn++) {
+      NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+      NmbEncoder *e = pass_on(cb, t, false, NULL);
+      bool ok = e && mmd_render_set_pipeline(e, p) && mmd_encoder_set_texture(e, 2, g.white, 0) && mmd_encoder_set_sampler(e, 2, g.near, 0);
+      for (unsigned i = 0; ok && i < DRAWS; i++) {
+         const float tint[4] = {(i & 15) / 15.0f, (i >> 4 & 15) / 15.0f, (i >> 8) / 15.0f, 1}, at[2] = {i * 4.0f / W, 0};
+         const bool dear = turn < 2 ? i % 2 == turn : turn < 5 ? i % (turn + 1) == 0 : rnd() < 0.5f;
+         ok = mmd_encoder_set_bytes(e, 2, tint, 16, 0) && mmd_encoder_set_bytes(e, 1, at, 8, 1);
+         if (dear)
+            ok = ok && mmd_encoder_set_buffer(e, 1, vb, 0, 0) &&
+                 mmd_render_draw_indexed(e, TRIANGLE, GRID * GRID * 6, 1, ib, 0, 1, 0, 0);
+         else {
+            const float r[16] = {-1, 1, 0, 0, 3, 1, 0, 0, -1, -1, 0, 0, 3, -1, 0, 0};
+            ok = ok && mmd_encoder_set_bytes(e, 1, r, 64, 0) && mmd_render_draw(e, STRIP, 0, 4, 1, 0);
+         }
+         for (unsigned k = 0; k < H * 2; k++)
+            memcpy(want[k / 2 * W + i * 2 + k % 2], tint, 16);
+      }
+      if (run(cb, ok && mmd_encoder_end(e), "order"))
+         judge(t, want, 0.006f, "720 draws one over another, turn %u", turn);
+   }
+}
+
+/* ---- speed: frames as a phone's home screen, lists and panes of glass draw them, for MM_REMOTE_RUNS to time ---- */
+static struct {
+   unsigned w, h; /* the screen's */
+   NmbRenderPipeline *paint, *over, *blur, *glass;
+   NmbTexture *wall, *icon;
+   NmbSampler *linear;
+} sp;
+
+/* a rectangle of a w by h target, its texture's (u0, v0)-(u1, v1) on it */
+static bool
+sheet(NmbEncoder *e, float w, float h, float x, float y, float rw, float rh, const float uv[4])
+{
+   float r[16];
+   for (unsigned k = 0; k < 4; k++) {
+      r[k * 4] = 2 * (k & 1 ? x + rw : x) / w - 1;
+      r[k * 4 + 1] = 1 - 2 * (k & 2 ? y + rh : y) / h;
+      r[k * 4 + 2] = uv ? uv[k & 1 ? 2 : 0] : k & 1;
+      r[k * 4 + 3] = uv ? uv[k & 2 ? 3 : 1] : (k & 2) / 2;
+   }
+   return mmd_encoder_set_bytes(e, 1, r, 64, 0) && mmd_render_draw(e, STRIP, 0, 4, 1, 0);
+}
+
+static bool
+with(NmbEncoder *e, NmbRenderPipeline *p, NmbTexture *t, const float tint[4])
+{
+   return e && mmd_render_set_pipeline(e, p) && mmd_encoder_set_texture(e, 2, t, 0) && mmd_encoder_set_sampler(e, 2, sp.linear, 0) &&
+          mmd_encoder_set_bytes(e, 1, zero2, 8, 1) && mmd_encoder_set_bytes(e, 2, tint, 16, 0);
+}
+
+static NmbTexture *
+held(unsigned w, unsigned h, bool shared)
+{
+   struct NmbTextureDescriptor d = {.type = 2, .format = BGRA8, .width = w, .height = h, .depth = 1, .levels = 1, .samples = 1,
+                                    .array_length = 1, .usage = 5, .options = shared ? 0 : 2 << 4 /* private: AFBC */};
+   return mmd_texture_new(dev, &d);
+}
+
+/* a wallpaper, 12 cards, 60 icons and 600 letters */
+static bool
+page(NmbEncoder *e)
+{
+   const float W = sp.w, H = sp.h, u = W / 1440, card[4] = {0.55f, 0.55f, 0.6f, 0.6f}, ink[4] = {0.9f, 0.9f, 0.9f, 0.9f};
+   bool ok = with(e, sp.paint, sp.wall, ones4) && sheet(e, W, H, 0, 0, W, H, NULL) && with(e, sp.over, g.white, card);
+   for (unsigned i = 0; ok && i < 12; i++)
+      ok = sheet(e, W, H, 40 * u, (60 + 250 * i) * u, W - 80 * u, 230 * u, NULL);
+   ok = ok && with(e, sp.over, sp.icon, ones4);
+   for (unsigned i = 0; ok && i < 60; i++)
+      ok = sheet(e, W, H, (80 + 260 * (i % 5)) * u, (85 + 250 * (i / 5)) * u, 180 * u, 180 * u, NULL);
+   ok = ok && with(e, sp.over, g.white, ink);
+   for (unsigned i = 0; ok && i < 600; i++)
+      ok = sheet(e, W, H, (70 + 26 * (i % 50)) * u, (270 + 250 * (i / 50)) * u, 18 * u, 14 * u, NULL);
+   return ok;
+}
+
+/* `from`'s part (x, y, w, h) blurred: halved `halves` times and doubled again all but once */
+static NmbTexture *
+blurred(NmbCommandBuffer *cb, NmbTexture *from, float x, float y, float w, float h, unsigned halves)
+{
+   struct NmbTextureDescriptor d;
+   mmd_texture_describe(from, &d);
+   NmbTexture *at = from;
+   for (unsigned i = 1; at && i < 2 * halves; i++) {
+      const unsigned n = i <= halves ? i : 2 * halves - i;
+      NmbTexture *to = held((unsigned)w >> n, (unsigned)h >> n, false);
+      struct NmbTextureDescriptor a;
+      mmd_texture_describe(at, &a);
+      const float k[4] = {1.0f / a.width, 1.0f / a.height}, uv[4] = {x / d.width, y / d.height, (x + w) / d.width, (y + h) / d.height};
+      NmbEncoder *e = to ? pass_on(cb, to, false, NULL) : NULL;
+      at = with(e, sp.blur, at, k) && sheet(e, 1, 1, 0, 0, 1, 1, at == from ? uv : NULL) && mmd_encoder_end(e) ? to : NULL;
+   }
+   return at;
+}
+
+/* a pane of glass at (x, y) of the target over a blurred copy of its part (bx, by, bw, bh) */
+static bool
+pane(NmbEncoder *e, NmbTexture *soft, NmbTexture *sharp, const float b[4], float x, float y, float w, float h, float r)
+{
+   const float k[16] = {w, h, r, r * 0.8f, r * 0.6f, 1 / b[2], 1 / b[3], 0.35f, w / b[2], h / b[3], (x - b[0]) / b[2], (y - b[1]) / b[3], 0.3f, 0.5f, 0.04f};
+   return e && mmd_render_set_pipeline(e, sp.glass) && mmd_encoder_set_texture(e, 2, soft, 0) && mmd_encoder_set_texture(e, 2, sharp, 1) &&
+          mmd_encoder_set_sampler(e, 2, sp.linear, 0) && mmd_encoder_set_bytes(e, 1, zero2, 8, 1) &&
+          mmd_encoder_set_bytes(e, 2, k, 64, 0) && sheet(e, (float)sp.w, (float)sp.h, x, y, w, h, NULL);
+}
+
+static void
+dump(NmbTexture *t, const char *name)
+{
+   const char *dir = getenv("MM_SPEED_DUMP");
+   char path[300];
+   snprintf(path, sizeof(path), "%s/%s-%u.ppm", dir ? dir : "", name, sp.w);
+   FILE *f = dir ? fopen(path, "wb") : NULL;
+   if (!f)
+      return;
+   float(*p)[4] = pixels(t, sp.w, sp.h, 0, 0);
+   fprintf(f, "P6 %u %u 255\n", sp.w, sp.h);
+   for (unsigned i = 0; i < sp.w * sp.h; i++)
+      for (unsigned c = 0; c < 3; c++)
+         fputc((int)(p[i][c] * 255 + 0.5f), f);
+   free(p);
+   fclose(f);
+}
+
+static void
+t_speed(void)
+{
+   NmbFunction *fb = FN(mm_blur_fs), *fg = FN(mm_glass_fs);
+   sp.linear = sampler(1, 0, 0, 0);
+   sp.paint = pipe_free(rpd(g.tri_vs, g.tint_fs, BGRA8, true));
+   sp.blur = pipe_free(rpd(g.tri_vs, fb, BGRA8, true));
+   for (unsigned i = 0; i < 2; i++) {
+      struct NmbRenderPipelineDescriptor *d = rpd(g.tri_vs, i ? fg : g.tint_fs, BGRA8, true);
+      d->colors[0].blending = 1; /* source over, premultiplied */
+      d->colors[0].source_rgb = d->colors[0].source_alpha = 1;
+      d->colors[0].destination_rgb = d->colors[0].destination_alpha = 5;
+      *(i ? &sp.glass : &sp.over) = pipe_free(d);
+   }
+   /* 1440 is the panel; 1080 and 720 what it can also be asked for, scaled up by the display */
+   static const unsigned widths[] = {1440, 1080, 720};
+   const char *one = getenv("MM_SPEED_WIDTH");
+   for (unsigned s = 0; s < 3; s++) {
+      if (one && (unsigned)atoi(one) != widths[s])
+         continue;
+      const unsigned W = sp.w = widths[s], H = sp.h = W * 3088 / 1440 & ~1u;
+      const float u = W / 1440.0f;
+      sp.wall = tex(2, BGRA8, 512, 1024, 1, 1, 1, 1);
+      sp.icon = tex(2, BGRA8, 180, 180, 1, 1, 1, 1);
+      uint8_t *px = malloc(512 * 1024 * 4);
+      for (unsigned i = 0; i < 512 * 1024; i++) {
+         const float x = i % 512 / 512.0f, y = i / 512 / 1024.0f, z = 0.5f + 0.5f * sinf(9 * x + 14 * y * y);
+         px[i * 4] = (uint8_t)(255 * (0.35f + 0.6f * z * (1 - y))), px[i * 4 + 1] = (uint8_t)(255 * (0.2f + 0.5f * z * x)), px[i * 4 + 2] = (uint8_t)(255 * (0.3f + 0.6f * y * z)), px[i * 4 + 3] = 255;
+      }
+      const uint64_t rw[6] = {0, 0, 0, 512, 1024, 1}, ri[6] = {0, 0, 0, 180, 180, 1};
+      bool ok = sp.wall && mmd_texture_replace(sp.wall, rw, 0, 0, px, 2048, 0, 2048 * 1024);
+      for (unsigned i = 0; i < 180 * 180; i++) {
+         const float x = fmaxf(fabsf(i % 180 - 89.5f) - 49, 0), y = fmaxf(fabsf(i / 180 - 89.5f) - 49, 0), a = fminf(fmaxf(40.5f - sqrtf(x * x + y * y), 0), 1);
+         px[i * 4] = (uint8_t)(230 * a), px[i * 4 + 1] = (uint8_t)(a * (90 + i / 180)), px[i * 4 + 2] = (uint8_t)(a * (i % 180)), px[i * 4 + 3] = (uint8_t)(255 * a);
+      }
+      ok = ok && sp.icon && mmd_texture_replace(sp.icon, ri, 0, 0, px, 720, 0, 720 * 180);
+      free(px);
+      NmbTexture *screen = held(W, H, true), *scene = held(W, H, false);
+      if (!ok || !screen || !scene || !sp.paint || !sp.over || !sp.blur || !sp.glass) {
+         report(false, "setup: %s", mmd_last_error());
+         return;
+      }
+      static const char *const names[] = {"cleared", "wallpaper", "page", "page, glass bars", "page behind a glass control centre"};
+      for (unsigned n = 0; n < 5; n++) {
+         fprintf(stderr, "speed: %ux%u %s\n", W, H, names[n]);
+         NmbCommandBuffer *cb = mmd_command_buffer_new(q);
+         const double black[4] = {0, 0, 0, 1};
+         NmbEncoder *e;
+         if (n < 3) {
+            e = pass_on(cb, screen, false, black);
+            ok = e && (n == 0 || (n == 1 ? with(e, sp.paint, sp.wall, ones4) && sheet(e, W, H, 0, 0, W, H, NULL) : page(e))) && mmd_encoder_end(e);
+         } else if (n == 3) {
+            const float top[4] = {0, 0, W, 320 * u}, low[4] = {0, H - 420 * u, W, 420 * u};
+            e = pass_on(cb, scene, false, black);
+            ok = page(e) && mmd_encoder_end(e);
+            NmbTexture *a = ok ? blurred(cb, scene, top[0], top[1], top[2], top[3], 3) : NULL, *b = a ? blurred(cb, scene, low[0], low[1], low[2], low[3], 3) : NULL;
+            e = b ? pass_on(cb, screen, false, black) : NULL;
+            ok = with(e, sp.paint, scene, ones4) && sheet(e, W, H, 0, 0, W, H, NULL) && pane(e, a, a, top, 40 * u, 100 * u, 160 * u, 160 * u, 80 * u) &&
+                 pane(e, a, a, top, 1100 * u, 100 * u, 300 * u, 160 * u, 80 * u) && pane(e, b, b, low, 60 * u, H - 320 * u, 1060 * u, 240 * u, 120 * u) &&
+                 pane(e, b, b, low, 1150 * u, H - 320 * u, 240 * u, 240 * u, 120 * u) && mmd_encoder_end(e);
+         } else {
+            const float all[4] = {0, 0, W, H}, dim[4] = {0.7f, 0.7f, 0.7f, 1};
+            e = pass_on(cb, scene, false, black);
+            ok = page(e) && mmd_encoder_end(e);
+            NmbTexture *a = ok ? blurred(cb, scene, 0, 0, W, H, 4) : NULL;
+            e = a ? pass_on(cb, screen, false, black) : NULL;
+            ok = with(e, sp.paint, a, dim) && sheet(e, W, H, 0, 0, W, H, NULL);
+            for (unsigned i = 0; ok && i < 24; i++)
+               ok = pane(e, a, scene, all, (100 + 320 * (i % 4)) * u, (500 + 340 * (i / 4)) * u, 280 * u, 280 * u, (i % 3 ? 140 : 80) * u);
+            ok = ok && mmd_encoder_end(e);
+         }
+         if (run(cb, ok, names[n])) {
+            report(true, "%ux%u %s", W, H, names[n]);
+            if (n > 1)
+               dump(screen, n == 2 ? "page" : n == 3 ? "bars" : "centre");
+         }
+      }
+   }
+}
+
 int
 mmtest_pictures(NmbDevice *d, NmbQueue *queue, char **names, int count, bool f)
 {
@@ -1264,14 +1491,14 @@ mmtest_pictures(NmbDevice *d, NmbQueue *queue, char **names, int count, bool f)
       void (*run)(void);
    } groups[] = {{"sample", t_sample}, {"target", t_target}, {"blend", t_blend}, {"shapes", t_shapes}, {"sampler", t_sampler},
                  {"types", t_types},   {"compute", t_compute}, {"msaa", t_msaa}, {"afbc", t_afbc},     {"clip", t_clip},
-                 {"heavy", t_heavy}};
+                 {"heavy", t_heavy}, {"order", t_order}, {"speed", t_speed}};
    dev = d, q = queue, fake = f, group = "setup";
    only = getenv("MM_PICTURES_FORMAT") ? (unsigned)atoi(getenv("MM_PICTURES_FORMAT")) : 0;
    setvbuf(stdout, NULL, _IOLBF, 0);
    if (!setup())
       return 1;
    for (unsigned i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
-      bool on = count == 0;
+      bool on = count == 0 && groups[i].run != t_speed;
       for (int n = 0; n < count; n++)
          on |= strcmp(names[n], groups[i].name) == 0;
       if (!on)

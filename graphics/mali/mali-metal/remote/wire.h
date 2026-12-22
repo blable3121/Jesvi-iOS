@@ -22,6 +22,8 @@ struct wire_ran {
    uint32_t vertex_event, fragment_event; /* kbase's: 1 done, 0 not run */
    uint64_t best_ns, middle_ns;           /* both chains, from the submission to the last one's end */
    uint64_t vertex_ns, fragment_ns;       /* of the best run: each chain by itself */
+   uint64_t vertex_gpu_ns, fragment_gpu_ns; /* from each chain's first job to its last by the GPU's clock, the best of
+                                               the runs (more than one): without the kernel's part and the caches' flush */
 };
 
 struct wire_part {

@@ -504,6 +504,8 @@ mm_vertex_buffers(struct mm_pass *pass, const struct mm_draw_state *s)
    return (struct mm_table_ref){b.gpu, p->attribute_buffer_count + 1};
 }
 
+bool mm_relaxed_draws = true; /* off: the tests' twin */
+
 /* jm_launch_draw() with jm_emit_malloc_vertex_job(), jm_emit_primitive() and jm_emit_tiler_draw() */
 bool
 mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
@@ -629,6 +631,11 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
    }
 
    pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_MALLOC_VERTEX, false, false, 0, 0, &job, false);
+   /* Each draw depends on the one before it, relaxed (job header, relax_dependency_2): the G77 then starts its vertices
+    * while the last one's are under way, and 673 draws take 0.6 ms in place of 2.3 at 800 MHz. The tiler keeps the draws'
+    * order all the same (mmtest pictures order: 720 overlapping draws, dear and cheap ones mixed). */
+   if (mm_relaxed_draws)
+      ((uint32_t *)job.cpu)[4] |= 1u << 15;
    mm_pass_note_draw(pass, s, job.gpu, job.gpu, 0, 1);
    return true;
 }

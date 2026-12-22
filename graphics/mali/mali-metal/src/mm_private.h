@@ -414,6 +414,7 @@ struct mm_draw_state {
    float minz, maxz;
 };
 /* Adds the draw's jobs to the pass's chain (src/encoder.c for v6, src/valhall.c for v9) */
+extern bool mm_relaxed_draws;
 bool mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s);
 /* The chip's packed state of a compiled function (sh->rsd or sh->program), and a pipeline's */
 bool mm_shader_state(struct mm_device *dev, struct mm_shader *sh);
