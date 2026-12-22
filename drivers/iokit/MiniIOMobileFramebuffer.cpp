@@ -3554,7 +3554,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			uint8_t old[SWAP_SIZE];
 
 			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
-			if (gTouchLat && gFBCalls[kFBMethodSwapEnd] % 64 == 0) {
+			if (gTouchLat && swapWord(old, SWAP_ID) % 64 == 0) {
 				uint64_t t[9];                  /* (the times it wishes for: which is which?) */
 
 				memcpy(t, args->structureInput, sizeof(t));
