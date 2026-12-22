@@ -200,6 +200,21 @@ struct mo_heap_ref {
 };
 static void mo_heap_drop(struct mo_heap_ref *r);
 
+/* A count of who holds an object. Never a plain ++ or --: Core Animation makes a heap's textures and views on its render
+ * thread while the queue's completion thread lets go of the last frame's, and one lost ++ frees the object under whoever
+ * still has it (the phone's window server, once in some hours: heap_new_texture on a freed heap). */
+static void
+mo_hold(unsigned *refs)
+{
+   __atomic_add_fetch(refs, 1, __ATOMIC_RELAXED);
+}
+
+static bool /* true: that was the last */
+mo_let_go(unsigned *refs)
+{
+   return __atomic_sub_fetch(refs, 1, __ATOMIC_ACQ_REL) == 0;
+}
+
 struct NmbBuffer {
    NmbDevice *device;
    struct mm_bo bo;
@@ -3081,7 +3096,7 @@ mo_xr_note(NmbEncoder *e, NmbTexture *t, bool load, bool store, bool discard)
       return false;
    }
    e->xr = n;
-   root->refs++;
+   mo_hold(&root->refs);
    e->xr[e->nr_xr++] = (struct mmd_xr_use){root, load, store, discard};
    return true;
 }
@@ -3655,7 +3670,7 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
       }
       if (format == 260 && kind == t->desc.type && (whole || (first == 0 && count == t->desc.levels &&
                                                              slices[0] == 0 && slices[1] == 1))) {
-         t->refs++;
+         mo_hold(&t->refs);
          return t;
       }
       MMD_REFUSE("mali-metal: not supported: a view as format %llu, levels %llu+%llu of a Depth32Float_Stencil8 texture "
@@ -3699,7 +3714,7 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
          return NULL;
       }
       v->keep = t;
-      t->refs++;
+      mo_hold(&t->refs);
       return v;
    }
    uint32_t vbw, vbh, tbw, tbh;
@@ -3735,7 +3750,7 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
    v->of = t;
    v->first_level = t->first_level + (unsigned)first;
    v->refs = 1;
-   t->refs++;
+   mo_hold(&t->refs);
    v->desc = t->desc;
    v->desc.format = format;
    v->desc.levels = count;
@@ -3784,6 +3799,17 @@ mm_texture_swizzle(NmbTexture *t, uint64_t swizzle)
    return true;
 }
 
+/* A view made at its first use, kept at *AT; another thread's, where one was there first */
+static struct mm_image *
+mo_view_keep(struct mm_image **at, struct mm_image *made)
+{
+   struct mm_image *have = NULL;
+   if (__atomic_compare_exchange_n(at, &have, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      return made;
+   mm_image_destroy(made);
+   return have;
+}
+
 /* The one level of a render pass attachment: the texture's own image for its level 0, a view made once for another. */
 static struct mm_image *
 mo_texture_level_image(NmbTexture *t, uint64_t level)
@@ -3793,9 +3819,8 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
    mo_texture_owner(t)->afbc_used = true;
    if (t->desc.levels == 1)
       return t->image;
-   if (!t->level_view[level])
-      t->level_view[level] = mm_image_new_view(t->image, 0, (unsigned)level, (unsigned)level);
-   return t->level_view[level];
+   struct mm_image *have = __atomic_load_n(&t->level_view[level], __ATOMIC_ACQUIRE);
+   return have ? have : mo_view_keep(&t->level_view[level], mm_image_new_view(t->image, 0, (unsigned)level, (unsigned)level));
 }
 
 /* The slices a render pass's target or a blit names: an array's, a cube's six faces, one of any other texture */
@@ -3820,15 +3845,14 @@ mo_texture_slice_image(NmbTexture *t, uint64_t level, uint64_t slice)
    if (!t->layer_view && !(t->layer_view = calloc((size_t)layers * t->desc.levels, sizeof(*t->layer_view))))
       return NULL;
    struct mm_image **v = &t->layer_view[slice * t->desc.levels + level];
-   if (!*v)
-      *v = mm_image_new_layer_view(t->image, (unsigned)slice, (unsigned)level);
-   return *v;
+   struct mm_image *have = __atomic_load_n(v, __ATOMIC_ACQUIRE);
+   return have ? have : mo_view_keep(v, mm_image_new_layer_view(t->image, (unsigned)slice, (unsigned)level));
 }
 
 void
 mmd_texture_release(NmbTexture *t)
 {
-   if (!t || --t->refs)
+   if (!t || !mo_let_go(&t->refs))
       return;
    for (unsigned l = 0; l < sizeof(t->level_view) / sizeof(t->level_view[0]); l++)
       mm_image_destroy(t->level_view[l]);
@@ -8002,6 +8026,8 @@ struct NmbHeap {
    unsigned full; /* resources an automatic heap had no room for (logged: the first) */
 };
 
+static pthread_mutex_t mo_heap_lock = PTHREAD_MUTEX_INITIALIZER; /* every heap's `used`, `full` and its resources' `aliasable` */
+
 #define MO_HEAP_ALIGN 16384ull /* a page: what every allocation of this driver is rounded to */
 
 static uint64_t
@@ -8013,8 +8039,19 @@ mo_heap_round(uint64_t bytes)
 static void
 mo_heap_unref(struct NmbHeap *h)
 {
-   if (h && !--h->refs)
+   if (h && mo_let_go(&h->refs))
       free(h);
+}
+
+/* the resource's bytes given back to the heap's count, once */
+static void
+mo_heap_count_no_more(struct mo_heap_ref *r)
+{
+   pthread_mutex_lock(&mo_heap_lock);
+   if (!r->aliasable)
+      r->heap->used -= r->bytes;
+   r->aliasable = true;
+   pthread_mutex_unlock(&mo_heap_lock);
 }
 
 static void
@@ -8022,8 +8059,7 @@ mo_heap_drop(struct mo_heap_ref *r)
 {
    if (!r->heap)
       return;
-   if (!r->aliasable)
-      r->heap->used -= r->bytes;
+   mo_heap_count_no_more(r);
    mo_heap_unref(r->heap);
    r->heap = NULL;
 }
@@ -8120,7 +8156,7 @@ mmd_heap_set_purgeable_state(const NmbHeap *h, uint64_t state)
 
 /* Room for `bytes` at `offset` (UINT64_MAX: the heap places it): placement heaps take the offset they are given */
 static bool
-mo_heap_take(NmbHeap *h, const char *call, uint64_t bytes, uint64_t offset, struct mo_heap_ref *r)
+mo_heap_take_locked(NmbHeap *h, const char *call, uint64_t bytes, uint64_t offset, struct mo_heap_ref *r)
 {
    const uint64_t need = mo_heap_round(bytes);
    if (h->type == 1 && offset == UINT64_MAX) {
@@ -8147,9 +8183,18 @@ mo_heap_take(NmbHeap *h, const char *call, uint64_t bytes, uint64_t offset, stru
       return false;
    }
    h->used += need;
-   h->refs++;
+   mo_hold(&h->refs);
    *r = (struct mo_heap_ref){.heap = h, .offset = at, .bytes = need};
    return true;
+}
+
+static bool
+mo_heap_take(NmbHeap *h, const char *call, uint64_t bytes, uint64_t offset, struct mo_heap_ref *r)
+{
+   pthread_mutex_lock(&mo_heap_lock);
+   const bool ok = mo_heap_take_locked(h, call, bytes, offset, r);
+   pthread_mutex_unlock(&mo_heap_lock);
+   return ok;
 }
 
 NmbBuffer *
@@ -8192,10 +8237,8 @@ bool
 mmd_buffer_make_aliasable(const NmbBuffer *b)
 {
    struct mo_heap_ref *r = (struct mo_heap_ref *)&b->heap;
-   if (r->heap && !r->aliasable) {
-      r->aliasable = true;
-      r->heap->used -= r->bytes;
-   }
+   if (r->heap)
+      mo_heap_count_no_more(r);
    return true;
 }
 
@@ -8215,10 +8258,8 @@ bool
 mmd_texture_make_aliasable(const NmbTexture *t)
 {
    struct mo_heap_ref *r = (struct mo_heap_ref *)&t->heap;
-   if (r->heap && !r->aliasable) {
-      r->aliasable = true;
-      r->heap->used -= r->bytes;
-   }
+   if (r->heap)
+      mo_heap_count_no_more(r);
    return true;
 }
 
@@ -8867,7 +8908,7 @@ mo_conv_pass(NmbCommandBuffer *cb, NmbTexture *held, const struct mm_conv_key *k
       mmd_encoder_discard(e);
       return false;
    }
-   held->refs++;
+   mo_hold(&held->refs);
    *u = (struct mmd_xr_use){.t = held};
    e->xr = u;
    e->nr_xr = 1;
@@ -9025,7 +9066,7 @@ mo_conv_commit(NmbCommandBuffer *cb)
          MMD_REFUSE("mali-metal: out of memory");
          return false;
       }
-      t->refs++;
+      mo_hold(&t->refs);
       n[last->nr_xr++] = (struct mmd_xr_use){.t = t, .store = true};
       last->xr = n;
    }

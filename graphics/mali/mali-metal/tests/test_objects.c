@@ -465,29 +465,28 @@ test_air_cache(void)
    snprintf(sub, sizeof(sub), "%s/mali-metal", dir);
    DIR *d = opendir(sub);
    unsigned entries = 0, tmp = 0;
-   path[0] = 0;
+   /* one byte of every entry's end flipped (two functions, and the interface of each): each is a miss, made and stored again */
    for (struct dirent *e; d && (e = readdir(d));) {
       if (e->d_name[0] == '.')
          continue;
       entries++;
       tmp += strstr(e->d_name, ".tmp") != NULL;
       snprintf(path, sizeof(path), "%s/%s", sub, e->d_name);
+      FILE *f = fopen(path, "r+b");
+      CHECK(f, "an entry to damage");
+      if (f) {
+         fseek(f, -1, SEEK_END);
+         int byte = fgetc(f);
+         fseek(f, -1, SEEK_END);
+         fputc(byte ^ 0x40, f);
+         fclose(f);
+      }
    }
    if (d)
       closedir(d);
-   CHECK(entries == 2 && tmp == 0, "%u entries, %u temporary files", entries, tmp);
-   /* one byte of one entry's code flipped: that entry is a miss, compiled and stored again */
-   FILE *f = path[0] ? fopen(path, "r+b") : NULL;
-   CHECK(f, "an entry to damage");
-   if (f) {
-      fseek(f, -1, SEEK_END);
-      int byte = fgetc(f);
-      fseek(f, -1, SEEK_END);
-      fputc(byte ^ 0x40, f);
-      fclose(f);
-   }
-   CHECK(air_pipeline(dir, &c, &h, &st) && c == 1 && h == 1 && st == 1,
-         "a damaged entry: %u compiled, %u hits, %u stored", c, h, st);
+   CHECK(entries == 4 && tmp == 0, "%u entries, %u temporary files", entries, tmp);
+   CHECK(air_pipeline(dir, &c, &h, &st) && c == 2 && h == 0 && st == 2,
+         "damaged entries: %u compiled, %u hits, %u stored", c, h, st);
    CHECK(air_pipeline(dir, &c, &h, &st) && c == 0 && h == 2, "and rewritten: %u compiled, %u hits", c, h);
    CHECK(air_pipeline(NULL, &c, &h, &st) && c == 2 && h == 0 && st == 0, "no cache directory: compiled, not stored");
    char cmd[128];

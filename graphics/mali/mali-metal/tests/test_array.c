@@ -9,6 +9,7 @@
  * Broken-variant twins: the slice checker given "every slice at slice 0" (a layer offset dropped), and the render
  * target checker given slice 0's base for slice 1.
  */
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,6 +102,52 @@ array_rt_check(const uint64_t base[AL], const unsigned stride[AL], uint64_t laye
    return n;
 }
 
+/* A heap's textures made on one thread and let go of on another, as Core Animation's are: with counts that are not atomic
+ * the heap was freed under the next texture made from it (a crash here under the address sanitizer), or stayed "full". */
+#define HEAP_ROUNDS 4000
+struct heap_race {
+   NmbHeap *heap;
+   struct NmbTextureDescriptor desc;
+   unsigned made;
+};
+
+static void *
+heap_race_thread(void *arg)
+{
+   struct heap_race *h = arg;
+   for (unsigned i = 0; i < HEAP_ROUNDS; i++) {
+      NmbTexture *t = mmd_heap_new_texture(h->heap, &h->desc, UINT64_MAX);
+      h->made += t != NULL;
+      mmd_texture_release(t);
+   }
+   return NULL;
+}
+
+static void
+heap_race_check(NmbDevice *dev, const struct NmbTextureDescriptor *like)
+{
+   struct heap_race h[4];
+   pthread_t th[4];
+   uint64_t sa[2] = {0};
+   struct NmbTextureDescriptor d = *like;
+   d.type = 2;
+   d.array_length = 1;
+   d.options = 2 << 4;
+   NmbHeap *heap = mmd_device_heap_texture_size_and_align(dev, &d, sa) ? mmd_heap_new(dev, 0, 4 * sa[0], 2 << 4) : NULL;
+   CHECK(heap, "a heap for four: %s", mmd_last_error());
+   if (!heap)
+      return;
+   for (unsigned i = 0; i < 4; i++) {
+      h[i] = (struct heap_race){heap, d, 0};
+      pthread_create(&th[i], NULL, heap_race_thread, &h[i]);
+   }
+   for (unsigned i = 0; i < 4; i++)
+      pthread_join(th[i], NULL);
+   CHECK(h[0].made + h[1].made + h[2].made + h[3].made == 4 * HEAP_ROUNDS, "room for four, and one of four threads was refused");
+   CHECK(mmd_heap_used_size(heap) == 0, "%llu bytes of an empty heap used", (unsigned long long)mmd_heap_used_size(heap));
+   mmd_heap_release(heap);
+}
+
 void
 mm_test_array(void)
 {
@@ -133,6 +180,7 @@ mm_test_array(void)
          (unsigned long long)sa[0], mmd_last_error());
    mmd_texture_release(tpriv);
    mmd_heap_release(heap);
+   heap_race_check(dev, &td);
    struct NmbTextureDescriptor tl = td;
    tl.levels = 4;
    NmbTexture *tlev = mmd_texture_new(dev, &tl);
