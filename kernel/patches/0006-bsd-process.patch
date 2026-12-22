@@ -322,6 +322,31 @@ diff --git a/bsd/kern/kern_credential.c b/bsd/kern/kern_credential.c
  	{
  		void *naked_ptr = model_cred->cr_label;
  		void *signed_ptr;
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4098,6 +4098,21 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ 		if (error) {
+ 			goto outdrop;
+ 		}
++		if (cmd == F_ADDFILESIGS_RETURN) {
++			/* boot-arg exec_deny (kern_exec.c), for a library */
++			extern bool exec_name_denied(const char *name, size_t namelen);
++			const char *name = vnode_getname(vp);
++			const bool denied = name != NULL && exec_name_denied(name, strlen(name));
++
++			if (name != NULL) {
++				vnode_putname(name);
++			}
++			if (denied) {
++				vnode_put(vp);
++				error = EPERM;
++				goto outdrop;
++			}
++		}
+ 
+ 		if (IS_64BIT_PROCESS(p)) {
+ 			error = copyin(argp, &fs, sizeof_fs);
 diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
 --- a/bsd/kern/kern_event.c
 +++ b/bsd/kern/kern_event.c
@@ -1012,7 +1037,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	return error;
  }
  
-@@ -6724,16 +7016,145 @@ bad:
+@@ -6724,16 +7016,156 @@ bad:
   * Note:	The argument and environment vectors are user space pointers
   *		to arrays of user space pointers.
   */
@@ -1087,13 +1112,45 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 + * (EPERM). Darwin 26's power log spun one core at 100 % from boot to the end of every run, saying nothing, with the cores at
 + * 102-105 C; launchd starts it on demand for a Mach service, from a definition outside the image's job list (g2k48), so it
 + * is refused here. exec_deny= (empty): nothing refused.
++ *
++ * Libraries and plug-ins by the same list (fcntl(F_ADDFILESIGS_RETURN), which dyld asks before it maps one): "RCS",
++ * imagent's service for the carrier's chat, asks the carrier's settings how long to wait before it tries again, gets 0
++ * seconds on a phone with no carrier, and tries for ever: a core more with each thread that began to wait.
 + */
-+static TUNABLE_STR(exec_deny_names, 128, "exec_deny", "PerfPowerServices");
++static TUNABLE_STR(exec_deny_names, 128, "exec_deny", "PerfPowerServices,RCS");
++
++bool exec_name_denied(const char *name, size_t namelen);
++
++bool
++exec_name_denied(const char *name, size_t namelen)
++{
++	const char *p = exec_deny_names;
++
++	while (*p != 0) {
++		const char *word = p;
++
++		while (*p != 0 && *p != ',') {
++			p++;
++		}
++		if ((size_t)(p - word) == namelen && strncmp(word, name, namelen) == 0) {
++			static uint32_t said;
++
++			if (said++ < 8) {
++				printf("exec: %.*s refused (boot-arg exec_deny)\n", (int)namelen, name);
++			}
++			return true;
++		}
++		if (*p == ',') {
++			p++;
++		}
++	}
++	return false;
++}
 +
 +static bool
 +exec_denied(struct image_params *imgp)
 +{
-+	const char *name, *p = exec_deny_names;
++	const char *name;
 +	size_t namelen;
 +
 +	if (imgp->ip_ndp == NULL) {
@@ -1116,28 +1173,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +			    imgp->ip_ndp->ni_cnd.cn_pnbuf != NULL ? imgp->ip_ndp->ni_cnd.cn_pnbuf : "(no path)");
 +		}
 +	}
-+	if (*p == 0) {
-+		return false;
-+	}
-+	while (*p != 0) {
-+		const char *word = p;
-+
-+		while (*p != 0 && *p != ',') {
-+			p++;
-+		}
-+		if ((size_t)(p - word) == namelen && strncmp(word, name, namelen) == 0) {
-+			static uint32_t said;
-+
-+			if (said++ < 8) {
-+				printf("exec: %.*s refused (boot-arg exec_deny)\n", (int)namelen, name);
-+			}
-+			return true;
-+		}
-+		if (*p == ',') {
-+			p++;
-+		}
-+	}
-+	return false;
++	return exec_name_denied(name, namelen);
 +}
 +
  __attribute__((noinline))
@@ -1158,7 +1194,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/*
  	 * Adjust space reserved for the path name by however much padding it
  	 * needs. Doing this here since we didn't know if this would be a 32-
-@@ -6897,6 +7318,114 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6897,6 +7329,114 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -1273,7 +1309,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7789,11 +8318,33 @@ handle_mac_transition:
+@@ -7789,11 +8329,33 @@ handle_mac_transition:
  	 * Also, ensure we always see a modified identity version (rdar://129775819).
  	 */
  	int previous_pid_version = proc_get_ro(p)->p_idversion;
@@ -1312,7 +1348,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	task_set_uniqueid(proc_task(p));
  
  	/*
-@@ -8767,6 +9318,11 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -8767,6 +9329,11 @@ process_signature(proc_t p, struct image_params *imgp)
  	}
  
  done:
