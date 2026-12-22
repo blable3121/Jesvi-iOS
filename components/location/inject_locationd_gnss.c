@@ -430,9 +430,22 @@ steps_start(void)
  *     themselves and say how sure they are; the kernel says so in kern.hakios.field_calibrated. locationd's calibrator on
  *     top of that finds biases that are not there, tens of microtesla, and a phone that lies still has no heading at all
  *     until it was turned about. CompassIgnoreCalibration, a preference of locationd's own (read at 0x100aebc10), takes the
- *     field as it is; set at every start, for root and for mobile. Boot-arg loc_magcal=1 leaves it to the calibrator.
+ *     field as it is, but says of it that it is not calibrated, and the Compass then shows no degrees ("--"). So the field
+ *     is said to be calibrated by hand as well, with nothing to take off (CompassManualCalibration, CompassOffsetManualX,
+ *     Y and Z: 0; CLCompassCalculator reads all three, or the level stays 0). Set at every start, for root and for mobile. Boot-arg loc_magcal=1 leaves it to the calibrator.
  *     After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
  */
+static void
+preference(CFStringRef domain, CFStringRef key, CFTypeRef value)
+{
+	const CFStringRef users[] = { kCFPreferencesCurrentUser, CFSTR("mobile") };
+
+	for (unsigned i = 0; i < sizeof(users) / sizeof(users[0]); i++) {
+		CFPreferencesSetValue(key, value, domain, users[i], kCFPreferencesAnyHost);
+		CFPreferencesSynchronize(domain, users[i], kCFPreferencesAnyHost);
+	}
+}
+
 static void
 field_as_it_is(void)
 {
@@ -440,27 +453,28 @@ field_as_it_is(void)
 	size_t size = sizeof(arguments) - 1, n = sizeof(int);
 	int calibrated = 0;
 	/* (CoreMotion in an application has a compass and a calibrator of its own, and its own domain) */
-	const CFStringRef domains[] = { CFSTR("com.apple.locationd"), CFSTR("com.apple.CoreMotion") }, key = CFSTR("CompassIgnoreCalibration");
+	const CFStringRef domains[] = { CFSTR("com.apple.locationd"), CFSTR("com.apple.CoreMotion") };
+	const CFStringRef offsets[] = { CFSTR("CompassOffsetManualX"), CFSTR("CompassOffsetManualY"), CFSTR("CompassOffsetManualZ") };
+	const float none = 0.0f;
+	CFNumberRef zero;
 
 	if (sysctlbyname("kern.hakios.field_calibrated", &calibrated, &n, NULL, 0) != 0 || calibrated == 0)
 		return;
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "loc_magcal=1") != NULL)
 		calibrated = 0;
+	zero = CFNumberCreate(NULL, kCFNumberFloatType, &none);
 	for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
-		CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-		CFPreferencesSynchronize(domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-		CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
-		CFPreferencesSynchronize(domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+		preference(domains[i], CFSTR("CompassIgnoreCalibration"), calibrated ? kCFBooleanTrue : NULL);
+		preference(domains[i], CFSTR("CompassManualCalibration"), calibrated ? kCFBooleanTrue : NULL);
+		for (unsigned k = 0; k < sizeof(offsets) / sizeof(offsets[0]); k++) {
+			preference(domains[i], offsets[k], calibrated ? zero : NULL);
+		}
 	}
+	CFRelease(zero);
 	note("#hklocd,compass,field taken as calibrated,%d%d", calibrated, 0);
 	/* (diagnostics: what mixes the sensors says every step in the log of the program it is in) */
 	for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
-		const CFBooleanRef say = strstr(arguments, "motion_say=1") != NULL ? kCFBooleanTrue : NULL;
-
-		CFPreferencesSetValue(CFSTR("LogSensorFusion"), say, domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-		CFPreferencesSynchronize(domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-		CFPreferencesSetValue(CFSTR("LogSensorFusion"), say, domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
-		CFPreferencesSynchronize(domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+		preference(domains[i], CFSTR("LogSensorFusion"), strstr(arguments, "motion_say=1") != NULL ? kCFBooleanTrue : NULL);
 	}
 }
 
