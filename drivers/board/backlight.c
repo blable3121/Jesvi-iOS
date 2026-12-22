@@ -209,6 +209,7 @@ static uint32_t soft_floor = 24;
 static volatile uint32_t fade_ms = 250;
 static uint32_t shade = SHADE_NONE;             /* what a fade leaves of the picture: the thread's */
 static uint32_t level_dim = 256;                /* what the brightness leaves of it (backend soft) */
+static uint32_t trace;                          /* boot-arg bl_trace=1: each level come to, in the log */
 static bool broken;                             /* backend dcs: something went wrong, nothing more is written */
 static uint32_t unsent;                         /* backend dcs: commands not sent in time, one after another */
 static bool error_said;                         /* backend dcs: the controller's error said, for the commands since */
@@ -651,6 +652,10 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		}
 		if (behind) {
 			behind = !apply((now + 512) >> 10);
+			if (trace && !behind && now == goal << 10) {
+				say("backlight: level %u, the panel's number %u%s, %u.%u lux (%s)\n", goal, shown_raw, by_hand ? "" : ", automatic",
+				    lux / 1000, lux % 1000 / 100, ambient_source);
+			}
 		}
 		/* asleep until poked only with nothing more to do: a send that failed is tried again at the next tick */
 		if (now == goal << 10 && by_hand && (!behind || broken)) {
@@ -808,6 +813,7 @@ hakios_backlight_init(void)
 	if (PE_parse_boot_argn("bl_level", &value, sizeof(value))) {
 		user_level = value > BL_LEVEL_MAX ? BL_LEVEL_MAX : value;
 	}
+	(void)PE_parse_boot_argn("bl_trace", &trace, sizeof(trace));
 	if (PE_parse_boot_argn("bl_auto", &value, sizeof(value))) {
 		automatic = value != 0;
 	}

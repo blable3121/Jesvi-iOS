@@ -15,6 +15,10 @@
  *   set DisplayBrightnessAuto      hw.backlight.auto
  *   copy DisplayBrightness         the light on the panel now (it moves when the brightness is automatic)
  *   copy DisplayBrightnessAuto     the kernel's switch
+ *   copy CBBrightnessControlAvailable, CBAutoBrightnessAvailable    yes: without it SpringBoard's slider takes no finger
+ *
+ * (DisplayBrightness is a dictionary both ways, { Brightness: 0.0 to 1.0, ... }: -[CBDisplayBrightnessClient
+ * brightnessWithError:] takes no other answer. A bare number is still taken when it is set.)
  *
  * so the kernel decides, and every process sees the same values. Nothing else is touched. A method that is
  * not there, or whose types are not the expected ones, is left alone and said so on standard error. A class
@@ -115,8 +119,17 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 {
 	double number;
 
+	if (key_is(key, CFSTR("DisplayBrightness")) && value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
+		value = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("Brightness"));
+	}
 	if (!number_of(value, &number)) {
 		return;
+	}
+	if (trace && key_is(key, CFSTR("DisplayBrightness"))) {
+		char line[96];
+
+		snprintf(line, sizeof(line), "hakios-brightness: %s: to the kernel: %g\n", process, number);
+		say(line);
 	}
 	if (key_is(key, CFSTR("DisplayBrightness"))) {
 		/*
@@ -148,7 +161,17 @@ from_kernel(CFTypeRef key)
 			return NULL;
 		}
 		level = (float)value / 1000.0f;
-		return CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &level);
+		{
+			CFTypeRef name = CFSTR("Brightness"), number = CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &level);
+			CFDictionaryRef answer = CFDictionaryCreate(kCFAllocatorDefault, &name, &number, 1, &kCFTypeDictionaryKeyCallBacks,
+			    &kCFTypeDictionaryValueCallBacks);
+
+			CFRelease(number);
+			return answer;
+		}
+	}
+	if (key_is(key, CFSTR("CBBrightnessControlAvailable")) || key_is(key, CFSTR("CBAutoBrightnessAvailable"))) {
+		return CFRetain(kCFBooleanTrue);
 	}
 	if (key_is(key, CFSTR("DisplayBrightnessAuto"))) {
 		if (!read_value("hw.backlight.auto", &value)) {
