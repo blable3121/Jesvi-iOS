@@ -60,6 +60,46 @@ jobs:
           name: mach.development.bcm2837
           path: mach.development.bcm2837
 
+  # The same kernel for the phone: linked by cctools' ld64 (theos' Linux toolchain), which lays it out as XNU asks. LLVM's
+  # linker does not, and what it makes is for the emulator only.
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential git curl clang lld python3 perl xz-utils flex bison m4 autoconf \
+            automake gawk uuid-dev clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev libxml2
+      - name: theos' linker and the iPhoneOS 16.5 SDK's headers
+        run: |
+          mkdir -p ../theos/toolchain
+          curl -fsSL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz |
+            tar -xJf - -C ../theos/toolchain
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../theos/sdks
+          git -C ../theos/sdks sparse-checkout set iPhoneOS16.5.sdk
+          ../theos/toolchain/linux/iphone/bin/ld -v 2>&1 | head -3 | tee ld.log
+          ldd ../theos/toolchain/linux/iphone/bin/ld | grep 'not found' | tee -a ld.log || true
+      - name: Build
+        run: |
+          set -o pipefail
+          THEOS=$(cd ../theos && pwd) TOOLCHAIN=cctools XNU_WARNINGS=1 kernel/build.sh 2>&1 | tee build.log |
+            grep -vE '^ *(CC|C\+\+|CXX|AS|MIG|GENASSYM|INSTALLHDR|LDFILELIST) ' | tail -400
+      - name: What it is
+        run: |
+          cp ../xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 mach.phone
+          size=$(stat -c %s mach.phone)
+          echo "::notice title=the phone's kernel::$size bytes; $(/usr/lib/llvm-20/bin/llvm-objdump --macho --private-headers mach.phone | grep -A3 'segname __TEXT$' | head -4 | tr '\n' ' ')"
+      - name: What failed
+        if: failure()
+        run: |
+          bash tools/ci-say.sh ld.log build.log $(ls -t ../xnu-12377-hakios-deps/*.log ../xnu-12377-hakios-deps/stage1/*.log 2> /dev/null | head -2)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mach.phone
+          path: mach.phone
+
   boot:
     needs: build
     runs-on: ubuntu-24.04
