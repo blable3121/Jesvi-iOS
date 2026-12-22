@@ -13,6 +13,7 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>
+#include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
 #include <sys/systm.h>
@@ -211,14 +212,13 @@ speeds_table(void)
 
 	for (uint32_t i = 0; i < count && i < 32; i++) {
 		const uint32_t at = first + 4 * PLUGIN_WORDS * i, name = word(at + 4 * PLUGIN_NAME);
-		char text[16];
+		uint32_t last = 0;
 
-		for (uint32_t c = 0; c < sizeof(text); c++) {
-			text[c] = (char)(word((name + c) & ~3u) >> (8 * ((name + c) & 3)) | 0x20);      /* (small letters) */
-		}
-		text[sizeof(text) - 1] = 0;
-		if (name != 0 && strstr(text, "dvfs") != NULL) {
-			return (word(at + 4 * PLUGIN_BASE) & ~1u) + SPEEDS;
+		for (uint32_t c = name; name != 0 && c < name + 16; c++) {
+			last = last << 8 | (word(c & ~3u) >> 8 * (c & 3) & 0xff) | 0x20;        /* (small letters) */
+			if (last == 0x64766673) {       /* "dvfs" */
+				return (word(at + 4 * PLUGIN_BASE) & ~1u) + SPEEDS;
+			}
 		}
 	}
 	return 0;
