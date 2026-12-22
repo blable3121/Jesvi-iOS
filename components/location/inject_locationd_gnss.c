@@ -453,6 +453,15 @@ field_as_it_is(void)
 		CFPreferencesSynchronize(domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
 	}
 	note("#hklocd,compass,field taken as calibrated,%d%d", calibrated, 0);
+	/* (diagnostics: what mixes the sensors says every step in the log of the program it is in) */
+	for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
+		const CFBooleanRef say = strstr(arguments, "motion_say=1") != NULL ? kCFBooleanTrue : NULL;
+
+		CFPreferencesSetValue(CFSTR("LogSensorFusion"), say, domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+		CFPreferencesSynchronize(domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+		CFPreferencesSetValue(CFSTR("LogSensorFusion"), say, domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+		CFPreferencesSynchronize(domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+	}
 }
 
 __attribute__((constructor)) static void
