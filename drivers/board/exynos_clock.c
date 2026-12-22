@@ -12,6 +12,7 @@
  */
 #include <kern/clock.h>
 #include <kern/kalloc.h>
+#include <kern/processor.h>
 #include <kern/cpu_number.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
@@ -403,71 +404,89 @@ limit_by_heat(uint32_t chip, int battery)
 
 #ifndef HAKIOS_MMIO_TEST
 /*
- * Boot-arg clocks_measure=1 (a test): what a load takes that finds nothing in a cache -- each one's address is what the
- * one before it loaded, all over 32 MB -- and what a copy moves, at each of the memory's speeds, the system cache off and on.
+ * Boot-arg clocks_measure=1 (a test): what a load takes whose address is what the one before it loaded, all over 256 KB,
+ * 1, 3, 6 and 32 MB: the caches one after the other, then the memory.
  */
 #define MEASURED_BYTES          (32u << 20)
 static void
-memory_measure(const char *when)
+memory_measure(const char *when, uint32_t core)
 {
+	static const uint32_t over[] = { 256u << 10, 1u << 20, 3u << 20, 6u << 20, MEASURED_BYTES };
 	static uint32_t *lines;
-	const uint32_t count = MEASURED_BYTES / 64;
-	uint64_t ns, best = ~0ull, copied = ~0ull;
-	uint32_t at = 0, cpu = 0;
+	uint32_t tenths[5], at = 0;
 
-	if (lines == NULL) {
-		lines = kalloc_data(MEASURED_BYTES + (8u << 20), Z_WAITOK);       /* (and room for the copy) */
-		if (lines == NULL) {
-			return;
-		}
-		for (uint32_t i = 0; i < count; i++) {
-			lines[i * 16] = (i * 0xece66du + 0x2b) & (count - 1);
-		}
+	if (lines == NULL && (lines = kalloc_data(MEASURED_BYTES, Z_WAITOK)) == NULL) {
+		return;
 	}
-	for (uint32_t t = 0; t < 4; t++) {
-		const boolean_t were = ml_set_interrupts_enabled(FALSE);
-		uint64_t began = mach_absolute_time();
+	(void)thread_bind(cpu_to_processor((int)core));
+	thread_block(THREAD_CONTINUE_NULL);
+	for (uint32_t o = 0; o < 5; o++) {
+		/* (a round trip through a power of two of lines, so 3 MB is 2 of every 4 and 1 of every 4 beside them: as near) */
+		const uint32_t count = over[o] / 64, whole = count & (count - 1) ? 1u << (32 - __builtin_clz(count)) : count;
+		uint32_t before = 0, first = ~0u;
+		uint64_t best = ~0ull;
 
-		for (uint32_t i = 0; i < 8192; i++) {
-			at = ((volatile uint32_t *)lines)[at * 16];
+		for (uint32_t i = 0, x = 0; i < whole; i++, x = (x * 0xece66du + 0x2b) & (whole - 1)) {
+			if (x < count) {
+				if (first == ~0u) {
+					first = x;
+				} else {
+					lines[before * 16] = x;
+				}
+				before = x;
+			}
 		}
-		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
-		cpu = (uint32_t)cpu_number();
-		ml_set_interrupts_enabled(were);
-		best = MIN(best, ns);
-		began = mach_absolute_time();
-		(void)memcpy(lines + MEASURED_BYTES / 4, lines, 8u << 20);
-		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
-		copied = MIN(copied, ns);
+		lines[before * 16] = first;
+		at = first;
+		for (uint32_t t = 0; t < 6; t++) {
+			const uint32_t loads = MIN(count, 16384u);
+			const boolean_t were = ml_set_interrupts_enabled(FALSE);
+			uint64_t began = mach_absolute_time(), ns;
+
+			for (uint32_t i = 0; i < loads; i++) {
+				at = ((volatile uint32_t *)lines)[at * 16];
+			}
+			absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+			ml_set_interrupts_enabled(were);
+			best = MIN(best, ns * 10 / loads);
+		}
+		tenths[o] = (uint32_t)best;
 	}
-	hakios_say("clocks: %s: memory %u MHz, bus %u: a load %llu ns, a copy %llu MB/s (core %u)\n", when, memory.now / 1000, bus.now / 1000,
-	    best / 8192, (8ull << 20) * 1000 / copied, cpu);
+	(void)thread_bind(PROCESSOR_NULL);
+	hakios_say("clocks: %s, core %u: a load of 256 KB %u.%u ns, 1 MB %u.%u, 3 MB %u.%u, 6 MB %u.%u, 32 MB %u.%u\n", when, core, tenths[0] / 10,
+	    tenths[0] % 10, tenths[1] / 10, tenths[1] % 10, tenths[2] / 10, tenths[2] % 10, tenths[3] / 10, tenths[3] % 10, tenths[4] / 10,
+	    tenths[4] % 10);
 }
 
 static void
 memory_measure_all(void)
 {
-	for (uint32_t i = 0; i < 3; i++) {
+	static const struct { const char *when; uint32_t small, memory, bus, cache; } as[] = {
+		{ "small 1053, memory 1716, cache off", 1053000, 1716000, 400000, 0 }, { "small 1053, memory 2730, cache off", 1053000, 2730000, 533000, 0 },
+		{ "small 1053, memory 2730, cache on", 1053000, 2730000, 533000, 1 }, { "small 1456, memory 2730, cache on", 1456000, 2730000, 533000, 1 },
+		{ "small 2002, memory 2730, cache on", 2002000, 2730000, 533000, 1 }, { "small 2002, memory 2730, cache off", 2002000, 2730000, 533000, 0 },
+	};
+
+	for (uint32_t i = 1; i < 3; i++) {
 		(void)clock_set(clocks[i].id, clocks[i].khz[clocks[i].speeds - 1]);
 	}
-	memory_measure("as S-Boot left it");
-	(void)cache_ask(CACHE_ON, true, 0);
-	memory_measure("system cache off");
-	(void)cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS);
-	(void)cache_ask(CACHE_ON, true, 1);
-	memory_measure("system cache on");
-	if (clock_set(BUS, bus.khz[bus.speeds - 1])) {
-		bus.now = bus.khz[bus.speeds - 1];
-	}
-	for (uint32_t i = 0; i < memory.speeds; i++) {
-		if (memory.khz[i] >= 1000000 && clock_set(MEMORY, memory.khz[i])) {
-			memory.now = memory.khz[i];
-			memory_measure("system cache on");
+	for (uint32_t i = 0; i < sizeof(as) / sizeof(as[0]); i++) {
+		(void)clock_set(SMALL, as[i].small);
+		(void)clock_set(BUS, as[i].bus);
+		(void)clock_set(MEMORY, as[i].memory);
+		(void)cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS);
+		(void)cache_ask(CACHE_ON, true, as[i].cache);
+		for (uint32_t group = 1; group < 3; group++) {
+			if (clocks[group].cores != 0) {
+				memory_measure(as[i].when, (uint32_t)__builtin_ctz(clocks[group].cores));
+			}
 		}
 	}
 	for (uint32_t i = 0; i < 3; i++) {
 		(void)clock_set(clocks[i].id, clocks[i].now);
 	}
+	(void)clock_set(MEMORY, memory_calm);
+	(void)clock_set(BUS, bus_calm);
 }
 #endif
 
