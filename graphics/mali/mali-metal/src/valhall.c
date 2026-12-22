@@ -245,7 +245,8 @@ mm_pack_blends(struct mm_pipeline *p)
       return false;
    p->blends = t.gpu;
    p->fs_required = fs->fs.sidefx || fs->writes_global || fs->fs.writes_depth || fs->fs.writes_stencil || p->alpha_to_coverage;
-   p->overdraw_alpha0 = p->overdraw_alpha1 = true;
+   /* a function that reads its target ([[color(n)]]: glass, blend filters) needs what is under it, whatever its alpha */
+   p->overdraw_alpha0 = p->overdraw_alpha1 = !fs->fs.outputs_read;
    for (unsigned rt = 0; rt < p->rt_count; rt++) {
       const struct mm_blend_state *b = &p->blend[rt];
       const enum pipe_format format = p->rt_formats[rt];
@@ -609,10 +610,10 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
                                                              zs.always_passes, PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
       cfg.flags_0.pixel_kill_operation = early.kill;
       cfg.flags_0.zs_update_operation = early.update;
-      cfg.flags_0.allow_forward_pixel_to_kill = p->can_kill;
-      cfg.flags_0.allow_forward_pixel_to_be_killed = !fs->writes_global;
-      cfg.flags_0.overdraw_alpha0 = p->overdraw_alpha0;
-      cfg.flags_0.overdraw_alpha1 = p->overdraw_alpha1;
+      cfg.flags_0.allow_forward_pixel_to_kill = p->can_kill && !(mm_off & MM_OFF_KILL);
+      cfg.flags_0.allow_forward_pixel_to_be_killed = !fs->writes_global && !(mm_off & MM_OFF_KILLED);
+      cfg.flags_0.overdraw_alpha0 = p->overdraw_alpha0 && !(mm_off & MM_OFF_ALPHA0);
+      cfg.flags_0.overdraw_alpha1 = p->overdraw_alpha1 && !(mm_off & MM_OFF_ALPHA1);
       /* a blend shader writes the sample it runs for */
       cfg.flags_0.evaluate_per_sample = msaa && (p->has_blend_shader || fs->fs.sample_shading);
       cfg.flags_0.shader_modifies_coverage = fs->fs.writes_coverage || fs->fs.can_discard || p->alpha_to_coverage;
@@ -634,7 +635,7 @@ mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
    /* Each draw depends on the one before it, relaxed (job header, relax_dependency_2): the G77 then starts its vertices
     * while the last one's are under way, and 673 draws take 0.6 ms in place of 2.3 at 800 MHz. The tiler keeps the draws'
     * order all the same (mmtest pictures order: 720 overlapping draws, dear and cheap ones mixed). */
-   if (mm_relaxed_draws)
+   if (mm_relaxed_draws && !(mm_off & MM_OFF_RELAXED))
       ((uint32_t *)job.cpu)[4] |= 1u << 15;
    mm_pass_note_draw(pass, s, job.gpu, job.gpu, 0, 1);
    return true;

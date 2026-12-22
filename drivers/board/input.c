@@ -331,8 +331,11 @@ static const struct cdevsw touch_cdevsw = {
  *   [0] from x | y << 16    [1] to x | y << 16    (each 0..65535 of the screen's width and height)
  *   [2] how long, in milliseconds (0: a tap of 60); bit 31: a button, whose number is in [0]
  *   [3] another number than before: now
+ *   [4] the GPU's shortcuts turned off (sysctl kern.hakios.mali_off, asked by mali-metal with MM_LIVE=1)
  */
-static volatile uint32_t asked[4] __attribute__((aligned(64)));
+static volatile uint32_t asked[8] __attribute__((aligned(64)));
+SYSCTL_UINT(_kern_hakios, OID_AUTO, mali_off, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &asked[4]), 0,
+    "the GPU's shortcuts turned off over USB (mali-metal's MM_OFF_...)");
 extern uint64_t kvtophys(vm_offset_t va);
 
 static void

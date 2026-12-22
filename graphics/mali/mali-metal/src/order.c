@@ -105,7 +105,7 @@ mm_order_next(struct mm_order *o, struct mm_pass *pass, const struct mm_range *r
    for (unsigned i = 0; i < n; i++)
       if (!ranges[i].written)
          me->ranges[me->nr++] = ranges[i];
-   me->all = all || !pass || o->one_by_one;
+   me->all = all || !pass || o->one_by_one || (mm_off & MM_OFF_BESIDE);
    me->halves = 0;
 
    unsigned asked = BITFIELD_MASK(MM_CHAINS);
@@ -122,7 +122,7 @@ mm_order_next(struct mm_order *o, struct mm_pass *pass, const struct mm_range *r
    if (need) {
       const uint64_t whole = mm_pass_heap_size(pass);
       const unsigned half = o->half[1] < o->half[0];
-      me->halves = need > whole / 2 ? 3 : 1u << half;
+      me->halves = need > whole / 2 || (mm_off & MM_OFF_HALVES) ? 3 : 1u << half;
       if (me->halves == 3)
          mm_pass_heap_take(pass, 0, whole);
       else

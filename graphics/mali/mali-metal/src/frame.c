@@ -389,9 +389,9 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
       /* a Z/S load updates late; a colour load skips ATEST, which wants early */
       cfg.flags_0.zs_update_operation = zs ? MALI_PIXEL_KILL_FORCE_LATE : MALI_PIXEL_KILL_FORCE_EARLY;
       cfg.flags_0.pixel_kill_operation = zs ? MALI_PIXEL_KILL_FORCE_LATE : MALI_PIXEL_KILL_FORCE_EARLY;
-      cfg.flags_0.allow_forward_pixel_to_kill = !zs;
-      cfg.flags_0.allow_forward_pixel_to_be_killed = true;
-      cfg.flags_0.clean_fragment_write = true; /* untouched tiles are never written back */
+      cfg.flags_0.allow_forward_pixel_to_kill = !zs && !(mm_off & MM_OFF_LOAD_KILL);
+      cfg.flags_0.allow_forward_pixel_to_be_killed = !(mm_off & MM_OFF_LOAD_KILL);
+      cfg.flags_0.clean_fragment_write = !(mm_off & MM_OFF_LOAD_CLEAN); /* untouched tiles are never written back */
       cfg.flags_0.multisample_enable = pass->layout.sample_count > 1;
       cfg.flags_0.evaluate_per_sample = fs->info.fs.sample_shading;
       cfg.flags_1.sample_mask = 0xFFFF;
@@ -420,7 +420,7 @@ mm_frame_emit(struct mm_pass *pass, const struct pan_fb_shader_key *keyp, bool z
    }
 #endif
 
-   bool always = (preload_z && pass->load.z.always) || (preload_s && pass->load.s.always);
+   bool always = (mm_off & MM_OFF_LOAD_SOME) || (preload_z && pass->load.z.always) || (preload_s && pass->load.s.always);
    for (unsigned rt = 0; rt < PAN_MAX_RTS; rt++)
       always |= pan_fb_shader_key_target_written(&key.rts[rt]) && pass->load.rts[rt].always;
    out->dcd_pointer = dcds.gpu;

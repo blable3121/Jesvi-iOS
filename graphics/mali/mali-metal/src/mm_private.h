@@ -417,6 +417,23 @@ struct mm_draw_state {
 };
 /* Adds the draw's jobs to the pass's chain (src/encoder.c for v6, src/valhall.c for v9) */
 extern bool mm_relaxed_draws;
+
+/* The GPU's shortcuts, each to be turned off (MM_OFF=the sum; with MM_LIVE=1 asked of the kernel at every pass, sysctl
+ * kern.hakios.mali_off, so a fault on a screen is told from another without a new start) */
+enum {
+   MM_OFF_KILL = 1,        /* a draw that hides stops the pixels under it (forward pixel kill) */
+   MM_OFF_KILLED = 2,      /* a draw's pixels may be stopped so */
+   MM_OFF_ALPHA0 = 4,      /* a pixel of alpha 0 is dropped */
+   MM_OFF_ALPHA1 = 8,      /* a pixel of alpha 1 hides */
+   MM_OFF_RELAXED = 16,    /* a draw's vertices start beside the last draw's */
+   MM_OFF_LOAD_KILL = 32,  /* forward pixel kill of the load of a target */
+   MM_OFF_LOAD_CLEAN = 64, /* a tile only loaded is not written back */
+   MM_OFF_LOAD_SOME = 128, /* a target is loaded only where a draw touches it */
+   MM_OFF_BESIDE = 256,    /* passes beside each other */
+   MM_OFF_HALVES = 512,    /* two passes share the tiler's heap */
+};
+extern unsigned mm_off;
+void mm_off_ask(void);
 bool mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s);
 /* The chip's packed state of a compiled function (sh->rsd or sh->program), and a pipeline's */
 bool mm_shader_state(struct mm_device *dev, struct mm_shader *sh);

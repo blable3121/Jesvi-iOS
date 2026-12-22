@@ -16,6 +16,10 @@
  *   MTLStoreActionStore    -> the render target writes the tile back
  *   MTLStoreActionDontCare -> no write-back at all (memoryless attachments cost no bandwidth)
  */
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -978,6 +982,26 @@ mm_env_uint(const char *name, unsigned dflt, unsigned max)
    char *end;
    const unsigned long n = strtoul(v, &end, 10);
    return *end || n > max ? dflt : (unsigned)n;
+}
+
+unsigned mm_off;
+
+void
+mm_off_ask(void)
+{
+   static int live = -1;
+   if (live < 0) {
+      mm_off = mm_env_uint("MM_OFF", 0, UINT32_MAX - 1);
+      live = (int)mm_env_uint("MM_LIVE", 0, 1);
+   }
+#ifdef __APPLE__
+   unsigned now;
+   size_t size = sizeof(now);
+   if (live && !sysctlbyname("kern.hakios.mali_off", &now, &size, NULL, 0) && now != mm_off) {
+      mm_log("mali-metal: shortcuts off: %#x", now);
+      mm_off = now;
+   }
+#endif
 }
 
 static void
@@ -2967,6 +2991,7 @@ struct mm_pass *
 mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
 {
    const struct mm_image *c0 = desc->colors[0].image;
+   mm_off_ask();
    /* MM_DEPTH: the depth and stencil attachments. Off, a pass with one refuses by name. */
    const struct mm_pass_zs *zs_att[2] = {&desc->depth, &desc->stencil};
    static const char *const zs_name[2] = {"depth", "stencil"};
