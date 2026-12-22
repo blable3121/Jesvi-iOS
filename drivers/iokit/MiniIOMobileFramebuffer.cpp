@@ -536,8 +536,12 @@ public:
 	 */
 	uint8_t         fLayers[SWAP_SIZE];
 	uint32_t        fShowFresh;                     /* show(): the layers the swap being shown gave anew */
+	uint32_t        fSwapDrawn[SWAP_QUEUE][SWAP_LAYERS];    /* the GPU's last submission for each surface as the swap came */
+	uint32_t        fSwapOld[SWAP_QUEUE];           /* the layers given anew whose submission is that of the last time */
+	uint32_t        fShowDrawn[SWAP_LAYERS], fShowOld;      /* ... of the swap being shown */
 	uint64_t        fSwapGiven[SWAP_QUEUE];         /* (gLate) when each was given, and the one being shown */
 	uint64_t        fShowGiven;
+	MiniIOSurface * fShowByAddress;                 /* the surface the swap being shown put on the panel itself */
 	unsigned        fSwapFirst, fSwapsWaiting;
 	/*
 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
@@ -570,7 +574,7 @@ public:
 	uint64_t        fStatWaiting;           /* how long frames waited for the GPU here */
 	struct {
 		uint32_t sid, drawn;
-	}               fShown[SHOWN_SLOTS];    /* show(): the GPU submission each surface was last shown after */
+	}               fShown[SHOWN_SLOTS];    /* present(): the GPU submission each surface last came with */
 	unsigned        fShownNext;
 	uint32_t        fStatStale, fStatStaleShown; /* swaps of a surface not drawn again since shown; still not after SWAP_NEW_MS */
 	/* how the display is doing: frames and time spent drawing them here since fStatSince */
@@ -1322,6 +1326,7 @@ IOMobileFramebuffer::pollFlipSettle(void)
 		if (taken) {
 			if (fFrontSurface != NULL) {
 				OSDecrementAtomic((volatile SInt32 *) &fFrontSurface->shownReading);
+				OSIncrementAtomic((volatile SInt32 *) &fFrontSurface->showsOver);
 				drop = fFrontSurface;
 			}
 			fFront = fPending;
@@ -1367,6 +1372,7 @@ IOMobileFramebuffer::flipSettle(void)
 		if (fPending != FLIP_NONE || fPendingSurface != NULL) {
 			if (fFrontSurface != NULL) {
 				OSDecrementAtomic((volatile SInt32 *) &fFrontSurface->shownReading);
+				OSIncrementAtomic((volatile SInt32 *) &fFrontSurface->showsOver);
 				drop = fFrontSurface;
 			}
 			fFront = fPending;
@@ -1487,6 +1493,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 		return;
 	}
 	OSIncrementAtomic((volatile SInt32 *) &held->shownReading);
+	fShowByAddress = held;
 	if (fExynos) {
 		exynosShow(address, held->info.width, held->info.height, held->info.bytesPerRow);
 	} else {
@@ -2402,10 +2409,31 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	}
 	fSwapFresh[slot] = set & ~cleared;
 	fSwapGiven[slot] = now;
+	fSwapOld[slot] = 0;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(fSwap[slot], SWAP_SURFACE(layer));
 
-		fSwapSurfaces[slot][layer] = sid != 0 ? MiniIOSurfaceCopy(sid) : NULL;
+		MiniIOSurface * s = sid != 0 ? MiniIOSurfaceCopy(sid) : NULL;
+		unsigned known;
+
+		fSwapSurfaces[slot][layer] = s;
+		if (s == NULL) {
+			continue;
+		}
+		OSIncrementAtomic((volatile SInt32 *) &s->showsAsked);
+		fSwapDrawn[slot][layer] = s->drawn;
+		if (!(fSwapFresh[slot] & (1u << layer))) {
+			continue;
+		}
+		for (known = 0; known < SHOWN_SLOTS && fShown[known].sid != sid; known++) {
+		}
+		if (known == SHOWN_SLOTS) {
+			known = fShownNext++ % SHOWN_SLOTS;
+			fShown[known].sid = sid;
+		} else if (fShown[known].drawn == s->drawn && s->drawn != 0) {
+			fSwapOld[slot] |= 1u << layer;
+		}
+		fShown[known].drawn = s->drawn;
 	}
 	fSwapsWaiting++;
 	IOLockWakeup(fSwapLock, fSwap, true);
@@ -2434,6 +2462,9 @@ IOMobileFramebuffer::presenter(void)
 		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
 		fShowFresh = fSwapFresh[fSwapFirst];
 		fShowGiven = fSwapGiven[fSwapFirst];
+		fShowOld = fSwapOld[fSwapFirst];
+		memcpy(fShowDrawn, fSwapDrawn[fSwapFirst], sizeof(fShowDrawn));
+		fShowByAddress = NULL;
 		IOLockUnlock(fSwapLock);
 		if (!bound) {
 			bound = true;           /* (at the first frame: every core is up by then) */
@@ -2442,6 +2473,11 @@ IOMobileFramebuffer::presenter(void)
 		show(swap, surfaces);
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			if (surfaces[layer] != NULL) {
+				if (surfaces[layer] == fShowByAddress) {
+					fShowByAddress = NULL;  /* (over when it leaves the panel: flipSettle) */
+				} else {
+					OSIncrementAtomic((volatile SInt32 *) &surfaces[layer]->showsOver);
+				}
 				MiniIOSurfaceDrop(surfaces[layer]);
 			}
 		}
@@ -2466,43 +2502,39 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 * A swap can come before the GPU work that draws its surface has reached the kernel (the render server swaps once its
 	 * command buffer is scheduled, and the runtime or Turnip may hand it over later): the surface's last submission is then the one
 	 * of its frame two or three swaps ago, long done, and that old picture went on the panel -- the flicker of everything that moves
-	 * (still frames are the same picture). A surface whose last submission has not changed since it was last shown is waited for, up
-	 * to SWAP_NEW_MS, to be named by a newer one; then for the GPU, as before.
+	 * (still frames are the same picture). A surface that comes with the submission it came with the last time (present()) is waited
+	 * for, up to SWAP_NEW_MS, to be named by a newer one; then for the GPU, as before. Not with a Mali: its driver has given the
+	 * work before it says "scheduled", and a picture that comes twice is one the window server left as it was. (What counts is the
+	 * submission as the swap came. By now the surface may be named by the one of the next frame, drawn into it again: taken for
+	 * this frame's, every swap after that looked like an old one, and each was held up 33 to 40 ms, two or three in a row.)
 	 */
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		MiniIOSurface * s = surfaces[layer];
-		unsigned slot;
 
 		/* (a layer this swap did not give anew is the picture that stands: nothing newer is coming for it) */
-		if (s == NULL || !(fShowFresh & (1u << layer))) {
+		if (s == NULL || !(fShowOld & (1u << layer))) {
 			continue;
 		}
-		for (slot = 0; slot < SHOWN_SLOTS && fShown[slot].sid != s->sid; slot++) {
-		}
-		if (slot < SHOWN_SLOTS && fShown[slot].drawn == s->drawn && s->drawn != 0) {
+		if (!MiniIOGivenFirst()) {
 			uint64_t waitedUs = 0;
 
-			while (s->drawn == fShown[slot].drawn && waitedUs < SWAP_NEW_MS * 1000) {
+			while (s->drawn == fShowDrawn[layer] && waitedUs < SWAP_NEW_MS * 1000) {
 				delay_for_interval(200, NSEC_PER_USEC);
 				waitedUs += 200;
 			}
-			fStatStale++;
-			if (s->drawn == fShown[slot].drawn) {
-				fStatStaleShown++;
-			}
 		}
-		if (slot == SHOWN_SLOTS) {
-			slot = fShownNext++ % SHOWN_SLOTS;
-			fShown[slot].sid = s->sid;
+		fStatStale++;
+		if (s->drawn == fShowDrawn[layer]) {
+			fStatStaleShown++;
 		}
-		fShown[slot].drawn = s->drawn;
+		fShowDrawn[layer] = s->drawn;
 	}
 	renewed = mach_absolute_time();
 	if (fFlipCount != 0 && fGraphics) {
 		pollFlipSettle();
 	}
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
-		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+		if (surfaces[layer] != NULL && !MiniIOSubmissionDrawn(fShowDrawn[layer], SWAP_GPU_MS)) {
 			static unsigned unfinishedReports;
 
 			if (unfinishedReports < 4) {

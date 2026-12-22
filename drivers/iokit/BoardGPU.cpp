@@ -449,7 +449,18 @@ gpuWaitList(const uint32_t * fences, unsigned count, uint64_t milliseconds)
 bool
 MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 {
-	uint32_t fence = surface->drawn;
+	return MiniIOSubmissionDrawn(surface->drawn, milliseconds);
+}
+
+bool
+MiniIOGivenFirst(void)
+{
+	return gGPULock == NULL;
+}
+
+bool
+MiniIOSubmissionDrawn(uint32_t fence, uint64_t milliseconds)
+{
 	bool done = true;
 
 	if (gGPULock == NULL) {

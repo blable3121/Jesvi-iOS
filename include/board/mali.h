@@ -125,10 +125,10 @@ struct hakios_mali_other {
 	struct mali_space *space;
 	uint64_t pass;
 };
-/* on_panel: not 0 as long as the panel shows what the pass draws into: its pixels are held back until then, HELD_MS at most
- * (NULL: nothing to wait for; it stays there until the pass is over) */
+/* shown_over: how often what the pass draws into has been shown and has left the panel again: its pixels are held back until
+ * that is `shows`, HELD_MS at most (NULL: nothing to wait for; it stays there until the pass is over) */
 uint64_t hakios_mali_submit(struct mali_space *space, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others,
-    unsigned count, volatile const uint32_t *on_panel, uint32_t what);        /* its number; 0: not taken */
+    unsigned count, volatile const uint32_t *shown_over, uint32_t shows, uint32_t what);        /* its number; 0: not taken */
 int hakios_mali_wait(struct mali_space *space, uint64_t pass, uint64_t microseconds);
 uint64_t hakios_mali_done(struct mali_space *space);
 uint64_t hakios_mali_given(struct mali_space *space);

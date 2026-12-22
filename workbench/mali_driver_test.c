@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <unistd.h>
 
+#define scnprintf               snprintf        /* (gpu_log's lines) */
 #include "fakekernel.h"
 
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -69,13 +70,13 @@ uint64_t kvtophys(vm_offset_t va) { return va; }
 boolean_t ml_set_interrupts_enabled(boolean_t enable __unused) { return TRUE; }
 void HakiosMaliStart(void) { started++; }
 
-static volatile uint32_t on_panel;
+static volatile uint32_t left_panel;            /* how often the picture has left the panel */
 static volatile unsigned panel_looks, panel_leaves_after;
 void
 hakios_display_poll_settle(void)
 {
 	if (++panel_looks == panel_leaves_after) {
-		on_panel = 0;
+		left_panel++;
 	}
 }
 
@@ -492,7 +493,7 @@ pass(struct program *p, uint64_t vertices, uint64_t pixels, uint64_t after_v, ui
 	one.chain[FRAGMENT] = pixels;
 	one.after[VERTEX] = after_v;
 	one.after[FRAGMENT] = after_f;
-	return hakios_mali_submit(p->space, &one, NULL, 0, NULL, 0);
+	return hakios_mali_submit(p->space, &one, NULL, 0, NULL, 0, 0);
 }
 
 static bool
@@ -660,7 +661,7 @@ other_programs(void)
 	others[1] = (struct hakios_mali_other){ b.space, 1 };
 	shows = writes(&w, 1, 1);
 	one.chain[FRAGMENT] = shows;
-	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0) == 1, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0, 0) == 1, "taken");
 	next = writes(&a, 2, 2);
 	pass(&a, 0, next, 0, 0);
 	end(FRAGMENT, 0);
@@ -679,7 +680,7 @@ other_programs(void)
 	others[0].pass = 3;
 	others[1].pass = 2;
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
-	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0) == 2, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0, 0) == 2, "taken");
 	STAYS(!waits(FRAGMENT, shows), "not begun");
 	end(VERTEX, 0x58);
 	hakios_mali_space_free(b.space);
@@ -703,20 +704,20 @@ on_the_panel(void)
 	program(&a, "a", false);
 	program(&w, "windows", true);
 	w.jobs = 40;
-	on_panel = 1;
+	left_panel = 0;
 	panel_leaves_after = 25;        /* (looks: 5 ms or more) */
 	one.chain[VERTEX] = writes(&w, 2, 1);
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 1);
-	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel, 0) == 1, "taken, at once");
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &left_panel, 1, 0) == 1, "taken, at once");
 	CHECK(panel_looks == 0, "the vertices are not done: nobody looks at the panel, %u", panel_looks);
 	next = writes(&a, 1, 1);
 	pass(&a, 0, next, 0, 0);
 	SOON(runs(FRAGMENT, next), "another program's pixels go on");
 	end(FRAGMENT, 0);
 	end(VERTEX, 0);
-	CHECK(on_panel == 1 && !runs(FRAGMENT, shows), "still on the panel: not begun");
+	CHECK(left_panel == 0 && !runs(FRAGMENT, shows), "still on the panel: not begun");
 	SOON(runs(FRAGMENT, shows), "it left the panel: begun");
-	CHECK(on_panel == 0 && panel_looks == 25, "%u looks", panel_looks);
+	CHECK(left_panel == 1 && panel_looks == 25, "%u looks", panel_looks);
 	end(FRAGMENT, 0);
 	SOON(w.shown.done == 1 && value_of(&w, 1) == 1, "shown");
 	next = panel_looks;
@@ -724,16 +725,34 @@ on_the_panel(void)
 	CHECK(panel_looks == next, "nothing waits: nobody looks");
 
 	/* a panel that never lets go: the pixels go all the same */
-	on_panel = 1;
+	left_panel = 0;
 	panel_leaves_after = 0;
 	one.chain[VERTEX] = 0;
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
 	began = now_us();
-	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel, 0) == 2, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &left_panel, 1, 0) == 2, "taken");
 	SOON(runs(FRAGMENT, shows), "begun");
 	CHECK(now_us() - began >= HELD_MS * 1000 - 1000, "after %llu us", (unsigned long long)(now_us() - began));
 	end(FRAGMENT, 0);
 	SOON(w.shown.done == 2 && value_of(&w, 1) == 2, "shown");
+
+	/* given to the display twice: once off the panel is not enough. And one that left it before the pass came waits for nothing */
+	left_panel = UINT32_MAX;        /* (counts that have gone round) */
+	panel_looks = 0;
+	panel_leaves_after = 25;
+	one.chain[FRAGMENT] = shows = writes(&w, 1, 3);
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &left_panel, 1, 0) == 3, "taken");
+	SOON(panel_looks >= 40, "looked on after it left once");
+	CHECK(left_panel == 0 && !runs(FRAGMENT, shows), "%u: still to be shown: not begun", left_panel);
+	left_panel = 1;
+	SOON(runs(FRAGMENT, shows), "begun");
+	end(FRAGMENT, 0);
+	SOON(w.shown.done == 3, "shown");
+	one.chain[FRAGMENT] = shows = writes(&w, 1, 4);
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &left_panel, 1, 0) == 4, "taken");
+	CHECK(runs(FRAGMENT, shows), "at once");
+	end(FRAGMENT, 0);
+	SOON(w.shown.done == 4, "shown");
 }
 
 /* both jobs of a slot end before the processor looks: one bit, two ends */

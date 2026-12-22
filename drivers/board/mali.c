@@ -214,7 +214,8 @@ struct pass {
 	uint32_t fault;                 /* the slot's status, if one failed */
 	uint32_t flush_id;
 	struct hakios_mali_other others[HAKIOS_MALI_OTHERS];    /* (space NULL: none) */
-	volatile const uint32_t *on_panel;      /* its pixels wait for this to be 0 */
+	volatile const uint32_t *shown_over;    /* its pixels wait for this to be `shows` */
+	uint32_t shows;
 	uint64_t held_since;            /* when nothing but that was left to wait for, us; 0: not yet */
 	uint32_t what;                  /* HAKIOS_MALI_WHAT */
 };
@@ -555,7 +556,7 @@ ready(struct mali_space *s, unsigned slot)
 		}
 	}
 	/* (last, so that the panel is looked at only while nothing else is in the way) */
-	if (slot == FRAGMENT && p->on_panel != NULL && *p->on_panel != 0) {
+	if (slot == FRAGMENT && p->shown_over != NULL && (int32_t)(*p->shown_over - p->shows) < 0) {
 		struct pass *it = pass_of(s, s->at[slot]);
 
 		it->held_since = it->held_since != 0 ? it->held_since : now_us();
@@ -1157,8 +1158,8 @@ log_loop(void)
 			    r->what >> 16 & 1023, r->what >> 26 & 1 ? "L" : "", r->what >> 28 > 1 ? "m" : "", r->us / 1000, r->us / 100 % 10,
 			    (unsigned)(r->began / 1000 % 100000), (unsigned)(r->began / 100 % 10));
 		}
-		hakios_say("gpu: %u pixels %llu ms, %u vertices %llu ms%s\n", count[FRAGMENT], busy[FRAGMENT] / 1000,
-		    count[VERTEX], busy[VERTEX] / 1000, line);
+		hakios_say("gpu: %u pixels %llu ms, %u vertices %llu ms%s\n", count[FRAGMENT],
+		    (unsigned long long)(busy[FRAGMENT] / 1000), count[VERTEX], (unsigned long long)(busy[VERTEX] / 1000), line);
 	}
 }
 
@@ -1206,7 +1207,7 @@ first_try(void)
 {
 	struct hakios_mali_pass pass = { .chain = { own_address + OWN_PICTURE, own_address + OWN_WRITE } };
 	volatile uint64_t *value = (volatile uint64_t *)(own_page + OWN_VALUE);
-	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0, NULL, 0);
+	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0, NULL, 0, 0);
 	int result = hakios_mali_wait(own, n, 1000000);
 
 	hakios_cache_flush(own_page, own_page + PAGE_SIZE);
@@ -1620,7 +1621,7 @@ hakios_mali_unmap(struct mali_space *s, uint64_t address, uint64_t size)
 
 uint64_t
 hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others, unsigned count,
-    volatile const uint32_t *on_panel, uint32_t what)
+    volatile const uint32_t *shown_over, uint32_t shows, uint32_t what)
 {
 	for (;;) {
 		boolean_t was = hold();
@@ -1630,7 +1631,7 @@ hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, co
 		if (!full && !refused) {
 			struct pass *p = pass_of(s, n);
 
-			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0, .on_panel = on_panel, .what = what };
+			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0, .shown_over = shown_over, .shows = shows, .what = what };
 			for (unsigned slot = 0; slot < SLOTS; slot++) {
 				p->chain[slot] = pass->chain[slot];
 				p->after[slot] = MIN(pass->after[slot], n - 1);

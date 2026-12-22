@@ -626,7 +626,8 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 	HakiosMaliUserClient * clients[HAKIOS_MALI_OTHERS];
 	unsigned waits = 0;
 	uint32_t * handles = NULL, ticket = 0;
-	volatile const uint32_t * panel = NULL;         /* (the picture on the panel, if the pass draws into it) */
+	volatile const uint32_t * over = NULL;          /* (of a picture that waits for the panel or is on it, if the pass draws into it) */
+	uint32_t shows = 0;
 	IOReturn ret = kIOReturnSuccess;
 
 	if (ask->count > SURFACES_MOST) {
@@ -651,13 +652,16 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 		} else {
 			await(fBuffers[handle - 1].surface->drawn, others, clients, &waits);
 			ready(&fBuffers[handle - 1]);
-			if ((handles[i] & HAKIOS_MALI_DRAWN) && fBuffers[handle - 1].surface->shownReading != 0) {
-				panel = &fBuffers[handle - 1].surface->shownReading;
+			MiniIOSurface * s = fBuffers[handle - 1].surface;
+
+			if ((handles[i] & HAKIOS_MALI_DRAWN) && (int32_t) (s->showsOver - s->showsAsked) < 0) {
+				over = &s->showsOver;
+				shows = s->showsAsked;
 			}
 		}
 	}
 	if (ret == kIOReturnSuccess) {
-		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, panel, ask->what);
+		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, over, shows, ask->what);
 		ret = ask->number != 0 ? kIOReturnSuccess : kIOReturnNotReady;
 	}
 	for (unsigned i = 0; i < waits; i++) {

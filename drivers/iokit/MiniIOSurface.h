@@ -154,6 +154,14 @@ public:
 	 * of two frames in one picture.
 	 */
 	volatile uint32_t               shownReading;
+	/*
+	 * How many frames of the display this has been given to (from SwapEnd on), and how many of them are over: another
+	 * picture has taken its place on the panel, or it was never put there. A Mali draws into it only when all of those it
+	 * was given to before are over (BoardMali.cpp give). The window server has two pictures and begins the next frame while
+	 * the last but one still waits for its turn: that one was drawn over, and the panel showed the next frame too early,
+	 * then the one before it, then the next again.
+	 */
+	volatile uint32_t               showsAsked, showsOver;
 	struct minisurf_result          info;           /* addresses not filled in */
 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
 	OSDictionary *                  values;
@@ -233,6 +241,8 @@ void            MiniIOSurfaceLockReport(uint64_t * syncs, uint64_t * waits, uint
 void            MiniIOSurfaceClearKept(void);
 /* Wait, for so many milliseconds at most, until the GPU is done with a surface's pixels (BoardGPU.cpp). */
 bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);
+bool            MiniIOSubmissionDrawn(uint32_t drawn, uint64_t milliseconds);   /* ...that submission, a surface's `drawn` once */
+bool            MiniIOGivenFirst(void);         /* a swap comes after its GPU work was given to the kernel, always (a Mali's driver) */
 MiniIOSurface * MiniIOSurfaceCreateSimple(uint32_t width, uint32_t height, uint32_t pixelFormat);
 void            MiniIOSurfaceDrop(MiniIOSurface * surface);
 /*
