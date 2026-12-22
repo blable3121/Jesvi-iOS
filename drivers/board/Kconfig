@@ -271,6 +271,13 @@ config WIFI_WCN6750
 	  driver (kernel/lx) behind a station boundary, Apple80211's requests answered (board/wifi.c, the board's
 	  "wifi-wcn6750", wifi=1).
 
+config WIFI_BCM4375
+	bool "BCM4375 Wi-Fi of an Exynos 990 Galaxy"
+	default y
+	help
+	  The PCI Express port the chip is on (board/exynos_pcie.c), the chip, its firmware and its rings (board/bcm4375.c),
+	  and the station boundary over them (board/bcm_sta.c, wifi=1, bcm=N).
+
 config AUDIO_DSP
 	bool "The audio DSP: sound, the microphones, the battery's details"
 	default y

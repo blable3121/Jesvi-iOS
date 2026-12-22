@@ -17,8 +17,8 @@
 #include "kernel.h"
 #include "time.h"
 
-enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_BLOCKS };
-static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000 };
+enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_HSI1, PINS_BLOCKS };
+static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000, 0x13040000 };
 static vm_offset_t exynos_pins[PINS_BLOCKS];
 
 #define EXYNOS_PIN(block, bank, pin)    ((unsigned)(block) << 16 | (bank) << 4 | (pin))
@@ -27,6 +27,7 @@ static vm_offset_t exynos_pins[PINS_BLOCKS];
 #define BANK_FUNCTION                   0x00
 #define BANK_LEVEL                      0x04
 #define BANK_PULL                       0x08
+#define BANK_DRIVE                      0x0c
 #define PIN_INPUT                       0u
 #define PIN_OUTPUT                      1u
 #define PIN_INTERRUPT                   0xfu    /* (its level can still be read) */
