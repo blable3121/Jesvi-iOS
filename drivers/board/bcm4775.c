@@ -360,7 +360,7 @@ static struct {
 	struct { bool any; uint16_t flags; uint8_t reliable; } owed;    /* an acknowledgement, sent once the frame has been read */
 	uint32_t packets, bad;
 } wire;
-static struct { bool seen; uint32_t chip, rom, patch; } version;
+static struct { bool seen; uint32_t chip, rom, patch; } said_version;
 static uint8_t packet[2 * SHUB_TL_MAX + 64], payload[SHUB_TL_MAX];
 
 static void take_rpcs(const uint8_t *p, size_t n);
@@ -555,10 +555,10 @@ take_rpcs(const uint8_t *p, size_t n)
 			shub_ssp_rx_add(&answers, d + 2, shub_le16(d));
 			take_answers();
 		} else if (id == SHUB_RPC_VERSION && length >= 12) {
-			version.chip = shub_le32(d);
-			version.rom = shub_le32(d + 4);
-			version.patch = shub_le32(d + 8);
-			version.seen = true;
+			said_version.chip = shub_le32(d);
+			said_version.rom = shub_le32(d + 4);
+			said_version.patch = shub_le32(d + 8);
+			said_version.seen = true;
 		} else if (id == SHUB_RPC_EXCEPTION || id == SHUB_RPC_EXCEPTION_TEXT) {
 			say_text("it has fallen over", d, length);
 		} else if (talkative != 0 && (id == SHUB_RPC_LOG || id == SHUB_RPC_LOG2) && length >= 2) {
@@ -567,24 +567,24 @@ take_rpcs(const uint8_t *p, size_t n)
 	}
 }
 
-static bool version_seen(void) { return version.seen; }
+static bool version_seen(void) { return said_version.seen; }
 
 static bool
 ask_version(const char *who)
 {
 	static const uint8_t ask[2] = { SHUB_RPC_VERSION_REQ, 0 };
 
-	version.seen = false;
-	for (unsigned i = 0; i < 5 && !version.seen && !leaving; i++) {
+	said_version.seen = false;
+	for (unsigned i = 0; i < 5 && !said_version.seen && !leaving; i++) {
 		(void)send_reliable(ask, sizeof(ask));
 		hear(250, version_seen);
 	}
-	if (version.seen) {
-		hakios_say("hub: %s: chip %08x, ROM %08x, patch %08x\n", who, version.chip, version.rom, version.patch);
+	if (said_version.seen) {
+		hakios_say("hub: %s: chip %08x, ROM %08x, patch %08x\n", who, said_version.chip, said_version.rom, said_version.patch);
 	} else {
 		hakios_say("hub: %s gives no version\n", who);
 	}
-	return version.seen;
+	return said_version.seen;
 }
 
 /* The firmware written into the hub's memory and started. */
