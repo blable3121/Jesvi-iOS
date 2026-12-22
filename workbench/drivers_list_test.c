@@ -24,7 +24,7 @@ STARTS(hakios_ufs_init) STARTS(hakios_net_init) STARTS(hakios_adreno_init) START
 STARTS(hakios_thermal_init) STARTS(hakios_wifi_init) STARTS(hakios_adsp_init) STARTS(hakios_mpss_init) STARTS(hakios_audio_init)
 STARTS(hakios_virtio_sound_init) STARTS(hakios_speaker_init) STARTS(hakios_haptic_init) STARTS(hakios_imu_init) STARTS(hakios_torch_init)
 STARTS(hakios_camera_init) STARTS(hakios_virtio_blk_init) STARTS(hakios_sparse_init) STARTS(hakios_apfs_check_init)
-STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_exynos_cores_init) STARTS(hakios_sec_ts_init) STARTS(hakios_mali_init)
+STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_exynos_cores_init) STARTS(hakios_max77705_init) STARTS(hakios_sec_ts_init) STARTS(hakios_mali_init)
 
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
@@ -70,7 +70,7 @@ all_once(const char *touch)
 		"hakios_backlight_init ", "hakios_thermal_init ", "hakios_wifi_init ", "hakios_adsp_init ", "hakios_mpss_init ", "hakios_audio_init ",
 		"hakios_virtio_sound_init ", "hakios_speaker_init ", "hakios_haptic_init ", "hakios_imu_init ", "hakios_torch_init ", "hakios_camera_init ",
 		"hakios_virtio_blk_init ", "hakios_sparse_init ", "hakios_apfs_check_init ", "hakios_bt_wcn6750_init ", "hakios_hid_init ",
-		"hakios_usb_init ", "hakios_exynos_keys_init ", "hakios_exynos_cores_init ",
+		"hakios_usb_init ", "hakios_exynos_keys_init ", "hakios_exynos_cores_init ", "hakios_max77705_init ",
 	};
 
 	for (unsigned i = 0; i < sizeof(every) / sizeof(every[0]); i++) {

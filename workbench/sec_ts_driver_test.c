@@ -16,6 +16,7 @@
 #define HAKIOS_MMIO_TEST 1
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 #include "board/sec_ts.c"
+uint32_t hakios_exynos_bank_busy;
 
 extern char log_text[];
 static int failures;

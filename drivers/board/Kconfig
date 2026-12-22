@@ -118,6 +118,12 @@ config EXYNOS_CORES
 	help
 	  What the PMU is told of a core that is switched off, so that it takes the core's power away (board/exynos_cores.c).
 
+config MAX77705
+	bool "The battery of an Exynos 990 Galaxy"
+	default y
+	help
+	  The fuel gauge and the charger of Maxim's MAX77705, read over I2C (board/max77705.c).
+
 config EXYNOS_KEYS
 	bool "The power and volume keys of an Exynos 990"
 	default y

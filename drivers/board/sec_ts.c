@@ -47,7 +47,7 @@ extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler
 
 static struct i2c_gpio touch_bus = { .scl = EXYNOS_PIN(PINS_PERIC1, 0x00, 6), .sda = EXYNOS_PIN(PINS_PERIC1, 0x00, 7) };
 static struct i2c_gpio power_bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x20, 0), .sda = EXYNOS_PIN(PINS_PERIC0, 0x20, 1) };
-static bool touch_bus_taken, power_bus_taken;
+static bool touch_bus_taken, power_bus_taken, power_bank_taken;
 
 static uint32_t flip, scan;
 static bool started, leaving, busy;     /* (busy: the thread is at the chips; the run's end waits for it) */
@@ -117,6 +117,9 @@ take(struct i2c_gpio *bus, bool *taken)
 {
 	unsigned clocks = 0;
 
+	if (!*taken && bus == &power_bus) {
+		power_bank_taken = exynos_bank_take(200000);    /* (the battery's bus is on the same bank; its turn is 10 ms) */
+	}
 	if (!*taken) {
 		*taken = i2c_gpio_take(bus) || i2c_gpio_unwedge(bus, &clocks);
 	}
@@ -132,6 +135,10 @@ give_back(struct i2c_gpio *bus, bool *taken)
 	if (*taken) {
 		i2c_gpio_give_back(bus);
 		*taken = false;
+	}
+	if (bus == &power_bus && power_bank_taken) {
+		power_bank_taken = false;
+		exynos_bank_release();
 	}
 }
 

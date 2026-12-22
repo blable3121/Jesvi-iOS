@@ -29,6 +29,7 @@ extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_cores_init(void);
+extern void hakios_max77705_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
 extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
@@ -121,6 +122,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_QCOM_RTC) {
 		hakios_rtc_init();  /* the PMIC's clock, read once for process 1: hw.rtc_seconds (rtc=0: not read) */
+	}
+	if (CONFIG_MAX77705) {
+		hakios_max77705_init();  /* an Exynos Galaxy's battery (fuel=0: not looked at) */
 	}
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		hakios_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */

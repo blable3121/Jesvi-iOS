@@ -8,12 +8,14 @@
  * wr() (board/mmio.h) and calls exynos_pins_map().
  *
  * A bank's registers are shared by its eight pins, and are read, changed and written back here without a lock (one held
- * by a stopped processor would hang a panic's way out): so the pins of one bank are changed by one driver only.
+ * by a stopped processor would hang a panic's way out): so the pins of one bank are changed by one driver only. gpp1 has
+ * two buses on it, and their drivers take turns: exynos_bank_take(), which gives up after a while.
  */
 #ifndef HAKIOS_EXYNOS_PINS_H
 #define HAKIOS_EXYNOS_PINS_H
 
 #include "kernel.h"
+#include "time.h"
 
 enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_BLOCKS };
 static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000 };
@@ -64,6 +66,26 @@ static inline void
 exynos_pin_function(unsigned pin, uint32_t function)
 {
 	exynos_pin_set_field(pin, BANK_FUNCTION, function);
+}
+
+extern uint32_t hakios_exynos_bank_busy;        /* gpp1's (board/board.c) */
+
+static inline bool __attribute__((unused))
+exynos_bank_take(unsigned us)
+{
+	for (unsigned waited = 0; __atomic_exchange_n(&hakios_exynos_bank_busy, 1, __ATOMIC_ACQUIRE) != 0; waited += 10) {
+		if (waited >= us) {
+			return false;
+		}
+		spin_us(10);
+	}
+	return true;
+}
+
+static inline void __attribute__((unused))
+exynos_bank_release(void)
+{
+	__atomic_store_n(&hakios_exynos_bank_busy, 0, __ATOMIC_RELEASE);
 }
 
 #ifdef I2C_GPIO_OWN_PINS
