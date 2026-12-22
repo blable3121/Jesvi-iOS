@@ -3739,6 +3739,33 @@ mm_draw_wants_range(const struct mm_pass *pass, const struct mm_draw *d)
    return false;
 }
 
+/* MM_SAY=TEXT: the draws whose functions' names have TEXT in them, 400 a process: what they draw into and read, and how */
+static void
+mm_say_draw(const struct mm_draw *d)
+{
+   static const char *text;
+   static unsigned said;
+   char line[700];
+   if (!text) {
+      text = getenv("MM_SAY");
+      text = text ? text : "";
+   }
+   if (!text[0] || !strstr(d->pipeline->label, text) || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) >= 400)
+      return;
+   int at = snprintf(line, sizeof(line), "draw: %s: into", d->pipeline->label);
+   for (unsigned i = 0; i < d->pipeline->rt_count && at < (int)sizeof(line) - 80; i++)
+      at += snprintf(line + at, sizeof(line) - at, " %s", util_format_short_name(d->pipeline->rt_formats[i]));
+   at += snprintf(line + at, sizeof(line) - at, ", viewport %.0f %.0f %.0f %.0f; reads", d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
+   for (unsigned i = 0; i < d->texture_count && at < (int)sizeof(line) - 100; i++) {
+      const struct mm_image *t = d->textures[i];
+      if (t)
+         at += snprintf(line + at, sizeof(line) - at, " %u: %s as %s %ux%u%s;", i, util_format_short_name(t->image.props.format),
+                        util_format_short_name(t->view.format), t->image.props.extent_px.width, t->image.props.extent_px.height,
+                        drm_is_afbc(t->image.props.modifier) ? " AFBC" : "");
+   }
+   mm_log("%s", line);
+}
+
 bool
 mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
 {
@@ -3776,6 +3803,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
    }
    if (d->vertex_count == 0)
       return true; /* Metal draws nothing, and so do we */
+   mm_say_draw(d);
    if (mm_sw.any && mm_switch_skips(pass, p, d))
       return true;
    const struct {
