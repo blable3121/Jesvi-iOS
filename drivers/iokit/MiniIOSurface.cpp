@@ -1172,6 +1172,13 @@ MiniIOSurfaceCreateSimple(uint32_t width, uint32_t height, uint32_t pixelFormat)
 	n = OSNumber::withNumber(width, 32); props->setObject("IOSurfaceWidth", n); n->release();
 	n = OSNumber::withNumber(height, 32); props->setObject("IOSurfaceHeight", n); n->release();
 	n = OSNumber::withNumber(pixelFormat, 32); props->setObject("IOSurfacePixelFormat", n); n->release();
+	/* (the display's own surface, one of the two the window server draws its frames into in turn: where the display
+	 * controller can read it, as the other one -- without, every other frame was copied) */
+	OSString * region = OSString::withCString("PurpleGfxMem");
+	if (region != NULL) {
+		props->setObject("IOSurfaceMemoryRegion", region);
+		region->release();
+	}
 	s = surfaceCreate(props, &error);
 	props->release();
 	if (s != NULL) {
