@@ -45,7 +45,8 @@ static void texProbeNote(NBCommandBuffer *c,id<MTLTexture> t,NSString *what) {
  if(!list){
   list=[NSMutableArray new];objc_setAssociatedObject(c,&texProbeKey,list,OBJC_ASSOCIATION_RETAIN);
   const unsigned number=++count;
-  [(id<MTLCommandBuffer>)c addCompletedHandler:^(id<MTLCommandBuffer>){
+  [(id<MTLCommandBuffer>)c addCompletedHandler:^(id<MTLCommandBuffer> done){
+   texProbeCall("%u done, status %lu%s%s",number,(unsigned long)done.status,done.error?": ":"",done.error?done.error.description.UTF8String:"");
    bool computes=false;for(NSArray *one in list)computes|=[one[1] hasPrefix:@"C"];
    for(NSArray *one in list)if(computes || list.count<12)texProbeSay(one[0],one[1],number);
   }];
