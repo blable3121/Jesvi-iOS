@@ -2939,6 +2939,21 @@ mm_pass_use_image(struct mm_pass *pass, const struct mm_image *img, bool written
       mm_pass_use(pass, img->plane.base, img->plane.layout.data_size_B, written, chains, kind, slot);
 }
 
+struct mm_pass_about
+mm_pass_about(const struct mm_pass *pass)
+{
+   struct mm_pass_about a = {.draws = pass->compute ? pass->dispatches : pass->draws};
+
+   if (!pass->compute) {
+      a.width = pass->layout.width_px;
+      a.height = pass->layout.height_px;
+      a.targets = pass->layout.rt_count;
+      for (unsigned rt = 0; rt < pass->layout.rt_count; rt++)
+         a.loads |= pass->load.rts[rt].in_bounds_load == PAN_FB_LOAD_IMAGE;
+   }
+   return a;
+}
+
 unsigned
 mm_pass_uses(const struct mm_pass *pass, const struct mm_range **ranges, bool *all)
 {

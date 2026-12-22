@@ -657,7 +657,7 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 		}
 	}
 	if (ret == kIOReturnSuccess) {
-		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, panel);
+		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, panel, ask->what);
 		ret = ask->number != 0 ? kIOReturnSuccess : kIOReturnNotReady;
 	}
 	for (unsigned i = 0; i < waits; i++) {

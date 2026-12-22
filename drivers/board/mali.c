@@ -216,6 +216,7 @@ struct pass {
 	struct hakios_mali_other others[HAKIOS_MALI_OTHERS];    /* (space NULL: none) */
 	volatile const uint32_t *on_panel;      /* its pixels wait for this to be 0 */
 	uint64_t held_since;            /* when nothing but that was left to wait for, us; 0: not yet */
+	uint32_t what;                  /* HAKIOS_MALI_WHAT */
 };
 
 struct hole {
@@ -297,6 +298,16 @@ static struct note {
 	uint32_t status;
 } notes[8];
 static unsigned notes_made, notes_said;
+
+/* gpu_log=1: every chain that is over, for log_loop */
+static uint32_t gpu_log;
+static struct ran {
+	uint64_t began;
+	uint32_t us, what, pass;
+	uint8_t slot;
+	char name[15];
+} ran[1024];
+static unsigned ran_made;
 
 static boolean_t
 hold(void)
@@ -466,6 +477,13 @@ over(unsigned slot, struct job *job, uint32_t fault)
 	struct mali_space *s = job->space;
 	struct pass *p = pass_of(s, job->pass);
 
+	if (gpu_log != 0) {
+		struct ran *r = &ran[ran_made++ % (sizeof(ran) / sizeof(ran[0]))];
+
+		*r = (struct ran){ .began = slots[slot].since, .us = (uint32_t)(now_us() - slots[slot].since), .what = p->what,
+			           .pass = (uint32_t)job->pass, .slot = (uint8_t)slot };
+		strlcpy(r->name, s->name, sizeof(r->name));
+	}
 	job->space = NULL;
 	spaces[s->here].jobs--;
 	/* (the pixels of a pass whose vertices failed are not drawn: what they would read is half written) */
@@ -1091,6 +1109,66 @@ mali_loop(void)
 }
 
 /*
+ * gpu_log=1: every second in which the GPU ran, how long each slot was at work and the chains that took the longest: whose,
+ * the picture's size, its draws, L: what was there read first.
+ */
+static void
+log_loop(void)
+{
+	static struct ran most[10];
+	unsigned said = 0;
+
+	for (;;) {
+		static char line[900];
+		uint64_t busy[SLOTS] = { 0 };
+		unsigned count[SLOTS] = { 0 }, kept = 0, made;
+		size_t at = 0;
+
+		assert_wait_timeout((event_t)&ran_made, THREAD_UNINT, 1, NSEC_PER_SEC);
+		thread_block(THREAD_CONTINUE_NULL);
+		made = ran_made;
+		if (made - said > sizeof(ran) / sizeof(ran[0])) {
+			said = made - sizeof(ran) / sizeof(ran[0]);
+		}
+		for (; said != made; said++) {
+			struct ran r = ran[said % (sizeof(ran) / sizeof(ran[0]))];
+			unsigned i;
+
+			busy[r.slot] += r.us;
+			count[r.slot]++;
+			for (i = kept; i > 0 && most[i - 1].us < r.us; i--) {
+				if (i < sizeof(most) / sizeof(most[0])) {
+					most[i] = most[i - 1];
+				}
+			}
+			if (i < sizeof(most) / sizeof(most[0])) {
+				most[i] = r;
+				kept += kept < sizeof(most) / sizeof(most[0]);
+			}
+		}
+		if (count[FRAGMENT] + count[VERTEX] == 0) {
+			continue;
+		}
+		for (unsigned i = 0; i < kept && at < sizeof(line) - 90; i++) {
+			const struct ran *r = &most[i];
+
+			at += (size_t)scnprintf(line + at, sizeof(line) - at, "; %s %s%u %ux%u %ud%s%s %u.%u at %u.%u", r->name,
+			    r->slot == FRAGMENT ? "" : "v", r->pass, (r->what & 0xff) * 16, (r->what >> 8 & 0xff) * 16,
+			    r->what >> 16 & 1023, r->what >> 26 & 1 ? "L" : "", r->what >> 28 > 1 ? "m" : "", r->us / 1000, r->us / 100 % 10,
+			    (unsigned)(r->began / 1000 % 100000), (unsigned)(r->began / 100 % 10));
+		}
+		hakios_say("gpu: %u pixels %llu ms, %u vertices %llu ms%s\n", count[FRAGMENT], busy[FRAGMENT] / 1000,
+		    count[VERTEX], busy[VERTEX] / 1000, line);
+	}
+}
+
+static void
+log_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	log_loop();
+}
+
+/*
  * A new frame is given while the picture it is drawn into is still on the panel, for the rest of a refresh: its pixels
  * wait in the queue, and this looks at the panel. (The program that gave it goes on. It used to wait for the panel with
  * the processor running, 3 to 8 ms of every frame, and what was not over by then was drawn into the picture on show.)
@@ -1128,7 +1206,7 @@ first_try(void)
 {
 	struct hakios_mali_pass pass = { .chain = { own_address + OWN_PICTURE, own_address + OWN_WRITE } };
 	volatile uint64_t *value = (volatile uint64_t *)(own_page + OWN_VALUE);
-	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0, NULL);
+	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0, NULL, 0);
 	int result = hakios_mali_wait(own, n, 1000000);
 
 	hakios_cache_flush(own_page, own_page + PAGE_SIZE);
@@ -1209,6 +1287,11 @@ hakios_mali_init(void)
 	}
 	PE_parse_boot_argn("mali_idle_ms", &idle_ms, sizeof(idle_ms));
 	PE_parse_boot_argn("mali_job_ms", &job_ms, sizeof(job_ms));
+	PE_parse_boot_argn("gpu_log", &gpu_log, sizeof(gpu_log));
+	if (gpu_log != 0 && kernel_thread_start(log_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios mali log");
+		thread_deallocate(thread);
+	}
 	if (kernel_thread_start(mali_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios mali");
 		thread_deallocate(thread);
@@ -1537,7 +1620,7 @@ hakios_mali_unmap(struct mali_space *s, uint64_t address, uint64_t size)
 
 uint64_t
 hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others, unsigned count,
-    volatile const uint32_t *on_panel)
+    volatile const uint32_t *on_panel, uint32_t what)
 {
 	for (;;) {
 		boolean_t was = hold();
@@ -1547,7 +1630,7 @@ hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, co
 		if (!full && !refused) {
 			struct pass *p = pass_of(s, n);
 
-			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0, .on_panel = on_panel };
+			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0, .on_panel = on_panel, .what = what };
 			for (unsigned slot = 0; slot < SLOTS; slot++) {
 				p->chain[slot] = pass->chain[slot];
 				p->after[slot] = MIN(pass->after[slot], n - 1);

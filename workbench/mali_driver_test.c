@@ -492,7 +492,7 @@ pass(struct program *p, uint64_t vertices, uint64_t pixels, uint64_t after_v, ui
 	one.chain[FRAGMENT] = pixels;
 	one.after[VERTEX] = after_v;
 	one.after[FRAGMENT] = after_f;
-	return hakios_mali_submit(p->space, &one, NULL, 0, NULL);
+	return hakios_mali_submit(p->space, &one, NULL, 0, NULL, 0);
 }
 
 static bool
@@ -660,7 +660,7 @@ other_programs(void)
 	others[1] = (struct hakios_mali_other){ b.space, 1 };
 	shows = writes(&w, 1, 1);
 	one.chain[FRAGMENT] = shows;
-	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL) == 1, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0) == 1, "taken");
 	next = writes(&a, 2, 2);
 	pass(&a, 0, next, 0, 0);
 	end(FRAGMENT, 0);
@@ -679,7 +679,7 @@ other_programs(void)
 	others[0].pass = 3;
 	others[1].pass = 2;
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
-	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL) == 2, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL, 0) == 2, "taken");
 	STAYS(!waits(FRAGMENT, shows), "not begun");
 	end(VERTEX, 0x58);
 	hakios_mali_space_free(b.space);
@@ -707,7 +707,7 @@ on_the_panel(void)
 	panel_leaves_after = 25;        /* (looks: 5 ms or more) */
 	one.chain[VERTEX] = writes(&w, 2, 1);
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 1);
-	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel) == 1, "taken, at once");
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel, 0) == 1, "taken, at once");
 	CHECK(panel_looks == 0, "the vertices are not done: nobody looks at the panel, %u", panel_looks);
 	next = writes(&a, 1, 1);
 	pass(&a, 0, next, 0, 0);
@@ -729,7 +729,7 @@ on_the_panel(void)
 	one.chain[VERTEX] = 0;
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
 	began = now_us();
-	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel) == 2, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel, 0) == 2, "taken");
 	SOON(runs(FRAGMENT, shows), "begun");
 	CHECK(now_us() - began >= HELD_MS * 1000 - 1000, "after %llu us", (unsigned long long)(now_us() - began));
 	end(FRAGMENT, 0);

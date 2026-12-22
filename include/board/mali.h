@@ -65,12 +65,16 @@ struct hakios_mali_buffer {
 	uint32_t reserved;
 };
 
+/* what a pass is, for the log: the picture's size, what is drawn, whether what was there is read first, how many targets */
+#define HAKIOS_MALI_WHAT(width, height, draws, loads, targets) \
+	(((uint32_t)(width) + 15) / 16 & 0xff) | (((uint32_t)(height) + 15) / 16 & 0xff) << 8 | \
+	((draws) < 1023 ? (uint32_t)(draws) : 1023u) << 16 | (uint32_t)((loads) != 0) << 26 | ((uint32_t)(targets) & 15) << 28
 #define HAKIOS_MALI_DRAWN       0x80000000u     /* with a surface's handle: the pass draws into it */
 struct hakios_mali_give {
 	struct hakios_mali_pass pass;
 	uint64_t surfaces;                      /* where the handles of the surfaces it uses are, uint32_t each */
 	uint32_t count;
-	uint32_t reserved;
+	uint32_t what;                          /* for gpu_log=1: HAKIOS_MALI_WHAT, or 0 */
 	uint64_t number;                        /* back: the pass's */
 };
 
@@ -124,7 +128,7 @@ struct hakios_mali_other {
 /* on_panel: not 0 as long as the panel shows what the pass draws into: its pixels are held back until then, HELD_MS at most
  * (NULL: nothing to wait for; it stays there until the pass is over) */
 uint64_t hakios_mali_submit(struct mali_space *space, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others,
-    unsigned count, volatile const uint32_t *on_panel);        /* its number; 0: not taken */
+    unsigned count, volatile const uint32_t *on_panel, uint32_t what);        /* its number; 0: not taken */
 int hakios_mali_wait(struct mali_space *space, uint64_t pass, uint64_t microseconds);
 uint64_t hakios_mali_done(struct mali_space *space);
 uint64_t hakios_mali_given(struct mali_space *space);

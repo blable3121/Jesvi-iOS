@@ -376,6 +376,10 @@ hakios_give(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc,
    unsigned surfaces = 0;
    kern_return_t r = 0;
 
+   if (pass) {
+      const struct mm_pass_about a = mm_pass_about(pass);
+      ask_give.what = HAKIOS_MALI_WHAT(a.width, a.height, a.draws, a.loads, a.targets);
+   }
    if (!g->gpu.sync_by_caller)
       clean(g, NULL, 0);
    pthread_mutex_lock(&g->give_lock);

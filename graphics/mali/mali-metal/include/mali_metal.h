@@ -746,6 +746,13 @@ bool mm_pass_dispatch_report(const struct mm_pass *, unsigned dispatch, struct m
  * maintenance of imported memory: overlapping or touching ranges merged, as many as it uses (N10.2: no limit but
  * memory's); *all only when that memory ran out (then sync everything). */
 unsigned mm_pass_uses(const struct mm_pass *, const struct mm_range **ranges, bool *all);
+/* what a pass is, for a log: its picture's size (0: compute), its draws or dispatches, its targets, whether one of them is
+ * read first */
+struct mm_pass_about {
+   unsigned width, height, draws, targets;
+   bool loads;
+};
+struct mm_pass_about mm_pass_about(const struct mm_pass *);
 /* After the GPU ran a pass: each job of a chain as the GPU left its header (exception status 0x01 = done, 0 = never
  * run; a fault's code otherwise), walked from the chain's first job through the pass's own descriptors. */
 struct mm_job_report {
