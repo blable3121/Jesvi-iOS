@@ -331,6 +331,27 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/ledger.c b/osfmk/kern/ledger.c
+--- a/osfmk/kern/ledger.c
++++ b/osfmk/kern/ledger.c
+@@ -1696,6 +1696,9 @@ ledger_get_actions(ledger_t ledger, ledger_entry_id_t entry, int *actions)
+ 	return KERN_SUCCESS;
+ }
+ 
++/* (arch/arm64/kernel/prof.c: who is made to sleep once it has used so much of the processor, for the log) */
++extern void hakios_ledger_blocks(uint64_t limit, uint64_t period);
++
+ kern_return_t
+ ledger_set_blocking(ledger_t ledger, ledger_entry_id_t entry)
+ {
+@@ -1705,6 +1708,7 @@ ledger_set_blocking(ledger_t ledger, ledger_entry_id_t entry)
+ 	}
+ 
+ 	flag_set(le_flagsp(ledger, entry), LEDGER_ACTION_BLOCK);
++	hakios_ledger_blocks(le_get(ledger, entry)->le_limit, le_get(ledger, entry)->le_refill_period);
+ 	return KERN_SUCCESS;
+ }
+ 
 diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
 --- a/osfmk/kern/recount.c
 +++ b/osfmk/kern/recount.c
