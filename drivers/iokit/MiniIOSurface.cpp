@@ -633,8 +633,18 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 * ("SW renderer invalid destination format w30r": the transition comes out black), and
 	 * there is no wide gamut on this panel anyway. The surface is made as ordinary BGRA of
 	 * the same geometry, and says so: whoever uses it reads the format back from the surface.
+	 *
+	 * 'l10r' stays what it is where Metal draws (boot-arg metal=1): RenderBox does not read the format back. It draws ten
+	 * bits a colour into the surface it asked for -- the lock screen's clock, a distance and its slope -- and the window
+	 * server took them for BGRA by what the surface said: lines and dots all over the digits.
 	 */
-	if (format == 'w30r' || format == 'l10r' || format == 'w30R') {
+	static int tenBits = -1;
+	if (tenBits < 0) {
+		uint32_t metal = 0;
+
+		tenBits = PE_parse_boot_argn("metal", &metal, sizeof(metal)) && metal != 0;
+	}
+	if (format == 'w30r' || (format == 'l10r' && !tenBits) || format == 'w30R') {
 		format = 'BGRA';
 	}
 	/*

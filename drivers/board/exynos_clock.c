@@ -322,19 +322,20 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 }
 
 /*
- * Once a second. The chip is made for more than a hand is: from 75 degrees inside, or 39 at the battery, everything gets
- * slower a step a second, and faster again under 68 and 38. A chip that does not say how hot it is runs at 60 %.
+ * Once a second. The chip is made for more than a hand is: from 83 degrees inside (where its maker's own kernel begins), or
+ * 39 at the battery (what a hand feels), everything gets slower a step a second, and faster again under 77 and 38. A chip
+ * that does not say how hot it is runs at 60 %.
  */
 static void
 limit_by_heat(uint32_t chip, int battery)
 {
 	if (chip == 0) {
 		limit = 60;
-	} else if (chip >= 88) {
+	} else if (chip >= 93) {
 		limit = 40;
-	} else if (chip >= 75 || battery >= 39) {
+	} else if (chip >= 83 || battery >= 39) {
 		limit = limit > 45 ? limit - 5 : 40;
-	} else if (chip < 68 && battery < 38 && limit < 100) {
+	} else if (chip < 77 && battery < 38 && limit < 100) {
 		limit += 5;
 	}
 }
@@ -399,8 +400,8 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 
 			said = now;
 			hakios_say("clocks: small %u, middle %u, big %u, GPU %u MHz (core %u measured: %u); %u degrees, %u at most since the "
-			    "last line; %u %% allowed\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
-			    cpu, measured, chip, most_chip, limit);
+			    "last line, battery %d; %u %% allowed\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
+			    cpu, measured, chip, most_chip, hakios_battery_temperature(), limit);
 			most_chip = chip;
 		}
 	}
