@@ -350,7 +350,7 @@ log=$W/serial.log
 shell=$W/shell.log
 # (taken out wherever they came, in the middle of a line typed too: what is left of it is joined up again)
 python3 -c 'import re, sys; text = open(sys.argv[1], "rb").read().replace(b"\r", b"")
-open(sys.argv[2], "wb").write(re.sub(rb"memory: free [^\n]*\(anybody\)\n|net: so far [^\n]*\n", b"", text))' "$log" "$shell"
+open(sys.argv[2], "wb").write(re.sub(rb"memory: free [^\n]*\(anybody\)\n|net: en[0-9]+ so far [^\n]*\n", b"", text))' "$log" "$shell"
 check "the loader takes the kernel and jumps to it" grep -aq "jumping to" "$log"
 check "the kernel starts and says its version" grep -aq "^Darwin Kernel Version" "$log"
 check "it finds the emulator's board" grep -aq "^board: qemu-virt" "$log"
