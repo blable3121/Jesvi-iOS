@@ -8,6 +8,7 @@
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define HAKIOS_MMIO_TEST 1
+void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 #include "board/exynos_keys.c"
 
 static int failures;
@@ -68,6 +69,9 @@ main(void)
 	gpa0 &= ~(1u << 3);                     /* a bounce */
 	looks(5);
 	CHECK(posts == 3);
+	gpa0 = 0xff;
+	looks(2);
+	CHECK(posts == 4 && last_type == HAKIOS_BUTTON_UP);
 	gpa0 = 0xff & ~(1u << 4);
 	looks(2);
 	CHECK(posts == 5 && last_type == HAKIOS_BUTTON_DOWN && last_key == HAKIOS_BUTTON_VOLUME_DOWN);
