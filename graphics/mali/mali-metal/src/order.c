@@ -29,6 +29,7 @@ struct mm_order {
    struct order_pass passes[KEPT];
    uint64_t last;    /* the newest pass's number */
    uint64_t half[2]; /* the newest pass that tiled into each half */
+   bool one_by_one;  /* MM_BESIDE=0: each pass waits for all before it, to tell a wrong order from another fault */
 };
 
 unsigned mm_order_mutation;
@@ -36,7 +37,10 @@ unsigned mm_order_mutation;
 struct mm_order *
 mm_order_new(void)
 {
-   return calloc(1, sizeof(struct mm_order));
+   struct mm_order *o = calloc(1, sizeof(*o));
+   if (o)
+      o->one_by_one = mm_env_uint("MM_BESIDE", 1, 1) == 0;
+   return o;
 }
 
 void
@@ -101,7 +105,7 @@ mm_order_next(struct mm_order *o, struct mm_pass *pass, const struct mm_range *r
    for (unsigned i = 0; i < n; i++)
       if (!ranges[i].written)
          me->ranges[me->nr++] = ranges[i];
-   me->all = all || !pass;
+   me->all = all || !pass || o->one_by_one;
    me->halves = 0;
 
    unsigned asked = BITFIELD_MASK(MM_CHAINS);
