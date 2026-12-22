@@ -396,6 +396,12 @@ hakios_exynos_clock_init(void)
 	if (channel(CHANNEL_CLOCKS) == 0 || table == 0) {
 		hakios_say("clocks: the APM's SRAM is not laid out as expected (%x %x, %u channels, speeds at %x): left alone\n",
 		    word(ABOUT), word(ABOUT + 8), word(ABOUT + 4 * ABOUT_CHANNEL_COUNT), table);
+		for (uint32_t i = 0; i < 32 && i < word(ABOUT + 4 * ABOUT_CHANNEL_COUNT); i++) {
+			const uint32_t at = word(ABOUT + 4 * ABOUT_CHANNELS) + 4 * CHANNEL_WORDS * i;
+
+			hakios_say("clocks: channel %u, type %u: in %x %x %x, out %x %x %x, %u of %u bytes, %x\n", word(at), word(at + 12), word(at + 16),
+			    word(at + 20), word(at + 24), word(at + 40), word(at + 44), word(at + 48), word(at + 52), word(at + 56), word(at + 68));
+		}
 		return;
 	}
 	for (uint32_t i = 0; i < topology->num_cpus && i < 32; i++) {

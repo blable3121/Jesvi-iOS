@@ -1,7 +1,7 @@
 /*
  * An Exynos 990's display controller, as far as showing a frame by its address goes. S-Boot leaves a window over the
  * whole panel, fed by a channel that cannot scale; the window server's frames are smaller than the panel. The channel
- * that can scale (5: Samsung's VGRFS, its fetching half at 0x19046000 and its scaling half at 0x19096000) is set up for
+ * that can scale (5: Samsung's VGRFS, its fetching half at 0x19096000 and its scaling half at 0x19046000) is set up for
  * the frame, and the window told to take its picture from there. Registers and their order are those of Samsung's
  * cal_9830 (dpp_reg.c, decon_reg.c); all of them are double-buffered and take at the refresh after the controller is
  * asked to look at them, whose request bits read 0 again from then on.
@@ -30,7 +30,7 @@
 #define LAID_AS_SAID            0xdu                    /* WIN_CONTROL_0's 11:8: by the factors in WIN_CONTROL_1 */
 #define TIMES_ALPHA0            0x6u                    /* a factor there: the window's own alpha */
 
-#define FETCH(c)                (0x19041000ull + 0x1000 * (c))
+#define FETCH(c)                (0x19091000ull + 0x1000 * (c))
 #define F_IRQ                   0x004u                  /* 26:16 what happened (written back: seen), 11:1 the masks, 0 on */
 #define F_IRQ_SEEN              (0x7fbu << 16)
 #define F_IRQ_MASKS             (0x7fbu << 1)
@@ -45,7 +45,7 @@
 #define F_IN_USE                0x800u                  /* the same registers as the channel uses them this frame */
 #define FETCH_CHANNELS          6
 
-#define SCALE(c)                (0x19091000ull + 0x1000 * (c))
+#define SCALE(c)                (0x19041000ull + 0x1000 * (c))
 #define S_IRQ                   0x004u
 #define S_IRQ_MASKS             (0x21u << 1)
 #define S_IN_CON                0x008u
