@@ -2416,9 +2416,10 @@ mm_blend_shader_locked(struct mm_device *dev, const struct pan_blend_shader_key 
    return code;
 }
 
-/* Forward pixel kill only when every target the function writes is written whole and nothing reads the destination
- * (pan_allow_forward_pixel_to_kill); alpha-to-coverage drops samples by the fragment's alpha: what is under it may
- * show. */
+/* Forward pixel kill only when every target of the pass is written whole and nothing reads the destination
+ * (pan_allow_forward_pixel_to_kill): a pixel is killed for all of them, so a target this function leaves alone would
+ * lose what the draws under it wrote (the glass' second target: squares of old frames at every unlock). Alpha-to-coverage
+ * drops samples by the fragment's alpha: what is under it may show. */
 bool
 mm_pipeline_hides(const struct mm_pipeline *p)
 {
@@ -2427,9 +2428,9 @@ mm_pipeline_hides(const struct mm_pipeline *p)
    for (unsigned rt = 0; rt < p->rt_count; rt++) {
       const struct mm_blend_state *b = &p->blend[rt];
       const bool writes = p->rt_formats[rt] != PIPE_FORMAT_NONE && ((fs->outputs_written >> (FRAG_RESULT_DATA0 + rt)) & 1);
-      if (!writes || b->color_mask == 0)
+      if (p->rt_formats[rt] == PIPE_FORMAT_NONE)
          continue;
-      fpk &= !b->load_destination && b->color_mask == 0xf;
+      fpk &= writes && !b->load_destination && b->color_mask == 0xf;
    }
    return fpk && ((fs->outputs_written >> FRAG_RESULT_DATA0) & 1);
 }
