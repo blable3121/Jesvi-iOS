@@ -9,6 +9,7 @@
  * exynos_acpm_tmu.h.
  */
 #include <kern/clock.h>
+#include <kern/cpu_number.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -45,33 +46,35 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/m
 #define CHANNEL_LENGTH          13u
 #define CHANNEL_MESSAGE         14u                     /* a message's bytes */
 #define SPEEDS                  0xbc00u                 /* the table of clocks, from the "dvfs" plug-in's base on */
-#define SPEEDS_ENTRY            24u                     /* one clock's: how many speeds in its second byte, where they are at +20 */
+#define SPEEDS_ENTRY            24u                     /* one clock's: how many speeds in its second byte, where they are at +20, */
+#define SPEEDS_FIRST            8u                      /* ...and here, in the lowest byte, which of them S-Boot started it at */
 
 #define CHANNEL_CLOCKS          0u
 #define CHANNEL_HEAT            9u
 #define ASK_SET                 0u
-#define ASK_GET                 1u
 #define HEAT_INIT               0x01u
 #define HEAT_READ               0x02u
 #define HEAT_ON                 0x13u
 #define NUMBER_SHIFT            16
 #define ANSWER_US               2000
 
-enum { MEMORY = 0, SMALL = 2, MIDDLE = 3, BIG = 4, GPU = 10 };          /* the APM's numbers for them */
+enum { SMALL = 2, MIDDLE = 3, BIG = 4, GPU = 10 };          /* the APM's numbers for them */
 
 #define SPEEDS_MAX              40
 #define GOVERNED                4
 
 static struct clock {
 	const char *name;
-	uint32_t id, most_khz, floor_khz, load_floor_khz;       /* never above, never below, never below while the interface moves */
+	uint32_t id, most_khz, floor_khz, load_floor_khz;       /* the most there is, never below, never below while the interface moves */
+	uint32_t held_khz;                                      /* never above, whatever clocks_max says; 0: nothing to say */
 	uint32_t cores;                                         /* the kernel's cores in it, by cpu number */
 	uint32_t khz[SPEEDS_MAX], speeds;                       /* slowest first, none above the most allowed */
 	uint32_t now, lower_looks, lower_most;
 } clocks[GOVERNED] = {
 	{ .name = "small", .id = SMALL, .most_khz = 2002000, .floor_khz = 800000, .load_floor_khz = 1000000 },
 	{ .name = "middle", .id = MIDDLE, .most_khz = 2600000, .floor_khz = 500000, .load_floor_khz = 1500000 },
-	{ .name = "big", .id = BIG, .most_khz = 2730000, .floor_khz = 500000, .load_floor_khz = 1600000 },
+	/* (faster than this, Samsung has a unit beside these two watch their supply -- "hiu" -- which nobody sets up here) */
+	{ .name = "big", .id = BIG, .most_khz = 2730000, .floor_khz = 500000, .load_floor_khz = 1600000, .held_khz = 2002000 },
 	{ .name = "GPU", .id = GPU, .most_khz = 800000, .floor_khz = 150000, .load_floor_khz = 500000 },
 };
 
@@ -168,21 +171,32 @@ ask(uint32_t to, uint32_t message[4])
 	return answered;
 }
 
-static uint32_t
-clock_get(uint32_t id)
-{
-	uint32_t m[4] = { id, 0, ASK_GET, 0 };
-
-	return ask(CHANNEL_CLOCKS, m) ? m[1] : 0;
-}
-
+/* (There is a question for a clock's speed too, which this APM answers with 0 even after a speed was set.) */
 static bool
 clock_set(uint32_t id, uint32_t khz)
 {
 	uint32_t m[4] = { id, khz, ASK_SET, 0 };
 
-	return ask(CHANNEL_CLOCKS, m);
+	return ask(CHANNEL_CLOCKS, m) && m[3] == 0;
 }
+
+#ifndef HAKIOS_MMIO_TEST
+/* the MHz of the core this runs on, by what it takes for 32000 additions that wait for each other: a cycle each */
+static uint32_t
+core_measured(uint32_t *cpu)
+{
+	const boolean_t were = ml_set_interrupts_enabled(FALSE);
+	uint64_t x = 0, left = 1000, began = mach_absolute_time(), ns;
+
+	__asm__ volatile ("1:\n .rept 32\n add %0, %0, #1\n .endr\n subs %1, %1, #1\n b.ne 1b" : "+r" (x), "+r" (left) : : "cc");
+	absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+	*cpu = (uint32_t)cpu_number();
+	ml_set_interrupts_enabled(were);
+	return (uint32_t)(32000ull * 1000 / (ns != 0 ? ns : 1));
+}
+#else
+static uint32_t core_measured(uint32_t *cpu) { *cpu = 0; return 0; }
+#endif
 
 /* degrees at one of the chip's places (0 the big cores, 1 middle, 2 small, 3 GPU); 0: not said */
 static uint32_t
@@ -214,8 +228,13 @@ speeds_table(void)
 		const uint32_t at = first + 4 * PLUGIN_WORDS * i, name = word(at + 4 * PLUGIN_NAME);
 		uint32_t last = 0;
 
-		for (uint32_t c = name; name != 0 && c < name + 16; c++) {
-			last = last << 8 | (word(c & ~3u) >> 8 * (c & 3) & 0xff) | 0x20;        /* (small letters) */
+		for (uint32_t c = name; name != 0 && c < name + 24; c++) {
+			const uint32_t letter = word(c & ~3u) >> 8 * (c & 3) & 0xff;
+
+			if (letter == 0) {
+				break;
+			}
+			last = last << 8 | letter | 0x20;       /* (small letters) */
 			if (last == 0x64766673) {       /* "dvfs" */
 				return (word(at + 4 * PLUGIN_BASE) & ~1u) + SPEEDS;
 			}
@@ -228,9 +247,11 @@ static void
 speeds_of(struct clock *c, uint32_t table, uint32_t percent)
 {
 	const uint32_t entry = table + SPEEDS_ENTRY * c->id, count = word(entry) >> 8 & 0xff, at = table + (word(entry + 20) & 0xffff);
-	const uint32_t most = c->most_khz / 100 * percent;
+	const uint32_t allowed = c->most_khz / 100 * percent, most = c->held_khz != 0 ? MIN(allowed, c->held_khz) : allowed;
+	const uint32_t first = word(entry + SPEEDS_FIRST) & 0xff;
 
 	c->speeds = 0;
+	c->now = first < count ? word(at + 8 * first) : 0;
 	for (uint32_t i = 0; i < count && i < SPEEDS_MAX; i++) {
 		const uint32_t khz = word(at + 8 * i);
 		uint32_t place = c->speeds;
@@ -361,9 +382,12 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			clock_look(c, c->id == GPU ? (moving ? 100 : 0) : busy, moving);
 		}
 		if (now - said >= ten) {
+			uint32_t cpu, measured = core_measured(&cpu);
+
 			said = now;
-			hakios_say("clocks: small %u, middle %u, big %u, GPU %u MHz; %u degrees, %u at most since the last line; %u %% allowed\n",
-			    clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000, chip, most_chip, limit);
+			hakios_say("clocks: small %u, middle %u, big %u, GPU %u MHz (core %u measured: %u); %u degrees, %u at most since the "
+			    "last line; %u %% allowed\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
+			    cpu, measured, chip, most_chip, limit);
 			most_chip = chip;
 		}
 	}
@@ -420,17 +444,13 @@ hakios_exynos_clock_init(void)
 		sleep_ms(20);
 		hakios_say("clocks: the heat sensors were off, started\n");
 	}
-	hakios_say("clocks: memory %u MHz; %u %u %u %u degrees\n", clock_get(MEMORY) / 1000, heat(0), heat(1), heat(2), heat(3));
+	hakios_say("clocks: %u %u %u %u degrees\n", heat(0), heat(1), heat(2), heat(3));
 	for (uint32_t i = 0; i < GOVERNED; i++) {
 		struct clock *c = &clocks[i];
 
-		c->now = clock_get(c->id);
 		speeds_of(c, table, percent);
-		hakios_say("clocks: %s: %u MHz, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
+		hakios_say("clocks: %s: %u MHz from the start, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
 		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
-		if (c->now == 0) {
-			c->speeds = 0;          /* (it does not even say: not asked for anything) */
-		}
 	}
 	if (on == 0) {
 		return;

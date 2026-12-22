@@ -89,6 +89,39 @@ fb_command(char *cmd)
 			staged_data = (const char *)block_buffer;
 			staged_len = len;
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem registers ")) {
+			/*
+			 * "oem registers ADDRESS COUNT" (hex, 40 words at most): a device's registers as they are now, a kernel
+			 * running or not. "oem registers ADDRESS COUNT VALUE": that written into the first one before. For whoever
+			 * works on a driver: nothing is checked, and where no device answers this core ends (the watchdog restarts
+			 * the phone).
+			 */
+			const char *c = cmd + 14;
+			uint64_t at, count, value;
+			char line[64];
+
+			if (!number_given(&c, 16, &at) || !number_given(&c, 16, &count) || (at & 3) != 0 || count == 0 || count > 0x40) {
+				fb_reply("FAIL", "oem registers ADDRESS COUNT [VALUE], in hex");
+				return;
+			}
+			if (*c != 0) {
+				if (!number_given(&c, 16, &value) || *c != 0) {
+					fb_reply("FAIL", "oem registers ADDRESS COUNT [VALUE], in hex");
+					return;
+				}
+				*(volatile uint32_t *)(uintptr_t)at = (uint32_t)value;
+				__asm__ volatile ("dsb sy" ::: "memory");
+			}
+			for (uint64_t i = 0; i < count; i += 4) {
+				uint32_t w[4] = { 0, 0, 0, 0 };
+
+				for (uint64_t k = 0; k < 4 && i + k < count; k++) {
+					w[k] = *(volatile uint32_t *)(uintptr_t)(at + 4 * (i + k));
+				}
+				format_into(line, sizeof(line), "%x: %x %x %x %x", (uint32_t)(at + 4 * i), w[0], w[1], w[2], w[3]);
+				fb_reply("INFO", line);
+			}
+			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem peek ") && !busy) {
 			/*
 			 * "oem peek ADDRESS LENGTH" (hex, at most 4 MB, inside the window a kernel is given): that memory as it is
