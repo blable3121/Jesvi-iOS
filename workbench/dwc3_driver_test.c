@@ -55,7 +55,8 @@ loader_log_tap_set(void (*tap)(char c))
 
 static uint32_t registers[0x10000 / 4];
 static bool given[ENDPOINTS];           /* a transfer is the controller's */
-static unsigned stalls, starts_refused;
+static unsigned stalls;
+static uint32_t events_put;             /* where its next event goes */
 #define REG(r) registers[(r) / 4]
 
 uint32_t
@@ -74,6 +75,11 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		REG(offset) -= MIN(value & GEVNTCOUNT_MASK, REG(offset));
 		return;
 	case DCTL:
+		if (value & DCTL_CSFTRST) {     /* a reset: it forgets its events and its transfers */
+			REG(GEVNTCOUNT) = 0;
+			events_put = 0;
+			memset(given, 0, sizeof(given));
+		}
 		REG(DCTL) = value & ~DCTL_CSFTRST;
 		REG(DSTS) = (value & DCTL_RUN_STOP) ? REG(DSTS) & ~DSTS_HALTED : REG(DSTS) | DSTS_HALTED;
 		return;
@@ -104,7 +110,6 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 	}
 }
 
-static uint32_t events_put;
 static void
 event(uint32_t e)
 {
@@ -298,10 +303,8 @@ no_answer(void)
 	for (int i = 0; i < SILENT_RESETS; i++) {
 		plugged_in();
 	}
-	events_put = event_at;
 	(void)poll();
 	CHECK(phy_ons == 2 && (REG(DCTL) & DCTL_RUN_STOP), "started again: %u", phy_ons);
-	events_put = 0;
 	plugged_in();
 	set_up();
 }
