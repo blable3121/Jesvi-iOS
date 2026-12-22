@@ -133,6 +133,8 @@ panel_ask(uint8_t at, uint8_t *to, uint32_t count)
 /* ---- the panel ---- */
 
 #define PANEL_VOLTAGES          14
+#define PANEL_LIGHT_MOST        0x3ffu          /* (a mode for the sun aside) */
+#define PANEL_LIGHT_NOW         0x52            /* what its 0x51 was told last */
 #define PANEL_FIRST_REVISION    0x52            /* (the ones before have other timings) */
 
 /* The encoders' settings as the panel is told them (a DSC "PPS"), as far as they are not 0. */

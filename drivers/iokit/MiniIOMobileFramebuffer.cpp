@@ -387,6 +387,11 @@ scanObserve(void)
 
 		IOSimpleLockLock(gPanelLock);
 		if (hakios_exynos_refresh(&frame, &began, &sending) && began >= gPanel.start) {
+			/* (a picture that stands is not sent, and refreshes without one are not counted: the measure begins anew) */
+			if (began - gPanel.start > (uint64_t) (frame - gPanel.frame) * gPanel.period + gPanel.period / 2) {
+				gPanel.ref_start = began;
+				gPanel.ref_frame = frame;
+			}
 			gPanel.start = began;
 			gPanel.frame = frame;
 			if (frame - gPanel.ref_frame >= 240) {

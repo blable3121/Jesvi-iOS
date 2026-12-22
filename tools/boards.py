@@ -133,7 +133,7 @@ CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int
 CAMERA_SENSORS_MOST = 4         # (struct hakios_board's room)
 BOARD_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True), 'soc': (str, True), 'features': ([str], True)},
-    'backlight': {'type': (('dcs', 'soft', 'none'), True), 'panel_mode': (('command', 'video'), False),
+    'backlight': {'type': (('dcs', 'link', 'soft', 'none'), True), 'panel_mode': (('command', 'video'), False),
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False)},
     'thermal': {'floor_mhz': ([int], False)},
@@ -439,6 +439,7 @@ def status_text(name, board, soc):
          "the loader's fallback (the emulator)" if 'loader' in board else
          'no [loader] section: started by another loader, or not yet (Documentation/porting.md, step 3)')
     line('backlight', {'dcs': 'the panel takes MIPI DCS brightness (backlight=1 looks, backlight=2 writes)',
+                       'link': "the display driver tells the panel over its own link (backlight=2)",
                        'soft': 'the picture is darkened in software',
                        'none': 'none'}.get(light.get('type'), 'no [backlight] section'))
     line('thermal', 'its floors are set (thermal=1 looks, thermal=2 limits)' if 'thermal' in board else
@@ -703,6 +704,8 @@ def load(problems=None):
                     problems.add(rel, f'backlight type "dcs" needs [{section}] in soc.dtsi{soft}')
             if clocks_missing(soc):
                 problems.add(rel, f'backlight type "dcs" needs {clocks_missing(soc)} in [clocks] of soc.dtsi{soft}')
+        if light.get('type') == 'link' and not 0 < light.get('min', 0) < light.get('max', 0):
+            problems.add(f'{rel} [backlight]', 'type "link" needs "min", 1 or more, and "max" above it')
         motor = data.get('haptic')
         if motor is not None:
             wires = [motor[key] for key in ('sda', 'scl', 'reset', 'interrupt')]
@@ -1034,7 +1037,7 @@ def table_text(socs, boards):
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
                        f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
-        kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
+        kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'link': 'HAKIOS_BACKLIGHT_LINK', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
             out += [
                 '\t\t.backlight = {',
@@ -1043,6 +1046,8 @@ def table_text(socs, boards):
                 f'\t\t\t.raw_min = {light["min"]}, .raw_max = {light["max"]}, .raw_restore = {light.get("restore", 0)},',
                 '\t\t},',
             ]
+        elif light.get('type') == 'link':
+            out.append(f'\t\t.backlight = {{ .type = {kind}, .raw_min = {light["min"]}, .raw_max = {light["max"]} }},')
         else:
             out.append(f'\t\t.backlight = {{ .type = {kind} }},')
         virtio = soc.get('virtio')

@@ -75,6 +75,7 @@ enum {
 	HAKIOS_BACKLIGHT_NONE = 0,
 	HAKIOS_BACKLIGHT_DCS  = 1,              /* MIPI DCS 0x51 through the SoC's DSI controller */
 	HAKIOS_BACKLIGHT_SOFT = 2,              /* the display driver darkens the picture */
+	HAKIOS_BACKLIGHT_LINK = 3,              /* the same command as DCS, sent by the display driver over its own link (Exynos) */
 };
 
 /* how a camera sensor's supply is switched (board: sensor@N { } vana, vdig, vio) */

@@ -78,8 +78,8 @@
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
-enum bl_backend { BL_NONE, BL_DCS, BL_SOFT };
-static const char *const bl_backend_names[] = { "none", "dcs", "soft" };
+enum bl_backend { BL_NONE, BL_DCS, BL_SOFT, BL_LINK };
+static const char *const bl_backend_names[] = { "none", "dcs", "soft", "link" };
 
 /*
  * What is used: the board's values (board/board.h: arch/arm64/boot/dts/NAME/board.dts backlight { }, and its SoC's
@@ -127,7 +127,8 @@ bl_choose(void)
 	} else {
 		profile.board = board->name;
 		profile.backend = board->backlight.type == HAKIOS_BACKLIGHT_DCS ? BL_DCS :
-		    board->backlight.type == HAKIOS_BACKLIGHT_SOFT ? BL_SOFT : BL_NONE;
+		    board->backlight.type == HAKIOS_BACKLIGHT_SOFT ? BL_SOFT :
+		    board->backlight.type == HAKIOS_BACKLIGHT_LINK ? BL_LINK : BL_NONE;
 		profile.dsi = board->backlight.dsi;
 		profile.raw_min = board->backlight.raw_min;
 		profile.raw_max = board->backlight.raw_max;
@@ -146,7 +147,8 @@ bl_choose(void)
 	}
 	mode = mode > 2 ? 2 : mode;
 	if (PE_parse_boot_argn("bl_backend", backend, sizeof(backend))) {
-		profile.backend = strcmp(backend, "dcs") == 0 ? BL_DCS : strcmp(backend, "soft") == 0 ? BL_SOFT : BL_NONE;
+		profile.backend = strcmp(backend, "dcs") == 0 ? BL_DCS : strcmp(backend, "soft") == 0 ? BL_SOFT :
+		    strcmp(backend, "link") == 0 ? BL_LINK : BL_NONE;
 	}
 	if (PE_parse_boot_argn("bl_dsi", &value, sizeof(value))) {
 		profile.dsi = value;
@@ -177,6 +179,9 @@ bl_choose(void)
 		    profile.dsi, profile.raw_min, profile.raw_max, profile.bytes);
 		profile.backend = BL_NONE;
 	}
+	if (profile.backend == BL_LINK && (profile.raw_min == 0 || profile.raw_max <= profile.raw_min)) {
+		profile.backend = BL_SOFT;
+	}
 	chosen = true;                  /* (last: whoever finds it set finds the profile filled) */
 	lck_mtx_unlock(&bl_choose_lock);
 }
@@ -194,6 +199,16 @@ static volatile uint32_t shown_level;           /* on the panel now, 0 to 1000 *
 static volatile uint32_t shown_raw;
 static volatile uint32_t soft_dim = 256;        /* backend soft: what the display driver keeps of a pixel */
 static uint32_t soft_floor = 24;
+/*
+ * The display driver darkens the picture (backends soft and link): then the panel does not go dark or come back at once,
+ * the picture fades, in the time hw.backlight.fade says -- as long as Darwin's own change of the display's mode takes.
+ */
+#define SHADE_NONE              1024u
+#define FADE_TICK_MS            8
+#define FADE_MOST_MS            2000
+static volatile uint32_t fade_ms = 250;
+static uint32_t shade = SHADE_NONE;             /* what a fade leaves of the picture: the thread's */
+static uint32_t level_dim = 256;                /* what the brightness leaves of it (backend soft) */
 static bool broken;                             /* backend dcs: something went wrong, nothing more is written */
 static uint32_t unsent;                         /* backend dcs: commands not sent in time, one after another */
 static bool error_said;                         /* backend dcs: the controller's error said, for the commands since */
@@ -457,6 +472,28 @@ dcs_send(uint32_t raw)
 
 /* ---- the light, followed ------------------------------------------------------------------------- */
 
+extern int hakios_exynos_panel_light(uint32_t number);  /* board/exynos_dpp.h */
+
+static bool
+darkens(void)
+{
+	return profile.backend == BL_SOFT || profile.backend == BL_LINK;
+}
+
+/* what the brightness and a fade leave of a pixel, to the display driver */
+static void
+darken(void)
+{
+	uint32_t dim = level_dim * shade / SHADE_NONE;
+
+	if (dim != soft_dim) {
+		soft_dim = dim;
+		if (soft_redraw != NULL) {
+			soft_redraw();
+		}
+	}
+}
+
 /* the light at `level': false when the panel could not be told (then it is to be tried again) */
 static bool
 apply(uint32_t level)
@@ -475,17 +512,29 @@ apply(uint32_t level)
 		shown_raw = raw;
 		break;
 	}
-	case BL_SOFT: {
-		uint32_t dim = bl_level_to_dim(level, soft_floor);
+	case BL_LINK: {
+		uint32_t raw = bl_level_to_raw(level, profile.raw_min, profile.raw_max);
+		int told;
 
-		if (dim != soft_dim) {
-			soft_dim = dim;
-			if (soft_redraw != NULL) {
-				soft_redraw();
-			}
+		if (raw == shown_raw) {
+			break;
 		}
-		break;
+		told = hakios_exynos_panel_light(raw);
+		if (told == 0) {
+			return false;
+		}
+		if (told > 0) {
+			shown_raw = raw;
+			break;
+		}
+		say("backlight: this panel is not known: the picture is darkened instead\n");
+		profile.backend = BL_SOFT;
 	}
+		__attribute__((fallthrough));
+	case BL_SOFT:
+		level_dim = bl_level_to_dim(level, soft_floor);
+		darken();
+		break;
 	default:
 		break;
 	}
@@ -512,12 +561,9 @@ apply_dark(void)
 		shown_raw = 0;
 		break;
 	case BL_SOFT:
-		if (soft_dim != 0) {
-			soft_dim = 0;
-			if (soft_redraw != NULL) {
-				soft_redraw();
-			}
-		}
+	case BL_LINK:
+		shade = 0;
+		darken();
 		break;
 	default:
 		break;
@@ -548,6 +594,26 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		bool by_hand = automatic == 0;
 
 		want = by_hand ? user_level : bl_auto_target(lux, auto_offset);
+		if (darkens() && shade != (on == 0 ? 0 : SHADE_NONE)) {
+			uint32_t step = fade_ms <= FADE_TICK_MS ? SHADE_NONE : SHADE_NONE * FADE_TICK_MS / fade_ms;
+
+			if (on == 0) {
+				shade = shade > step ? shade - step : 0;
+			} else {
+				/* (lit again: at the brightness it had, and coming up to it) */
+				shade = shade + step < SHADE_NONE ? shade + step : SHADE_NONE;
+			}
+			darken();
+			if (shade != (on == 0 ? 0 : SHADE_NONE)) {
+				assert_wait_timeout(&poke, THREAD_UNINT, FADE_TICK_MS, NSEC_PER_MSEC);
+				if (pokes != seen) {
+					clear_wait(current_thread(), THREAD_AWAKENED);
+					continue;
+				}
+				thread_block(THREAD_CONTINUE_NULL);
+				continue;
+			}
+		}
 		if (on == 0) {
 			/* dark once the panel was told; until then tried again every tick (no use once broken) */
 			if (!dark) {
@@ -612,7 +678,7 @@ bool
 hakios_backlight_soft(void)
 {
 	bl_choose();
-	return profile.backend == BL_SOFT;
+	return darkens();
 }
 
 /* ... how much of a pixel to keep (256: all), and whom to tell when that changes */
@@ -684,6 +750,9 @@ sysctl_level SYSCTL_HANDLER_ARGS
 			auto_offset = 0;
 		}
 		automatic = value;
+	} else if (arg1 == &fade_ms) {
+		fade_ms = value > FADE_MOST_MS ? FADE_MOST_MS : value;
+		return 0;
 	} else if (arg1 == &power) {
 		power = value > 2 ? 1 : value;
 	} else if (arg1 == &ambient_mlx) {
@@ -700,6 +769,8 @@ SYSCTL_PROC(_hw_backlight, OID_AUTO, auto, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_AN
     __DEVOLATILE(void *, &automatic), 0, sysctl_level, "IU", "automatic brightness");
 SYSCTL_PROC(_hw_backlight, OID_AUTO, power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     __DEVOLATILE(void *, &power), 0, sysctl_level, "IU", "the display: 0 off, 1 on, 2 dimmed");
+SYSCTL_PROC(_hw_backlight, OID_AUTO, fade, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    __DEVOLATILE(void *, &fade_ms), 0, sysctl_level, "IU", "how long going dark and coming back take, milliseconds");
 SYSCTL_PROC(_hw_backlight, OID_AUTO, lux, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     __DEVOLATILE(void *, &ambient_mlx), 0, sysctl_level, "IU", "ambient light, thousandths of a lux");
 SYSCTL_UINT(_hw_backlight, OID_AUTO, shown, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &shown_level), 0,
@@ -721,7 +792,7 @@ sysctl_names SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_hw_backlight, OID_AUTO, backend, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_names, "A",
-    "dcs, soft or none");
+    "dcs, link, soft or none");
 SYSCTL_PROC(_hw_backlight, OID_AUTO, als, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, sysctl_names, "A",
     "where the light readings come from");
 
@@ -753,6 +824,9 @@ hakios_backlight_init(void)
 		say("backlight: dcs: the panel's brightness is ours: %u to %u, %u byte%s%s, %s mode\n", profile.raw_min,
 		    profile.raw_max, profile.bytes, profile.bytes == 1 ? "" : "s", profile.bytes == 2 ?
 		    (profile.little_endian ? " LSB first" : " MSB first") : "", profile.video_mode ? "video" : "command");
+	}
+	if (darkens() && mode < 2) {
+		profile.backend = BL_NONE;
 	}
 	if (profile.backend == BL_NONE) {
 		return;

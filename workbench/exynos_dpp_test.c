@@ -214,10 +214,15 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 		if ((v & 0xff) == DSI_ANSWER_SIZE) {
 			panel.asked = v >> 8 & 0xffff;
 		} else if ((v & 0xff) == DSI_READ) {
-			CHECK((v & L_ANSWER_WANTED) != 0 && (v >> 8 & 0xff) == 0x04);
+			CHECK((v & L_ANSWER_WANTED) != 0 && ((v >> 8 & 0xff) == 0x04 || (v >> 8 & 0xff) == 0x52));
 			panel.answer[0] = 0x1c | panel.asked << 8;
 			panel.answer[1] = panel.id[0] | (uint32_t)panel.id[1] << 8 | (uint32_t)panel.id[2] << 16;
 			panel.answers = 2;
+			if ((v >> 8 & 0xff) == 0x52) {          /* (two bytes come in the packet's head) */
+				CHECK(panel.asked == 2);
+				panel.answer[1] = 0x22 | (uint32_t)panel.reg[0x51][0] << 8 | (uint32_t)panel.reg[0x51][1] << 16;
+				panel.answers = 1;
+			}
 			*reg(LINK + L_HAPPENED) |= L_ANSWERED;
 		} else if ((v & 0xff) == DSI_COMPRESS) {
 			panel.dsc = (v >> 8 & 0xff) == 1;
@@ -568,9 +573,12 @@ panel_stays_at_60(void)
 	*reg(DECON + 0x5034) ^= 1;                              /* an encoder set another way */
 	CHECK(!hakios_exynos_scan_fast() && panel.packets == 0 && *reg(DECON + TRIGGER) == 0x1001);
 	*reg(DECON + 0x5034) ^= 1;
+	CHECK(!hakios_exynos_scan_fast());                      /* (looked at once a start) */
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
 	panel.id[2] = 0x51;                                     /* an older panel */
 	CHECK(!hakios_exynos_scan_fast() && panel.packets == 0 && *reg(DECON + TRIGGER) == 0x1001);
 	panel.id[2] = 0x56;
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
 	*reg(LINK + L_TE_STABLE) = 7;                           /* (this may be otherwise) */
 	panel.lazy = true;                                      /* it takes the commands and refreshes as before */
 	CHECK(!hakios_exynos_scan_fast());
@@ -601,6 +609,75 @@ a_dead_link(void)
 	CHECK(!fast && *reg(DECON + TRIGGER) == 0x1001 && *reg(DECON + 0xa0) == 0x0c1005a0);
 }
 
+static unsigned light_now(void) { return (unsigned)panel.reg[0x51][0] << 8 | panel.reg[0x51][1]; }
+
+/* How bright the panel is: told between two frames, at 60 and at 120, S-Boot's again at the end. */
+static void
+the_panels_light(void)
+{
+	panel.reg[0x51][0] = 1;
+	panel.reg[0x51][1] = 0x23;
+	CHECK(hakios_exynos_panel_light(500) == 0);             /* (the controller is not looked at yet) */
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	passing = true;
+	CHECK(hakios_exynos_panel_light(500) == 1 && light_now() == 500 && light_found == 0x123 && !panel.open);
+	CHECK(*reg(DECON + TRIGGER) == 0x1001);
+	CHECK(hakios_exynos_refresh_start() && hakios_exynos_scan_fast() && at_120() && light_now() == 500);
+	CHECK(hakios_exynos_panel_light(5) == 1 && light_now() == 5 && hakios_exynos_panel_light(4000) == 1 && light_now() == 0x3ff);
+	CHECK(panel.torn == 0 && *reg(DECON + TRIGGER) == 0x1001 && link_taken == 0);
+	hakios_exynos_scan_show(FB, 1440, 3088, 5760, 255);
+	hakios_exynos_scan_stop();
+	CHECK(light_now() == 0x123 && !at_120() && panel.torn == 0 && *reg(DECON + TRIGGER) == 0x1001);
+	passing = false;
+}
+
+/* Another panel is told nothing, and the caller that it need not ask again. */
+static void
+another_panels_light(void)
+{
+	panel.id[2] = 0x51;
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	passing = true;
+	CHECK(hakios_exynos_panel_light(500) == -1 && panel.packets == 0 && hakios_exynos_panel_light(500) == -1);
+	CHECK(!hakios_exynos_scan_fast() && *reg(DECON + TRIGGER) == 0x1001);
+	passing = false;
+}
+
+/* A picture that stands is sent a few times and no more; the next one is sent at once, the firmware's framebuffer always. */
+static void
+a_picture_that_stands(void)
+{
+	uint32_t count, before;
+	uint64_t began, sending;
+
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	CHECK(hakios_exynos_refresh_start());
+	passing = true;
+	the_time_goes(1000000000);
+	CHECK(refresh.count > 50 && *reg(DECON + TRIGGER) == 0x1001);
+	hakios_exynos_scan_show(0x90000000ull, 828, 1792, 3328, 255);
+	before = refresh.count;
+	the_time_goes(1000000000);
+	CHECK(refresh.count == before + STILL_FRAMES && *reg(DECON + TRIGGER) == 0x1011);
+	CHECK(!hakios_exynos_refresh(&count, &began, &sending));
+	before = refresh.count;
+	CHECK(hakios_exynos_panel_light(300) == 1 && light_now() == 300 && *reg(DECON + TRIGGER) == 0x1011);    /* (its light can be changed) */
+	the_time_goes(100000000);
+	CHECK(refresh.count == before);
+	hakios_exynos_scan_show(0x90800000ull, 828, 1792, 3328, 255);
+	CHECK(*reg(DECON + TRIGGER) == 0x1001);
+	the_time_goes(40000000);
+	CHECK(hakios_exynos_scan_taken() && hakios_exynos_refresh(&count, &began, &sending) && count > before);
+	hakios_exynos_scan_show(FB, 1440, 3088, 5760, 0);       /* (dark: nothing to send either) */
+	the_time_goes(1000000000);
+	CHECK(*reg(DECON + TRIGGER) == 0x1011);
+	hakios_exynos_scan_show(FB, 1440, 3088, 5760, 255);
+	hakios_exynos_scan_stop();
+	before = refresh.count;
+	CHECK(*reg(DECON + TRIGGER) == 0x1001);
+	passing = false;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -608,7 +685,8 @@ main(int argc, char **argv)
 		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light },
 		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone }, { "the_panels_refresh", the_panels_refresh },
 		{ "panel_at_120", panel_at_120 }, { "panel_stays_at_60", panel_stays_at_60 }, { "no_voltages", no_voltages },
-		{ "a_dead_link", a_dead_link },
+		{ "a_dead_link", a_dead_link }, { "the_panels_light", the_panels_light }, { "another_panels_light", another_panels_light },
+		{ "a_picture_that_stands", a_picture_that_stands },
 	};
 
 	for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {

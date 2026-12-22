@@ -16,9 +16,16 @@
  * The Note20 Ultra's panel can refresh a hundred and twenty times a second, at 1080x2316: exynos_panel.h has how the panel
  * and the link to it are told, hakios_exynos_scan_fast() is the change. The firmware's framebuffer then goes through the
  * scaler as well, and everything is put back before the loader has the panel again.
+ *
+ * The panel keeps the last frame it was sent and shows it by itself (a command-mode one). A picture that stands is sent
+ * STILL_FRAMES times more and then no longer: the controller, the memory it reads and the link have nothing to do till
+ * the next one is shown (scan_still=0: sent for ever, as S-Boot has it).
+ *
+ * How bright the panel is, is a number it is sent over the same link (hakios_exynos_panel_light(), for board/backlight.c).
  */
 #include <kern/clock.h>
 #include <mach/mach_types.h>
+#include <pexpert/pexpert.h>
 #include <sys/systm.h>
 
 #include "board.h"
@@ -126,6 +133,53 @@ static vm_offset_t unit;
 static uint32_t unit_vm, reached = REACH;               /* where the VM's registers are; the next free megabyte */
 static struct { uint64_t phys, length; uint32_t at; } range[8];
 static unsigned ranges;
+
+static uint32_t link_taken;                             /* the link to the panel: one at a time */
+static enum { PANEL_NOT_LOOKED_AT, PANEL_KNOWN, PANEL_ANOTHER } panel_state;
+static uint32_t light_found, light_sent;                /* the panel's number for its brightness, S-Boot's and the last one sent */
+
+#define STILL_FRAMES            12u
+static uint32_t still_frames = STILL_FRAMES, sent_again;        /* (the trigger's lock is over the second) */
+static uint64_t shown_phys;
+
+/*
+ * The trigger, shut while anybody wants it shut: for a while, so that something can be changed between two frames, and as
+ * long as there is nothing new to send. Set from threads and from the interrupt.
+ */
+enum { SHUT_FOR_CHANGE = 1, SHUT_STILL = 2 };
+static uint32_t trigger_busy, trigger_shut;
+
+#ifdef HAKIOS_MMIO_TEST
+#define interrupts(on)          (on)
+#else
+extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
+#define interrupts(on)          ml_set_interrupts_enabled(on)
+#endif
+
+static void
+trigger(uint32_t shut, uint32_t open, bool sent)
+{
+	const boolean_t were_on = interrupts(FALSE);
+	uint32_t before;
+
+	while (__atomic_exchange_n(&trigger_busy, 1, __ATOMIC_ACQUIRE) != 0) {
+		__builtin_arm_yield();
+	}
+	if (sent && ++sent_again >= still_frames && still_frames != 0 && (shown_phys != firmware || shown_light == 0)) {
+		shut |= SHUT_STILL;
+	} else if ((open & SHUT_STILL) != 0) {
+		sent_again = 0;
+	}
+	before = trigger_shut;
+	trigger_shut = (before | shut) & ~open;
+	if ((trigger_shut != 0) != (before != 0)) {
+		const uint32_t now = rd(decon + TRIGGER);
+
+		wr(decon + TRIGGER, trigger_shut != 0 ? now | TRIGGER_SHUT : now & ~TRIGGER_SHUT);
+	}
+	__atomic_store_n(&trigger_busy, 0, __ATOMIC_RELEASE);
+	(void)interrupts(were_on);
+}
 
 static uint32_t
 size(uint32_t w, uint32_t h)
@@ -237,6 +291,10 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 	wr(scale + S_IN_CON, rd(scale + S_IN_CON) & ~S_IN_FORMAT);
 	scaler_filter();
 	shown_w = shown_h = shown_pixels = 0;
+	shown_phys = framebuffer;
+	panel_state = PANEL_NOT_LOOKED_AT;
+	trigger_shut = 0;
+	(void)PE_parse_boot_argn("scan_still", &still_frames, sizeof(still_frames));
 	shown_light = 255;                              /* (the firmware's window is as bright as it goes) */
 	return true;
 }
@@ -379,6 +437,9 @@ refresh_interrupt(__unused void *context, uint32_t intid)
 		refresh.sending = now - refresh.began;
 	}
 	__atomic_add_fetch(&refresh.turn, 1, __ATOMIC_RELEASE);
+	if (bit == INT_FRAME_DONE) {
+		trigger(0, 0, true);
+	}
 }
 
 bool
@@ -426,11 +487,17 @@ hakios_exynos_refresh(uint32_t *count, uint64_t *began, uint64_t *sending)
 	return *began != 0 && *sending != 0 && mach_absolute_time() - *began < old;
 }
 
+static void
+controller_go(void)
+{
+	trigger(0, SHUT_FOR_CHANGE, false);
+}
+
 /* No frame is begun any more, and the one being sent is over. False: it does not end (40 ms), and all goes on as before. */
 static bool
 controller_stop(void)
 {
-	wr(decon + TRIGGER, rd(decon + TRIGGER) | TRIGGER_SHUT);
+	trigger(SHUT_FOR_CHANGE, 0, false);
 	spin_us(50);                                    /* (one begun just before is seen to have been) */
 	for (unsigned waited = 0; waited < 4000; waited++) {
 		if ((rd(decon + GLOBAL_CONTROL) & IDLE) != 0) {
@@ -439,7 +506,7 @@ controller_stop(void)
 		spin_us(10);
 	}
 	hakios_say("scan: the controller does not come to rest: %x, trigger %x\n", rd(decon + GLOBAL_CONTROL), rd(decon + TRIGGER));
-	wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+	controller_go();
 	return false;
 }
 
@@ -455,7 +522,7 @@ turn(bool to_fast)
 	shown_w = 0;                                    /* (the scaler's settings are for the other size) */
 	wr(decon + WIN_END(window), size(panel_w - 1, panel_h - 1));
 	hakios_exynos_scan_show(firmware, firmware_w, firmware_h, firmware_w * 4, shown_light);
-	wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+	controller_go();
 	return done;
 }
 
@@ -481,18 +548,92 @@ refresh_us(void)
 	return 0;
 }
 
-bool
-hakios_exynos_scan_fast(void)
+
+static bool
+link_take(void)
+{
+	for (unsigned waited = 0; __atomic_exchange_n(&link_taken, 1, __ATOMIC_ACQUIRE) != 0; waited++) {
+		if (waited == 500) {
+			return false;
+		}
+		sleep_ms(1);
+	}
+	return true;
+}
+
+static void
+link_leave(void)
+{
+	__atomic_store_n(&link_taken, 0, __ATOMIC_RELEASE);
+}
+
+/* Is it the panel exynos_panel.h knows, as S-Boot leaves it? Asked once. False with it not known yet: the controller did not stop. */
+static bool
+panel_ready(void)
+{
+	uint8_t level[2] = { 0 };
+
+	if (panel_state != PANEL_NOT_LOOKED_AT) {
+		return panel_state == PANEL_KNOWN;
+	}
+	if (firmware_w != panel_ways[0].w || firmware_h != panel_ways[0].h || !panel_look(decon)) {
+		panel_state = PANEL_ANOTHER;
+		return false;
+	}
+	if (!controller_stop()) {
+		return false;
+	}
+	panel_state = panel_is_known() ? PANEL_KNOWN : PANEL_ANOTHER;
+	if (panel_state == PANEL_KNOWN && panel_ask(PANEL_LIGHT_NOW, level, sizeof(level)) == sizeof(level)) {
+		light_found = (uint32_t)(level[0] & 3) << 8 | level[1];
+		hakios_say("panel: its light is %u of %u\n", light_found, PANEL_LIGHT_MOST);
+	}
+	controller_go();
+	return panel_state == PANEL_KNOWN;
+}
+
+/* (with the controller stopped) */
+static bool
+light_send(uint32_t number)
+{
+	const uint8_t set[] = { 2, 0x53, 0x29, 3, 0x51, (uint8_t)(number >> 8), (uint8_t)number, 0 };
+
+	return panel_send_all(panel_open) && panel_send_all(set) && panel_send_all(panel_close);
+}
+
+int
+hakios_exynos_panel_light(uint32_t number)
+{
+	bool done = false;
+
+	number = number > PANEL_LIGHT_MOST ? PANEL_LIGHT_MOST : number;
+	if (firmware == 0 || !link_take()) {
+		return 0;
+	}
+	if (panel_ready()) {
+		/* (a frame takes half a refresh: slept through, not waited for) */
+		for (unsigned waited = 0; waited < 8 && (rd(decon + GLOBAL_CONTROL) & IDLE) == 0; waited++) {
+			sleep_ms(1);
+		}
+		if (controller_stop()) {
+			done = light_send(number);
+			controller_go();
+		}
+	}
+	link_leave();
+	if (done) {
+		light_sent = number;
+	}
+	return panel_state == PANEL_ANOTHER ? -1 : done;
+}
+
+static bool
+scan_fast(void)
 {
 	const uint32_t wanted = 1000000 / panel_ways[1].hz;
 	uint32_t us;
 
-	if (firmware == 0 || fast || firmware_w != panel_ways[0].w || firmware_h != panel_ways[0].h || !panel_look(decon) ||
-	    !hakios_exynos_refresh_start() || !controller_stop()) {
-		return false;
-	}
-	if (!panel_is_known()) {
-		wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+	if (fast || !hakios_exynos_refresh_start() || !panel_ready() || !controller_stop()) {
 		return false;
 	}
 	if (turn(true)) {
@@ -510,12 +651,31 @@ hakios_exynos_scan_fast(void)
 	return false;
 }
 
+bool
+hakios_exynos_scan_fast(void)
+{
+	bool done;
+
+	if (firmware == 0 || !link_take()) {
+		return false;
+	}
+	done = scan_fast();
+	link_leave();
+	return done;
+}
+
 void
 hakios_exynos_scan_stop(void)
 {
 	if (fast && controller_stop()) {                /* (the loader's picture is as big as the firmware's) */
 		turn(false);
 	}
+	if (light_sent != 0 && light_found != 0 && controller_stop()) {
+		(void)light_send(light_found);
+		controller_go();
+	}
+	still_frames = 0;                               /* (what comes next draws into the firmware's framebuffer and tells nobody) */
+	trigger(0, SHUT_STILL, false);
 	if (refresh_ours) {                             /* (nobody is there for them from here on) */
 		wr(decon + INT_ENABLE, rd(decon + INT_ENABLE) & ~(INT_FRAME_BEGUN | INT_FRAME_DONE));
 		wr(decon + INT_PENDING, INT_FRAME_BEGUN | INT_FRAME_DONE);
@@ -567,6 +727,8 @@ hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t
 	wr(decon + DATA_PATH_1, (rd(decon + DATA_PATH_1) & ~(7u << (4 * window))) | channel << (4 * window));
 	__builtin_arm_dsb(0xf);                         /* (the frame in memory before the controller is told of it) */
 	wr(decon + UPDATE_REQ, UPDATE_GLOBAL | 1u << window);
+	shown_phys = phys;
+	trigger(0, SHUT_STILL, false);
 }
 
 bool

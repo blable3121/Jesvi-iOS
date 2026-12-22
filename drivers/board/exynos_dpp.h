@@ -40,6 +40,10 @@ bool hakios_exynos_scan_taken(void);
  * address its memory unit does not know); 0: nothing. */
 uint32_t hakios_exynos_scan_errors(void);
 
+/* How bright the panel itself is, 0 to 1023 (5 is what Samsung calls its least; 0 is dark). From a thread: may sleep for a
+ * frame. 1: it was told; 0: not now, to be tried again; -1: not a panel this is known for, nothing was done and never will be. */
+int hakios_exynos_panel_light(uint32_t number);
+
 /* The panel's own refresh, from the controller's interrupts: how many there were, when the last began (absolute time) and
  * how long the controller took to send the frame before it over. False: not started, or none came for a while. */
 bool hakios_exynos_refresh_start(void);

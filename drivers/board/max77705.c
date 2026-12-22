@@ -196,12 +196,15 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 	struct hakios_battery_state b;
 	int said = 0;
 	unsigned looks = 0;
+	uint32_t each = 6;                                      /* (boot-arg battery_say=N: every Nth look said, to measure by) */
 	bool silent = false;
 
+	(void)PE_parse_boot_argn("battery_say", &each, sizeof(each));
+	each = each == 0 ? 6 : each;
 	while (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		if (look(&b)) {
 			hakios_battery_report(&b);
-			if (b.status != said || looks++ % 6 == 0) {      /* (and once a minute) */
+			if (b.status != said || looks++ % each == 0) {      /* (and once a minute) */
 				hakios_say("battery: %d.%02d %%, %d mV, %d mA, %d.%02d C, %s; %d of %d mAh, %d cycles\n",
 				    b.percent_hundredths / 100, b.percent_hundredths % 100, b.voltage_uv / 1000, b.current_ua / 1000,
 				    b.temperature_hundredths / 100, b.temperature_hundredths < 0 ? 0 : b.temperature_hundredths % 100,

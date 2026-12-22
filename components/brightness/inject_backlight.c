@@ -22,8 +22,9 @@
  * the screen stays lit until the side button turns it off.
  *
  * The panel follows the display mode as well, through the kernel's backlight (hw.backlight.power,
- * Documentation/backlight.md): a mode named Off makes the panel dark when its ramp is over, one with Dim in
- * its name dims it, any other lights it at once. The names are Darwin's own (its function that names a mode,
+ * Documentation/backlight.md): a mode named Off fades the panel to dark while its ramp runs (no shorter than
+ * FADE_LEAST, and done is only said after it: what comes then takes the picture away), one with Dim in its name
+ * dims it, any other lights it from the ramp's start. The names are Darwin's own (its function that names a mode,
  * the one the watchdog's "ActiveOn" comes from), so no number of Apple's enumeration is assumed; where that
  * function is not found the panel is left as it is. Boot-arg bl_trace=1 logs every mode asked for.
  *
@@ -53,6 +54,8 @@ static mode_name_fn mode_name;
 static bool trace;
 static timeout_fn original_timeout;
 static SEL complete_sel;
+
+#define FADE_LEAST      0.25            /* seconds */
 
 static void
 say(const char *text)
@@ -91,8 +94,11 @@ is_integer(char c)
 
 /* the kernel's backlight: 0 dark, 1 lit, 2 dimmed (nothing happens where the kernel has none) */
 static void
-set_power(int power)
+set_power(int power, double seconds)
 {
+	int fade = (int)(seconds * 1000);
+
+	sysctlbyname("hw.backlight.fade", NULL, NULL, &fade, sizeof(fade));
 	sysctlbyname("hw.backlight.power", NULL, NULL, &power, sizeof(power));
 }
 
@@ -164,8 +170,19 @@ transition(id self, SEL selector, long long mode, double duration, id curve_chan
 	}
 	power = power_for(mode);
 	mine = __atomic_add_fetch(&transitions, 1, __ATOMIC_SEQ_CST);
-	if (power > 0) {
-		set_power(power);               /* lit or dimmed from the start of the ramp */
+	if (trace) {
+		char line[96];
+
+		snprintf(line, sizeof(line), "hakios: SpringBoard: mode %lld in %d ms\n", mode, (int)(duration * 1000));
+		say(line);
+	}
+	if (power >= 0) {
+		const double fade = duration > FADE_LEAST ? duration : FADE_LEAST;
+
+		set_power(power, fade);         /* (either way it begins with the ramp) */
+		if (power == 0) {
+			duration = fade;
+		}
 	}
 	original_transition(self, selector, mode, duration, curve_changed);
 	/* (the object kept until its transition has been told complete: a block of C does not keep it) */
@@ -189,13 +206,6 @@ transition(id self, SEL selector, long long mode, double duration, id curve_chan
 	    dispatch_get_main_queue(), ^{
 		if (pending.number != mine) {
 			return;                 /* replaced, and told so when the next one began */
-		}
-		/*
-		 * (dark once the ramp is over -- unless the display was turned on again meanwhile: an "off" whose ramp ends after
-		 * an "on" would leave the panel dark with Darwin believing it lit)
-		 */
-		if (power == 0 && __atomic_load_n(&transitions, __ATOMIC_SEQ_CST) == mine) {
-			set_power(0);
 		}
 		complete_pending();
 	});

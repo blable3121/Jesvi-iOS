@@ -10,9 +10,12 @@
 	// drivers here are Qualcomm's; the Exynos ones (UFS, touch, Mali-G77, DPU ...) come one at a time.
 	features = <>;
 
-	// An AMOLED panel (S6E3HAC, 1440x3088), left as S-Boot set it: the display driver darkens the picture itself.
+	// An AMOLED panel (S6E3HAC, 1440x3088): the display driver tells it how bright to be, over Samsung's own link. The
+	// numbers are its least and its most without the mode for the sun.
 	backlight {
-		type = "soft";
+		type = "link";
+		min = <5>;
+		max = <1023>;
 	};
 
 	loader {

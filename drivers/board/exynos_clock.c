@@ -96,7 +96,7 @@ static struct clock {
 /* the memory, and the bus to it: at two speeds, S-Boot's and the fastest */
 static struct clock memory = { .name = "memory", .id = MEMORY, .most_khz = 2730000, .floor_khz = 400000 };
 static struct clock bus = { .name = "bus", .id = BUS, .most_khz = 667000, .floor_khz = 100000 };
-static uint32_t memory_calm, bus_calm, memory_still;
+static uint32_t memory_calm, bus_calm, memory_still, memory_rest;
 
 static vm_offset_t sram, mailbox;
 static LCK_GRP_DECLARE(clock_group, "exynos_clock");
@@ -588,7 +588,9 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 /*
  * The memory waits for nobody: a processor that misses its caches runs no faster than it answers. As fast as the heat lets
  * it while the interface moves or a core is busy, as S-Boot had it after MEMORY_STILL_LOOKS of neither. The bus is raised
- * before it and lowered after it: the fastest memory is not to run with a slow bus (the ECT's "minlock").
+ * before it and lowered after it: the fastest memory is not to run with a slow bus (the ECT's "minlock"). S-Boot's is
+ * much for a picture that stands: after as many looks again the memory goes to what the panel's 1.2 GB a second need
+ * with room to spare (clocks_rest=MHZ, 1014; 0: no lower than S-Boot had it).
  */
 #define MEMORY_STILL_LOOKS      20
 static void
@@ -613,11 +615,11 @@ memory_look(uint32_t busiest, bool moving)
 	if (want > bus.now && clock_set(BUS, want)) {
 		bus.now = want;
 	}
-	want = fast ? most : memory_calm;
+	want = fast ? most : memory_still >= 2 * MEMORY_STILL_LOOKS && bus.now == bus_calm ? memory_rest : memory_calm;
 	if (want != memory.now && (!fast || bus.now == bus.khz[bus.speeds - 1]) && clock_set(MEMORY, want)) {
 		memory.now = want;
 	}
-	if (!fast && memory.now == memory_calm && bus.now != bus_calm && clock_set(BUS, bus_calm)) {
+	if (!fast && memory.now <= memory_calm && bus.now != bus_calm && clock_set(BUS, bus_calm)) {
 		bus.now = bus_calm;
 	}
 }
@@ -925,8 +927,18 @@ hakios_exynos_clock_init(void)
 		hakios_say("clocks: %s: %u MHz from the start, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
 		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
 	}
-	memory_calm = memory.now;
+	memory_calm = memory_rest = memory.now;
 	bus_calm = bus.now;
+	{
+		uint32_t rest = 1014;
+
+		(void)PE_parse_boot_argn("clocks_rest", &rest, sizeof(rest));
+		for (uint32_t i = memory.speeds; rest != 0 && i-- > 0;) {
+			if (memory.khz[i] >= rest * 1000 && memory.khz[i] < memory_rest) {
+				memory_rest = memory.khz[i];
+			}
+		}
+	}
 	hakios_say("clocks: the system cache: %s, for %d\n", cache_ask(CACHE_ON, false, 0) == 1 ? "on" : "off", (int)cache_ask(CACHE_FOR, false, 0));
 	if (on == 0) {
 		return;

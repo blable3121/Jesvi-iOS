@@ -924,6 +924,95 @@ soft_quiesce(void)
 	CHECK(m.sent_n == 0 && m.accesses == 0 && !logged("at the run's end"), "%u sent, %u accesses", m.sent_n, m.accesses);
 }
 
+/* ---- the panel told by the display driver (board/exynos_dpp.c), and the fade ---- */
+
+static int link_says = 1;               /* 1: told, 0: not now, -1: another panel */
+static volatile uint32_t link_number, link_calls;
+
+int
+hakios_exynos_panel_light(uint32_t number)
+{
+	link_calls++;
+	if (link_says > 0) {
+		link_number = number;
+	}
+	return link_says;
+}
+
+static volatile uint32_t dims[4096], dims_n;
+
+static void
+redraw_noted(void)
+{
+	dims[dims_n++ % 4096] = hakios_backlight_dim();
+}
+
+static void
+link_panel(void)
+{
+	board = "qemu-virt";
+	boot_args = "backlight=2 bl_backend=link bl_min=5 bl_max=1023 bl_level=1000";
+	link_says = 0;
+	hakios_backlight_set_redraw(redraw_noted);
+	hakios_backlight_init();
+	CHECK(strcmp(get_string("backend"), "link") == 0 && hakios_backlight_soft(), "%s", get_string("backend"));
+	WAIT_FOR(link_calls > 3, 1000);
+	CHECK(link_calls > 3 && link_number == 0, "tried again while it cannot be told");
+	link_says = 1;
+	WAIT_FOR(link_number == 1023, 1000);
+	CHECK(link_number == 1023 && hakios_backlight_dim() == 256, "%u, %u", link_number, hakios_backlight_dim());
+	set("level", 0);
+	WAIT_FOR(link_number == 5, 2000);
+	CHECK(link_number == 5 && dims_n == 0, "the panel's own light, the picture left alone: %u, %u", link_number, dims_n);
+	set("fade", 200);
+	set("power", 0);
+	WAIT_FOR(hakios_backlight_dim() == 0, 2000);
+	CHECK(hakios_backlight_dim() == 0 && dims_n >= 15, "faded in %u steps", dims_n);
+	for (unsigned i = 1; i < dims_n; i++) {
+		CHECK(dims[i] < dims[i - 1] && dims[i - 1] - dims[i] <= 12, "step %u: %u to %u", i, dims[i - 1], dims[i]);
+	}
+	CHECK(link_number == 5, "the panel's number as it was: %u", link_number);
+	dims_n = 0;
+	set("fade", 0);
+	set("power", 1);
+	WAIT_FOR(hakios_backlight_dim() == 256, 1000);
+	CHECK(hakios_backlight_dim() == 256 && dims_n == 1, "at once: %u", dims_n);
+	CHECK(m.accesses == 0, "nothing of a Qualcomm controller's");
+}
+
+/* turned on again in the middle of going dark: back from where it was */
+static void
+link_turned_back(void)
+{
+	board = "qemu-virt";
+	boot_args = "backlight=2 bl_backend=link bl_min=5 bl_max=1023 bl_level=500";
+	hakios_backlight_set_redraw(redraw_noted);
+	hakios_backlight_init();
+	WAIT_FOR(link_number != 0, 1000);
+	set("fade", 400);
+	set("power", 0);
+	WAIT_FOR(hakios_backlight_dim() < 200, 1000);
+	set("power", 1);
+	WAIT_FOR(hakios_backlight_dim() == 256, 1000);
+	for (unsigned i = 1; i < dims_n; i++) {
+		CHECK(dims[i] > 40, "never dark: %u", dims[i]);
+	}
+	CHECK(hakios_backlight_dim() == 256, "%u", hakios_backlight_dim());
+}
+
+static void
+link_another_panel(void)
+{
+	board = "qemu-virt";
+	boot_args = "backlight=2 bl_backend=link bl_min=5 bl_max=1023 bl_level=0";
+	link_says = -1;
+	hakios_backlight_set_redraw(redraw_noted);
+	hakios_backlight_init();
+	WAIT_FOR(hakios_backlight_dim() == 24, 1000);
+	CHECK(strcmp(get_string("backend"), "soft") == 0 && hakios_backlight_dim() == 24, "darkened instead: %u", hakios_backlight_dim());
+	CHECK(link_calls == 1, "asked %u times", link_calls);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -941,6 +1030,7 @@ main(int argc, char **argv)
 		{ "no_range", no_range }, { "lowest_is_dark", lowest_is_dark }, { "one_byte_too_few", one_byte_too_few },
 		{ "least_significant_first", least_significant_first }, { "held_by_the_thermal_cap", held_by_the_thermal_cap },
 		{ "automatic_from_boot_arg", automatic_from_boot_arg }, { "soft_quiesce", soft_quiesce },
+		{ "link_panel", link_panel }, { "link_turned_back", link_turned_back }, { "link_another_panel", link_another_panel },
 	};
 
 	if (argc < 2) {
