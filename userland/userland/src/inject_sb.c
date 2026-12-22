@@ -85,7 +85,16 @@ say(const char *format, ...)
 #define CA_COMMIT_ORDER 2000000
 static uint64_t main_woke, commit_began;
 static bool main_other;
+static bool turns_watched;                      /* turn_slow=: the kernel looks at the turns (arch/arm64/kernel/prof.c) */
 static mach_timebase_info_data_t timebase;
+
+static void
+turn_said(int begins)
+{
+	if (turns_watched) {
+		(void)sysctlbyname("kern.hakios_turn", NULL, NULL, &begins, sizeof(begins));
+	}
+}
 
 static uint64_t
 now_us(void)
@@ -98,11 +107,13 @@ main_loop_turn(__unused CFRunLoopObserverRef observer, CFRunLoopActivity activit
 {
 	if (activity == kCFRunLoopAfterWaiting) {
 		main_woke = now_us();
+		turn_said(1);
 	} else if (activity == kCFRunLoopBeforeWaiting && info == NULL) {
 		commit_began = now_us();
 	} else if (activity == kCFRunLoopBeforeWaiting && main_woke != 0) {
 		uint64_t done = now_us();
 
+		turn_said(0);
 		if (!main_other) {
 			say("tl: a %llu %llu %llu\n", main_woke, commit_began, done);
 		} else if (done - main_woke >= 4000 || (commit_began >= main_woke && done - commit_began >= 1000)) {
@@ -124,6 +135,7 @@ watch_main_loop(void)
 		return;
 	}
 	mach_timebase_info(&timebase);
+	turns_watched = strstr(args, "turn_slow=") != NULL;
 	CFRunLoopAddObserver(CFRunLoopGetMain(), CFRunLoopObserverCreate(NULL, kCFRunLoopAfterWaiting, true, LONG_MIN,
 	    main_loop_turn, NULL), kCFRunLoopCommonModes);
 	CFRunLoopAddObserver(CFRunLoopGetMain(), CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, CA_COMMIT_ORDER - 1,

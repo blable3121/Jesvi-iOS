@@ -24,6 +24,8 @@
 #include <vm/vm_map.h>
 #include <vm/vm_map_xnu.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
+#include <sys/systm.h>
 #include <string.h>
 
 extern char *proc_name_address(void *p);
@@ -855,6 +857,31 @@ hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}
 }
+
+/*
+ * Boot-arg turn_slow=MS (with touch_lat=1, without fb_slow): the same for the turns of SpringBoard's main run loop that
+ * take longer: its library (inject_sb.c) writes 1 to kern.hakios_turn when one begins and 0 when it is over.
+ */
+static TUNABLE(uint32_t, turn_slow, "turn_slow", 0);
+
+static int
+sysctl_turn(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	static uint32_t turns;
+	int begins = 0, changed = 0, error;
+
+	error = sysctl_io_number(req, turn_slow, sizeof(int), &begins, &changed);
+	if (error == 0 && changed && turn_slow != 0) {
+		if (begins != 0) {
+			hakios_slow_begins();
+		} else {
+			hakios_slow_ends(++turns, turn_slow);
+		}
+	}
+	return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, hakios_turn, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, sysctl_turn, "I",
+    "turn_slow=: a turn of the main run loop begins (1), is over (0)");
 
 void hakios_prof_start(void);
 
