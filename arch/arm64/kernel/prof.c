@@ -1,8 +1,9 @@
 /*
  * A sampling profiler for one process (boot-arg hakios_prof=NAME, e.g. backboardd): about 1000 times a second each other
  * CPU running a thread of that process is interrupted (cpu_xcall) and the PC it was at is counted -- the user PC, or
- * the kernel PC when the thread was in the kernel. Every hakios_prof_secs (default 10) the log gets the 60 commonest PCs
- * ("dprof: PC count": a user PC marked u, the return address beside it l, a kernel PC k, its caller's c) and the
+ * the kernel PC when the thread was in the kernel. Every hakios_prof_secs (default 10) the log gets the 240 commonest PCs
+ * ("dprof: PC count": a user PC marked u, the return address beside it l, a kernel PC k, its caller's c, and theirs
+ * d and e: whose work it was, where interrupts come on again) and the
  * process's images outside the shared cache with their load addresses and the cache's slide, so the PCs can be named
  * on the host (ipsw dyld a2s for the cache, nm for our own libraries). A cross-call waits while the CPU has interrupts
  * off, so time spent so (a switch, a spin lock's hold) is counted where they come on again: current_thread() called
@@ -31,6 +32,7 @@ extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 extern kern_return_t cpu_xcall(int cpu_number, broadcastFunc func, void *param);
 
 #define PROF_CPUS       8
+#define PROF_LINES      240             /* the commonest of them, said every period */
 #define PROF_SLOTS      8192u           /* distinct PCs a period */
 
 static struct {
@@ -223,6 +225,19 @@ prof_sample_cpu(void *arg __unused)
 		/* ... and its caller's return address, marked 3: a leaf's own PC (current_thread(), a lock's
 		 * spin) says only that it is called often, not by whom */
 		prof_count((get_saved_state_lr(st) & ~3ull) | 3);
+		{
+			const uint64_t base = th->kernel_stack, *frame = (const uint64_t *)get_saved_state_fp(st);
+
+			for (unsigned up = 0; up < 2 && base != 0 && (uint64_t)frame >= base &&
+			    (uint64_t)frame < base + kernel_stack_size - 16 && ((uint64_t)frame & 7) == 0; up++) {
+				uint64_t pc = VM_KERNEL_STRIP_PTR(frame[1]);
+
+				if (pc != 0) {
+					prof_count((pc & ~3ull & ~(1ull << 60)) | 2 | up);
+				}
+				frame = (const uint64_t *)frame[0];
+			}
+		}
 	}
 	prof_samples++;
 }
@@ -265,7 +280,7 @@ prof_report(void)
 	static struct {
 		uint64_t pc;
 		uint32_t count;
-	} top[100];
+	} top[PROF_LINES];
 	uint64_t samples, user;
 	boolean_t istate;
 
@@ -283,9 +298,9 @@ prof_report(void)
 		if (c == 0) {
 			continue;
 		}
-		for (unsigned t = 0; t < 100; t++) {
+		for (unsigned t = 0; t < PROF_LINES; t++) {
 			if (c > top[t].count) {
-				memmove(&top[t + 1], &top[t], (99 - t) * sizeof(top[0]));
+				memmove(&top[t + 1], &top[t], (PROF_LINES - 1 - t) * sizeof(top[0]));
 				top[t].pc = prof_pcs[k].pc;
 				top[t].count = c;
 				break;
@@ -299,9 +314,11 @@ prof_report(void)
 	lck_spin_unlock(&prof_lock);
 	ml_set_interrupts_enabled(istate);
 	hakios_tl("dprof: %s: %llu samples (%llu in user code), %llu lost\n", prof_name, samples, user, prof_lost);
-	for (unsigned t = 0; t < 100 && top[t].count; t++) {
-		hakios_tl("dprof: %c %#llx %u\n", "ulkc"[((top[t].pc & 1) << 1) | ((top[t].pc & 2) >> 1)], top[t].pc & ~3ull,
-		    top[t].count);
+	for (unsigned t = 0; t < PROF_LINES && top[t].count; t++) {
+		const bool further = (top[t].pc >> 63) != 0 && (top[t].pc >> 60 & 1) == 0;
+
+		hakios_tl("dprof: %c %#llx %u\n", further ? "de"[top[t].pc & 1] : "ulkc"[((top[t].pc & 1) << 1) | ((top[t].pc & 2) >> 1)],
+		    (top[t].pc & ~3ull) | (further ? 1ull << 60 : 0), top[t].count);
 	}
 }
 
