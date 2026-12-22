@@ -22,6 +22,7 @@ static void fast_wait(void *event, uint32_t ms) { assert_wait_timeout(event, THR
 #define now_us() fast_us()
 #define assert_wait_timeout(event, how, ms, unit) fast_wait((event), (ms))
 #define HAKIOS_MMIO_TEST 1
+#define KERNEL 1
 #include "board/bcm4775.c"
 #include "board/motion.c"
 uint32_t hakios_exynos_bank_busy;

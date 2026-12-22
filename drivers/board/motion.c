@@ -4,10 +4,10 @@
  * each sample in; Darwin's side reads them (sysctl kern.hakios.motion, kern.hakios.motion_ring) and says which it wants
  * (kern.hakios.sensors_wanted), which the driver follows.
  */
+#include <kern/clock.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <libkern/libkern.h>
-#include <mach/mach_time.h>
 #include <mach/mach_types.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>

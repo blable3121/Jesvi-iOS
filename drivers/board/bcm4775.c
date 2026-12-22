@@ -31,7 +31,6 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
-#include <mach/mach_time.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/motion.h>
@@ -496,7 +495,7 @@ agree(const char *who)
 		}
 	}
 	hakios_say("hub: %s does not answer: %llu bytes came, %u packets, %u refused, %u bytes of nothing; status %02x, HOST_REQ %u, "
-	    "MCU_RESP %u, %u transfers failed\n", who, bytes_in, wire.packets, wire.bad, receiver.garbage, room, host_asks(),
+	    "MCU_RESP %u, %u transfers failed\n", who, (unsigned long long)bytes_in, wire.packets, wire.bad, receiver.garbage, room, host_asks(),
 	    exynos_pin_level(MCU_RESP), bus.errors);
 	return false;
 }
@@ -622,7 +621,8 @@ load(void)
 	shub_put32(body, FIRMWARE_ENTRY);
 	at = shub_rpc_put(payload, SHUB_RPC_START_APP, body, 4);
 	(void)send_packet(0, payload, (uint16_t)at, false);
-	hakios_say("hub: firmware: %u pieces, %u bytes, in %llu ms\n", written, about.bytes, (now_us() - start) / 1000);
+	hakios_say("hub: firmware: %u pieces, %u bytes, in %llu ms\n", written, about.bytes,
+	    (unsigned long long)(now_us() - start) / 1000);
 	sleep_ms(40);
 	return true;
 }
@@ -868,7 +868,7 @@ set_up(void)
 			hakios_motion_has(s);
 		}
 	}
-	hakios_say("hub: sensors %016llx, firmware %u, the accelerometer to %u g%s\n", hub.found, shub_le32(b), hub.range,
+	hakios_say("hub: sensors %016llx, firmware %u, the accelerometer to %u g%s\n", (unsigned long long)hub.found, shub_le32(b), hub.range,
 	    told ? "" : "; not all it was told was taken");
 	return hub.found != 0;
 }
