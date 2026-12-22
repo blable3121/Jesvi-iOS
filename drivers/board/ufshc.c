@@ -15,8 +15,10 @@
  * while another list is in. While this kernel's list is in, it asks the loader for nothing.
  *
  * Nothing else of the controller is changed: no reset, no link startup, no UIC command, no
- * interrupt enable, aggregation, clock or power setting; the task management list is not
- * touched; IS and UTRLCNR are only read. UTRLCLR is written only to clear this kernel's own
+ * interrupt aggregation, clock or power setting; the task management list is not touched; IS
+ * and UTRLCNR are only read (but for an Exynos, hc_retire). On a board whose interrupt is known
+ * here, IE has "a transfer request is done" while this kernel's list is in, and UEFI's value
+ * again when it goes out (hc_interrupt). UTRLCLR is written only to clear this kernel's own
  * slots when they do not finish at the end.
  *
  * Read only by construction: a command is made in a buffer of its own, and only one that passes
@@ -72,9 +74,11 @@
 
 extern boolean_t pmap_valid_address(uint64_t addr);
 extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 
 #define UFSHC_PHYS          (hc_at)             /* where the loader says the controller is (its SoC file's platform { } ufs) */
 #define UFSHC_SIZE          0x3000
+#define INTID_EXYNOS990     (32 + 0x141)        /* (its device tree: ufs@13100000, interrupts = <0 0x141 4>) */
 
 /* UFSHCI registers (JESD223). 0x38..0x48, the UIC error codes, clear when read: never read here. */
 #define UFSHC_CAP           0x00
@@ -110,6 +114,7 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 #define UTRD_CT_UFS         (1u << 28)
 #define UTRD_DD_MASK        (3u << 25)
 #define UTRD_DD_NONE        (0u << 25)
+#define UTRD_I              (1u << 24)          /* an interrupt when it is done */
 #define UTRD_DD_OUT         (1u << 25)          /* host to device: never */
 #define UTRD_DD_IN          (2u << 25)
 #define OCS_SUCCESS         0x0
@@ -630,7 +635,7 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 		prd[2] = 0;
 		prd[3] = len - 1;
 	}
-	s->utrd[0] = c->dw0;
+	s->utrd[0] = c->dw0 | (hc_irq ? UTRD_I : 0);
 	s->utrd[1] = 0;
 	s->utrd[2] = OCS_INVALID;
 	s->utrd[3] = 0;
@@ -647,7 +652,7 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 	for (int i = 0; i < 8; i++) {
 		back[i] = s->ucd[i];
 	}
-	if (memcmp(back, c->upiu, sizeof(back)) != 0 || s->utrd[0] != c->dw0 ||
+	if (memcmp(back, c->upiu, sizeof(back)) != 0 || (s->utrd[0] & ~UTRD_I) != c->dw0 ||
 	    !ufshc_permitted((const uint8_t *)back, s->utrd[0])) {
 		hc_say("ufs: native: slot %u does not hold what was put in it: not rung\n", s->number);
 		hc_refused++;
@@ -719,8 +724,8 @@ hc_off(void)
 }
 
 /*
- * Waiting for the controller. Its interrupt stays off (UEFI's setting), so completions are seen
- * by reading UTRLDBR. A waiter looks at its own bit for a short while (hc_spin_us: a small read
+ * Waiting for the controller: its interrupt wakes who sleeps for a slot (hc_interrupt). Where that is not to be had
+ * (another board; boot-arg ufs_irq=0), completions are seen by reading UTRLDBR. A waiter looks at its own bit for a short while (hc_spin_us: a small read
  * is done by then), then sleeps; one poller thread looks for all who sleep and wakes each whose
  * slot is done. So the processors are not all taken by threads spinning on the doorbell, which
  * kept others -- one woken because the volume's lock came free, say -- from running.
@@ -730,6 +735,13 @@ static uint32_t hc_done;                        /* slots the poller has seen don
 static bool hc_poller_asleep;
 static uint32_t hc_spin_us = 40;                /* boot-arg ufs_native_spin */
 static uint64_t hc_sleeps, hc_poller_polls, hc_poller_rounds;
+
+static bool hc_irq;                             /* the controller's interrupt is this driver's */
+static uint32_t hc_ie_in;                       /* IE when this kernel's list went in */
+static uint32_t hc_asleep;                      /* slots whose waiters sleep for the interrupt (hc_irq_lock) */
+static uint64_t hc_interrupts, hc_missed;       /* interrupts; slots found done by the look every HC_LOOK_MS instead */
+static LCK_SPIN_DECLARE(hc_irq_lock, &hc_lck_grp);
+#define HC_LOOK_MS          50
 
 /*
  * Which of the slots in MASK are done: their doorbell bit is clear -- or, on an Exynos, which may keep the bit, their
@@ -752,6 +764,65 @@ hc_finished(uint32_t mask)
 	return done;
 }
 
+/* Who sleeps for a slot that is done, woken: after every time "a transfer request is done" was taken from IS. */
+static void
+hc_wake_finished(void)
+{
+	boolean_t istate = ml_set_interrupts_enabled(FALSE);
+	uint32_t done;
+
+	lck_spin_lock(&hc_irq_lock);
+	done = hc_asleep != 0 ? hc_finished(hc_asleep) : 0;
+	hc_asleep &= ~done;
+	for (uint32_t m = done; m != 0; m &= m - 1) {
+		thread_wakeup((event_t)&hc_slots[__builtin_ctz(m)]);
+	}
+	lck_spin_unlock(&hc_irq_lock);
+	ml_set_interrupts_enabled(istate);
+}
+
+/* (acknowledged first: what is done after the look sets it again) */
+static void
+hc_interrupt(__unused void *context, __unused uint32_t intid)
+{
+	hc_write(UFSHC_IS, IS_UTRCS);
+	(void)hc_read(UFSHC_IS);                /* (the line is down before the interrupt is ended) */
+	hc_interrupts++;
+	hc_wake_finished();
+}
+
+/* Until the slot is done, asleep; false: it was not in TIMEOUT_MS. */
+static bool
+hc_sleep_until_done(struct hc_slot *s, uint64_t started)
+{
+	const uint32_t bit = 1u << s->number;
+	wait_result_t woken = THREAD_AWAKENED;
+
+	for (;;) {
+		boolean_t istate = ml_set_interrupts_enabled(FALSE);
+		bool done;
+
+		lck_spin_lock(&hc_irq_lock);
+		done = hc_finished(bit) != 0;
+		if (done || hc_us_since(started) > TIMEOUT_MS * 1000ULL) {
+			hc_asleep &= ~bit;
+		} else {
+			hc_asleep |= bit;
+			assert_wait_timeout((event_t)s, THREAD_UNINT, HC_LOOK_MS, NSEC_PER_MSEC);
+		}
+		const bool wait = (hc_asleep & bit) != 0;
+		lck_spin_unlock(&hc_irq_lock);
+		ml_set_interrupts_enabled(istate);
+		if (!wait) {
+			if (done && woken == THREAD_TIMED_OUT) {
+				os_atomic_inc(&hc_missed, relaxed);
+			}
+			return done;
+		}
+		woken = thread_block(THREAD_CONTINUE_NULL);
+	}
+}
+
 /*
  * The doorbell bits of finished slots taken back from an Exynos: UTRCS acknowledged (always, or the next command keeps
  * its bit too), and the bits still there cleared. Every one of them is done, so nothing of theirs can come later.
@@ -767,6 +838,9 @@ hc_retire(uint32_t done)
 	}
 	if (hc_read(UFSHC_IS) & IS_UTRCS) {
 		hc_write(UFSHC_IS, IS_UTRCS);
+		if (hc_irq) {
+			hc_wake_finished();     /* (it may have been another slot's, whose interrupt does not come now) */
+		}
 	}
 	if ((done &= hc_read(UFSHC_UTRLDBR)) == 0) {
 		return;
@@ -830,13 +904,23 @@ hc_complete_spin(struct hc_slot *s, const char *what, bool tur, uint32_t spin_us
 	uint64_t started = mach_absolute_time(), us;
 	volatile const uint8_t *r = (volatile const uint8_t *)s->ucd + UCD_RESPONSE;
 	uint32_t ocs, bit = 1u << s->number;
-	uint32_t spin = spin_us != 0 ? spin_us : hc_spin_us;
+	uint32_t spin = spin_us != 0 && !hc_irq ? spin_us : hc_spin_us;         /* (the interrupt is there in microseconds) */
 
 	uint64_t polls = 1;
 
 	while (hc_finished(bit) == 0 && hc_us_since(started) < spin) {
 		polls++;
 		__builtin_arm_yield();
+	}
+	if (hc_irq && hc_finished(bit) == 0) {
+		os_atomic_inc(&hc_sleeps, relaxed);
+		if (!hc_sleep_until_done(s, started)) {
+			hc_say("ufs: native: slot %u (%s) not done in %u s (doorbell %08x, IS %08x, HCS %08x): "
+			    "this path is off from now on\n", s->number, what, TIMEOUT_MS / 1000, hc_read(UFSHC_UTRLDBR),
+			    hc_read(UFSHC_IS), hc_read(UFSHC_HCS));
+			hc_off();
+			return ETIMEDOUT;
+		}
 	}
 	if (hc_finished(bit) != 0) {
 		if (hc_exynos) {
@@ -1378,6 +1462,9 @@ hc_put_back(struct hc_put_back_result *r)
 	uint64_t t;
 
 	bzero(r, sizeof(*r));
+	if (hc_irq) {
+		hc_write(UFSHC_IE, hc_ie_in);
+	}
 	for (t = mach_absolute_time(); (r->db_before = hc_read(UFSHC_UTRLDBR)) != 0 && hc_us_since(t) < 1000000;) {
 		__builtin_arm_yield();
 	}
@@ -1508,6 +1595,10 @@ ufshc_switch_in(bool prove)
 				hc_lost = !undo.ok;
 			} else {
 				hc_in = true;
+				hc_ie_in = hc_read(UFSHC_IE);
+				if (hc_irq) {
+					hc_write(UFSHC_IE, hc_ie_in | IS_UTRCS);
+				}
 				hc_proven = !prove;     /* (no read is rung before the proof has come back) */
 				*hc_loader.cnr_at_switch = hc_cnr_in;
 				*hc_loader.list_in = 1;
@@ -1619,7 +1710,8 @@ hc_report(const char *when, bool late)
 		    wait_ns / 1000000, lock_ns / 1000000, hc_flight_hist[0], hc_flight_hist[1], hc_flight_hist[2],
 		    hc_flight_hist[3], hc_flight_hist[4], hc_flight_hist[5]);
 		(late ? hc_say_late : hc_say)("ufs: native: %s: waiters spin %u us, then sleep: %llu slept; the poller %llu "
-		    "rounds, %llu doorbell reads\n", when, hc_spin_us, hc_sleeps, hc_poller_rounds, hc_poller_polls);
+		    "rounds, %llu doorbell reads; %llu interrupts, %llu slots found done without one\n", when, hc_spin_us, hc_sleeps,
+		    hc_poller_rounds, hc_poller_polls, hc_interrupts, hc_missed);
 	}
 }
 
@@ -1793,6 +1885,16 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	}
 	hc_list_lo = (uint32_t)loader->area_pa;
 	hc_list_hi = (uint32_t)(loader->area_pa >> 32);
+	/* (before the slots are filled: each asks for an interrupt then. None comes until this list is in and IE says so.) */
+	{
+		uint32_t irq = 1;
+
+		PE_parse_boot_argn("ufs_irq", &irq, sizeof(irq));
+		if (irq != 0 && hc_exynos && UFSHC_PHYS == 0x13100000) {
+			hc_irq = gic_v3_spi_attach(INTID_EXYNOS990, false, hc_interrupt, NULL) == KERN_SUCCESS;
+		}
+		hc_say("ufs: native: %s\n", hc_irq ? "its interrupt wakes who waits" : "no interrupt: who waits is woken by a poller");
+	}
 	for (uint32_t i = 0; i < SLOTS; i++) {
 		struct hc_slot *s = &hc_slots[i];
 		struct hc_cmd c;

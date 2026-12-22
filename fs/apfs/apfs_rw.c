@@ -76,7 +76,7 @@
 #include <miscfs/apfs/apfs_rw.h>
 
 #define APFS_RW_HASH            4096u           /* chains of the node table, a power of two */
-#define APFS_RW_COMMIT_AGE_MS   1000            /* a transaction with changes is committed once this old */
+#define APFS_RW_COMMIT_AGE_MS   5000            /* a transaction with changes is committed once this old */
 #define APFS_RW_IDLE_SECS       10              /* the committer's sleep with nothing to commit */
 #define APFS_RW_KEEP_BLOCKS     16384           /* metadata blocks kept in memory between transactions (64 MB) */
 #define APFS_RW_DIRTY_MAX       4096            /* blocks a transaction may have changed before it is committed */
