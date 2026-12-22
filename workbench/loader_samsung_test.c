@@ -35,7 +35,7 @@ static int failures;
 
 /* ---- an Exynos: its PMU, its watchdog and that one's clock gate ------------------------------------------------- */
 
-static uint32_t pmu[0x4000 / 4], wdt[4], cmu[0x4000 / 4];
+static uint32_t pmu[0x11000 / 4], wdt[4], cmu[0x4000 / 4];
 static struct platform phone = { .name = "phone" };
 static unsigned rate;                           /* what the watchdog's clock makes of a second */
 static bool clock_stuck, restarted, reset_by_uefi;
@@ -109,18 +109,20 @@ machine(void)
 
 /* ---- scenarios -------------------------------------------------------------------------------------------- */
 
-/* a restart goes into recovery, or into download mode when the host asked for that; the reason's other bits are kept */
+/* a restart goes into recovery, or into download mode or the boot partition when the host asked for that; the reason's other bits are kept */
 static void
 where_a_restart_goes(void)
 {
-	for (volatile int bootloader = 0; bootloader < 2; bootloader++) {
+	static const uint32_t reason[] = { 0x12345604, 0x12345601, 0x12345670 };        /* recovery, download, the boot partition */
+
+	for (volatile int into = 0; into < 3; into++) {
 		machine();
 		if (setjmp(gone) == 0) {
-			restart(bootloader);
+			restart(into);
 		}
 		CHECK(restarted && !reset_by_uefi, "the PMU's restart, not UEFI's");
-		CHECK(inform2 == 0x124e5678 && inform3 == (bootloader ? 0x12345601u : 0x12345604u) && status == 0,
-		    "%d: %#x, %#x, %#x", bootloader, inform2, inform3, status);
+		CHECK(inform2 == 0x124e5678 && inform3 == reason[into] && status == 0,
+		    "%d: %#x, %#x, %#x", into, inform2, inform3, status);
 	}
 	/* another machine: UEFI's; and so before the loader knows which one it is on */
 	machine();
@@ -135,6 +137,28 @@ where_a_restart_goes(void)
 		restart(1);
 	}
 	CHECK(reset_by_uefi && !restarted, "UEFI's, with no machine known");
+}
+
+/* the cores the run before switched off: the PMU lets go of all eight, and keeps what else it watches for */
+static void
+cores_taken_back(void)
+{
+	static const uint32_t int_en[] = { 0x1044, 0x10c4, 0x1144, 0x11c4, 0x1344, 0x13c4, 0x1544, 0x15c4 };
+
+	machine();
+	pmu[0x10200 / 4] = 0xffffffff;
+	pmu[0x10208 / 4] = 0x1ff;
+	for (int n = 0; n < 8; n++) {
+		pmu[int_en[n] / 4] = 0x8cc;
+	}
+	exynos_cores_back();
+	CHECK(pmu[0x10200 / 4] == 0xffffff00 && pmu[0x1020c / 4] == 0xff, "%#x, %#x", pmu[0x10200 / 4], pmu[0x1020c / 4]);
+	for (int n = 0; n < 8; n++) {
+		CHECK(pmu[int_en[n] / 4] == 0x8c4, "core %d: %#x", n, pmu[int_en[n] / 4]);
+	}
+	machine();
+	phone.exynos_pmu = 0;                   /* another machine: nothing is touched */
+	exynos_cores_back();
 }
 
 /* the watchdog S-Boot left on: its clock measured, wound up to the time asked for, its reset let through */
@@ -177,7 +201,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "where_a_restart_goes", where_a_restart_goes }, { "the_watchdog", the_watchdog },
+		{ "where_a_restart_goes", where_a_restart_goes }, { "cores_taken_back", cores_taken_back }, { "the_watchdog", the_watchdog },
 		{ "one_that_does_not_run", one_that_does_not_run },
 	};
 

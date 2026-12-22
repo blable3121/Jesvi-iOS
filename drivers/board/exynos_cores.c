@@ -4,7 +4,8 @@
  * cal_cpu_enable(), cal-if/exynos9830/flexpmu_cal_cpu_exynos9830.h). A core that went without a word to the PMU stays
  * warm, and the next CPU_ON for it is answered with success and never seen to arrive.
  *
- * The core itself says so, last thing before CPU_OFF and first thing once it runs again (psci_smp.c).
+ * The core itself says so, last thing before CPU_OFF; whoever starts it again takes it back first (psci_smp.c, and the
+ * loader for the cores of a run before: samsung.c).
  */
 #include <mach/mach_types.h>
 #include <sys/systm.h>

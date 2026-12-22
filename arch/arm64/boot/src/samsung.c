@@ -74,6 +74,31 @@ restart(int into)
 	}
 }
 
+/*
+ * What the run before told the PMU of the cores it switched off (the kernel's board/exynos_cores.c) is taken back before
+ * one of them is started again: the firmware's CPU_ON waits for ever for a core the PMU still holds.
+ */
+#define PMU_INTR_GEN            0x10000         /* past the PMU */
+#define PMU_GRP2_ENABLE         (PMU_INTR_GEN + 0x200)
+#define PMU_GRP2_PENDING        (PMU_INTR_GEN + 0x208)
+#define PMU_GRP2_CLEAR          (PMU_INTR_GEN + 0x20c)
+#define PMU_CPU_POWER_DOWN      (1u << 3)
+static void
+exynos_cores_back(void)
+{
+	static const uint16_t int_en[8] = { 0x1044, 0x10c4, 0x1144, 0x11c4, 0x1344, 0x13c4, 0x1544, 0x15c4 };
+	uint64_t pmu = PLAT->exynos_pmu;
+
+	if (pmu == 0) {
+		return;
+	}
+	exynos_wr(pmu + PMU_GRP2_ENABLE, exynos_rd(pmu + PMU_GRP2_ENABLE) & ~0xffu);
+	exynos_wr(pmu + PMU_GRP2_CLEAR, exynos_rd(pmu + PMU_GRP2_PENDING) & 0xffu);
+	for (int n = 0; n < 8; n++) {
+		exynos_wr(pmu + int_en[n], exynos_rd(pmu + int_en[n]) & ~PMU_CPU_POWER_DOWN);
+	}
+}
+
 static void
 exynos_wdt_pet(void)
 {

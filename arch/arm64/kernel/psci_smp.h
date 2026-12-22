@@ -21,9 +21,9 @@ extern void             psci_smp_cpu_reached(uint32_t stage);
 extern void             psci_smp_cpu_running(void);
 extern void             psci_smp_cpu_off(void) __dead2;
 
-/* what a SoC wants said of a core on its way out, and of one that runs again: by that core (board/exynos_cores.c) */
+/* what a SoC wants said of a core on its way out, by that core, and before it is started again (board/exynos_cores.c) */
 extern void             (*psci_smp_core_power)(uint32_t phys_id, bool off);
-extern void             psci_smp_say_power(bool off);
+extern void             psci_smp_say_going(void);
 
 extern void             psci_smp_stop_others(void);
 extern void             psci_smp_stop_here(void);

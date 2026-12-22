@@ -189,14 +189,14 @@ psci_smp_init(void)
 
 void (*psci_smp_core_power)(uint32_t phys_id, bool off);
 
-/* The calling processor is about to switch itself off, or runs again: the SoC's part, where it has one. */
+/* The calling processor is about to switch itself off: the SoC's part, where it has one. */
 void
-psci_smp_say_power(bool off)
+psci_smp_say_going(void)
 {
 	void (*say)(uint32_t, bool) = os_atomic_load(&psci_smp_core_power, acquire);
 
 	if (say != NULL) {
-		say(getCpuDatap()->cpu_phys_id, off);
+		say(getCpuDatap()->cpu_phys_id, true);
 	}
 }
 
@@ -211,7 +211,6 @@ psci_smp_cpu_reached(uint32_t stage)
 void
 psci_smp_cpu_running(void)
 {
-	psci_smp_say_power(false);
 	psci_smp_cpu_reached(PSCI_SMP_CPU_RUNNING);
 	/*
 	 * A core whose start was given up on, arriving after the others were told to stop: its own interrupt controller's
@@ -301,6 +300,9 @@ psci_smp_start_cpu(int cpu)
 		slot[1] = phys_id;
 		__builtin_arm_dsb(DSB_SY);
 	}
+	if (os_atomic_load(&psci_smp_core_power, acquire) != NULL) {
+		psci_smp_core_power(phys_id, false);    /* (one that went before: the firmware waits for ever for it otherwise) */
+	}
 	/* (the context is the core's number, as in the slot: the reset vector looks for its cpu data by it) */
 	status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry != 0 ? psci_smp_loader_entry : entry, phys_id);
 	if (status != 0) {
@@ -361,7 +363,7 @@ psci_smp_switch_off(bool system_ends)
 		gic_v3_irq_quiesce();
 	}
 	gic_v3_irq_cpu_shutdown();
-	psci_smp_say_power(true);
+	psci_smp_say_going();
 	os_atomic_store(&psci_smp_cpu_stage[cpu_number()], PSCI_SMP_CPU_OFF, release);
 	__builtin_arm_dsb(DSB_SY);
 
