@@ -43,7 +43,7 @@ extern "C" void sm2_logs(const char *s)
 		console = strcmp(getprogname(), "backboardd") == 0 ? open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC) : STDERR_FILENO;
 		file = open(LOG, O_WRONLY | O_APPEND | O_CLOEXEC);
 		const char *journal = getenv("MM_JOURNAL"); /* (every pipeline of every process is asked for) */
-		most = journal && *journal == '1' ? INT_MAX : 60;
+		most = (journal && *journal == '1') || getenv("MM_TEXTURE_PROBE") ? INT_MAX : 60;
 	});
 	int n = snprintf(line, sizeof(line), "Mali[%d %s]: %s\n", getpid(), getprogname(), s);
 	if (n >= (int)sizeof(line)) {

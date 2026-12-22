@@ -17,7 +17,8 @@ static void texProbeSay(id<MTLTexture> t,NSString *what,unsigned cb) {
  if((id)t==(id)NSNull.null){char name[256];snprintf(name,sizeof name,"PROBE %u %s",cb,what.UTF8String);sm2_logs(name);return;}
  const unsigned px=texProbePixel(t.pixelFormat),w=(unsigned)t.width,h=(unsigned)t.height;char said[256];
  if(!px || t.storageMode==MTLStorageModeMemoryless || (uint64_t)w*h>1u<<20){
-  snprintf(said,sizeof said,"PROBE %u %s %ux%u f%u not read",cb,what.UTF8String,w,h,(unsigned)t.pixelFormat);sm2_logs(said);return;}
+  if([what hasPrefix:@"C"]){snprintf(said,sizeof said,"PROBE %u %s %ux%u f%u not read",cb,what.UTF8String,w,h,(unsigned)t.pixelFormat);sm2_logs(said);}
+  return;}
  uint8_t *b=(uint8_t *)calloc((size_t)w*h,px);if(!b)return;
  [t getBytes:b bytesPerRow:w*px fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
  unsigned some=0,alpha=0;float most=0;

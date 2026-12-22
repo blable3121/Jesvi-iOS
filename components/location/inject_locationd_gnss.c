@@ -439,16 +439,19 @@ field_as_it_is(void)
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1, n = sizeof(int);
 	int calibrated = 0;
-	CFStringRef domain = CFSTR("com.apple.locationd"), key = CFSTR("CompassIgnoreCalibration");
+	/* (CoreMotion in an application has a compass and a calibrator of its own, and its own domain) */
+	const CFStringRef domains[] = { CFSTR("com.apple.locationd"), CFSTR("com.apple.CoreMotion") }, key = CFSTR("CompassIgnoreCalibration");
 
 	if (sysctlbyname("kern.hakios.field_calibrated", &calibrated, &n, NULL, 0) != 0 || calibrated == 0)
 		return;
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "loc_magcal=1") != NULL)
 		calibrated = 0;
-	CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-	CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-	CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domain, CFSTR("mobile"), kCFPreferencesAnyHost);
-	CFPreferencesSynchronize(domain, CFSTR("mobile"), kCFPreferencesAnyHost);
+	for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
+		CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+		CFPreferencesSynchronize(domains[i], kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+		CFPreferencesSetValue(key, calibrated ? kCFBooleanTrue : NULL, domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+		CFPreferencesSynchronize(domains[i], CFSTR("mobile"), kCFPreferencesAnyHost);
+	}
 	note("#hklocd,compass,field taken as calibrated,%d%d", calibrated, 0);
 }
 
