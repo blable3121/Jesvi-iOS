@@ -325,10 +325,62 @@ static const struct cdevsw touch_cdevsw = {
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
+/*
+ * Boot-arg touch_ask=1, for a phone nobody is at: a finger the host moves. Four words of the kernel's memory, whose
+ * address is said in the log, written over USB while the kernel runs (the loader's "oem registers"):
+ *   [0] from x | y << 16    [1] to x | y << 16    (each 0..65535 of the screen's width and height)
+ *   [2] how long, in milliseconds (0: a tap of 60); bit 31: a button, whose number is in [0]
+ *   [3] another number than before: now
+ */
+static volatile uint32_t asked[4] __attribute__((aligned(64)));
+extern uint64_t kvtophys(vm_offset_t va);
+
+static void
+ask_thread(__unused void *argument, __unused wait_result_t result)
+{
+	uint32_t last = 0;
+
+	printf("hakios-touch: asked at %#llx\n", (unsigned long long)kvtophys((vm_offset_t)asked));
+	for (;;) {
+		delay_for_interval(4, NSEC_PER_MSEC);
+		if (asked[3] == last) {
+			continue;
+		}
+		last = asked[3];
+		uint32_t from = asked[0], to = asked[1], ms = asked[2] & 0xffff;
+
+		if (asked[2] & 0x80000000u) {
+			hakios_touch_post(HAKIOS_BUTTON_DOWN, from, 0, 0);
+			delay_for_interval(ms != 0 ? ms : 60, NSEC_PER_MSEC);
+			hakios_touch_post(HAKIOS_BUTTON_UP, from, 0, 0);
+			continue;
+		}
+		if (ms == 0) {
+			ms = 60;
+			to = from;
+		}
+		int fx = from & 0xffff, fy = from >> 16, dx = (int)(to & 0xffff) - fx, dy = (int)(to >> 16) - fy, steps = (int)ms / 8;
+
+		hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, (uint32_t)fx, (uint32_t)fy);
+		for (int i = 1; i <= steps; i++) {
+			delay_for_interval(8, NSEC_PER_MSEC);
+			hakios_touch_post(HAKIOS_TOUCH_MOVE, 0, (uint32_t)(fx + dx * i / steps), (uint32_t)(fy + dy * i / steps));
+		}
+		hakios_touch_post(HAKIOS_TOUCH_UP, 0, (uint32_t)(fx + dx), (uint32_t)(fy + dy));
+	}
+}
+
 void
 hakios_input_init(void)
 {
 	int major = cdevsw_add(-1, &touch_cdevsw);
+	uint32_t ask = 0;
+	thread_t asker;
+
+	if (PE_parse_boot_argn("touch_ask", &ask, sizeof(ask)) && ask != 0 &&
+	    kernel_thread_start(ask_thread, NULL, &asker) == KERN_SUCCESS) {
+		thread_deallocate(asker);
+	}
 
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-touch") == NULL) {
 		printf("hakios-touch: cannot create the device\n");
