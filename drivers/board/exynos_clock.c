@@ -2,13 +2,13 @@
  * The clocks of an Exynos 990: its three groups of cores and its GPU, by their load, and lower while the chip or the
  * phone is hot (boot-arg clocks=0: left as S-Boot set them; clocks_max=PERCENT of the fastest there is, 85 by default).
  * And what stands between all of them and their work: the memory's clock with its bus's (clocks_memory=0: left as they
- * were), and the system cache before the memory (system_cache=0: likewise).
+ * were), and the system cache before the memory (system_cache=0: likewise). The big cores past 2002 MHz: clocks_boost=1.
  *
  * The clocks and their voltages belong to a small processor of the SoC's own, the APM. It is asked through queues in its
  * SRAM -- a message of four words into a channel's queue, the queue's end moved on, a mailbox interrupt -- and answers in
  * the channel's other queue under the message's number. What a clock can run at, each speed with its voltage, stands in
  * the same SRAM, written by S-Boot from the chip's fuses. Layouts: Samsung's acpm_ipc.c, acpm_dvfs.c, fvmap.h,
- * exynos_acpm_tmu.h, exynos-sci.c.
+ * exynos_acpm_tmu.h, exynos-sci.c, exynos-hiu.h, exynos-ocp.c, acpm_mfd.h.
  */
 #include <kern/clock.h>
 #include <kern/kalloc.h>
@@ -57,6 +57,7 @@ extern uint8_t cluster_id_to_pset_id[];                                 /* osfmk
 #define SPEEDS_FIRST            8u                      /* ...and here, in the lowest byte, which of them S-Boot started it at */
 
 #define CHANNEL_CLOCKS          0u
+#define CHANNEL_POWER           2u                      /* the power chip's registers: which, what for, the value; an error, the top byte */
 #define CHANNEL_HEAT            9u
 #define CHANNEL_CACHE           10u
 #define ASK_SET                 0u
@@ -86,7 +87,7 @@ static struct clock {
 } clocks[GOVERNED] = {
 	{ .name = "small", .id = SMALL, .most_khz = 2002000, .floor_khz = 800000, .load_floor_khz = 1000000 },
 	{ .name = "middle", .id = MIDDLE, .most_khz = 2600000, .floor_khz = 500000, .load_floor_khz = 1500000 },
-	/* (faster than this, Samsung has a unit beside these two watch their supply -- "hiu" -- which nobody sets up here) */
+	/* (faster than held_khz: boost_start()) */
 	{ .name = "big", .id = BIG, .most_khz = 2730000, .floor_khz = 500000, .load_floor_khz = 1600000, .held_khz = 2002000 },
 	{ .name = "GPU", .id = GPU, .most_khz = 800000, .floor_khz = 150000, .load_floor_khz = 500000 },
 };
@@ -103,6 +104,7 @@ static uint32_t number[16];
 static uint32_t moving_floor;           /* clocks_moving=PERCENT: of a processor's fastest, never below while the interface moves; 0: load_floor_khz */
 static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat (allowed()) */
 static uint32_t limit_chip = 100;       /* ... by the chip's own heat alone */
+static uint32_t speeds_at;              /* where the table of speeds is in the SRAM */
 static bool burst;                      /* the battery's heat does not count just now (burst_look()) */
 static bool governing;
 static uint64_t moved_at;
@@ -264,11 +266,218 @@ speeds_table(void)
 	return 0;
 }
 
+/*
+ * The big cores past 2002 MHz: boot-arg clocks_boost=1. Not asked of the APM in a message but of a unit beside the two
+ * cores, which passes it on and says when it is so ("hiu", its own boosting switched off here as in the c2s's device tree);
+ * and not before their supply is watched: the power chip pulls a line when they draw more than it can give, and a second
+ * unit beside them halves their clock while it does ("ocp"; Samsung holds them at 2002 without it). How much that is, 0x80
+ * in the power chip's register a9, is the c2s's own. That the line was pulled is asked at every look: a step slower then,
+ * for BOOST_HELD_LOOKS. And no faster than 2002 with the memory slow (exynos_clock's memory_look()) or from 88 degrees on.
+ */
+#define UNIT                    0x1D200000ull
+#define UNIT_BYTES              0x4000u
+#define UNIT_STATE              0x2000u                 /* the speed it is at (24-29), it has answered (15), what went wrong (11-14) */
+#define UNIT_ANSWERED           (1u << 15)
+#define UNIT_WRONG              (0xfu << 11)
+#define UNIT_ON                 0x3fu                   /* it talks to the APM, says so, and says what goes wrong */
+#define UNIT_ASKED              0x2004u                 /* the fastest there is (14-19), the speed wanted (8-13), the power for it (0-7) */
+#define UNIT_OWN_BOOST          0x2010u                 /* from which speed on (8-13), how much (16-21), not by power (1), on (0) */
+#define UNIT_OWN_STEPS          0x2014u                 /* eight of them */
+#define WATCH_LIMIT             0x3048u                 /* (24-29) */
+#define WATCH_STATE             0x306Cu                 /* the line was pulled (27), by the unit's own choice (24) */
+#define WATCH_PULLED            (1u << 27)
+#define WATCH_OWN               (1u << 24)
+#define WATCH_COUNT             0x3080u                 /* for how long (4-15) */
+#define POWER_WARN              0x1A9u                  /* the power chip's (1) register a9 */
+#define POWER_WARN_ON           0x80u
+#define BOOST_HOT               88u
+#define BOOST_HELD_LOOKS        3
+
+static vm_offset_t unit;
+static bool boost, boost_hot;
+static uint32_t boost_most, boost_held, pulled, boosted_looks;
+
+static void
+unit_change(uint32_t at, uint32_t clear, uint32_t set)
+{
+	wr(unit + at, (rd(unit + at) & ~clear) | set);
+}
+
+/* the power chip's register REG, or ~0 */
+static uint32_t
+power_read(uint32_t reg)
+{
+	uint32_t m[4] = { reg, 0, 0, 0 };
+
+	return ask(CHANNEL_POWER, m) && m[1] >> 24 == 0 ? m[1] >> 8 & 0xff : ~0u;
+}
+
+static bool
+power_write(uint32_t reg, uint32_t value)
+{
+	uint32_t m[4] = { reg, 1 | value << 8, 0, 0 };
+
+	return ask(CHANNEL_POWER, m) && m[1] >> 24 == 0;
+}
+
+/* which of the APM's speeds for it KHZ is, or ~0 */
+static uint32_t
+speed_number(uint32_t id, uint32_t khz)
+{
+	const uint32_t entry = speeds_at + SPEEDS_ENTRY * id, count = word(entry) >> 8 & 0xff, at = speeds_at + (word(entry + 20) & 0xffff);
+
+	for (uint32_t i = 0; i < count && i < SPEEDS_MAX; i++) {
+		if (word(at + 8 * i) == khz) {
+			return i;
+		}
+	}
+	return ~0u;
+}
+
+static bool
+unit_set(uint32_t khz)
+{
+	const uint32_t number_of = speed_number(BIG, khz), slowest = 546000;
+
+	if (number_of > 0x3f) {
+		return false;
+	}
+	unit_change(WATCH_LIMIT, 0x3fu << 24, MIN(MAX(2 * khz / slowest, 2u) - 2, 0x3fu) << 24);
+	unit_change(UNIT_ASKED, 0x3fffu, number_of << 8 | 0xff);
+	for (uint32_t waited = 0; waited < ANSWER_US; waited += 10) {
+		const uint32_t state = rd(unit + UNIT_STATE);
+
+		if ((state & UNIT_WRONG) != 0) {
+			break;
+		}
+		if ((state & UNIT_ANSWERED) != 0 && (state >> 24 & 0x3f) == number_of) {
+			unit_change(UNIT_STATE, UNIT_ANSWERED, 0);
+			return true;
+		}
+		delay(10);
+	}
+	return false;
+}
+
+static void
+boost_stop(const char *why)
+{
+	hakios_say("clocks: the big cores' boost: %s (%x %x, watched: %x): 2002 MHz at most\n", why, rd(unit + UNIT_STATE), rd(unit + UNIT_ASKED),
+	    rd(unit + WATCH_STATE));
+	unit_change(UNIT_STATE, UNIT_ON, 0);
+	boost = false;
+}
+
+/* a clock at KHZ, by whoever sets it */
+static bool
+speed_set(struct clock *c, uint32_t khz)
+{
+	if (c->id == BIG && boost) {
+		if (unit_set(khz)) {
+			c->now = khz;
+			return true;
+		}
+		boost_stop("no answer from the unit");
+		khz = MIN(khz, c->held_khz);
+	}
+	if (!clock_set(c->id, khz)) {
+		return false;
+	}
+	c->now = khz;
+	return true;
+}
+
+static void
+boost_start(struct clock *c)
+{
+	/* (the device tree's "config-table": borrowed, by how much, the budget) */
+	static const uint8_t steps[8] = { 0x0, 0xA, 0x0, 0x0, 0xA, 0x0, 0x0, 0xA };
+	const uint32_t most = speed_number(BIG, c->most_khz), held = speed_number(BIG, c->held_khz), warn = power_read(POWER_WARN);
+
+	unit = ml_io_map(UNIT, UNIT_BYTES);
+	hakios_say("clocks: the big cores' boost: the unit %x %x %x, watched %x %x, the power chip's warning %x; speeds %u and %u, now %u\n",
+	    rd(unit + UNIT_STATE), rd(unit + UNIT_ASKED), rd(unit + UNIT_OWN_BOOST), rd(unit + WATCH_LIMIT), rd(unit + WATCH_STATE), warn, most, held,
+	    speed_number(BIG, c->now));
+	if (most > 0x3f || held > 0x3f || speed_number(BIG, c->now) > 0x3f) {
+		return;
+	}
+	if (warn != POWER_WARN_ON && (!power_write(POWER_WARN, POWER_WARN_ON) || power_read(POWER_WARN) != POWER_WARN_ON)) {
+		hakios_say("clocks: the big cores' supply is not watched: no boost\n");
+		return;
+	}
+	unit_change(WATCH_STATE, WATCH_PULLED | WATCH_OWN, 0);
+	unit_change(UNIT_ASKED, 0x3fu << 14, most << 14);
+	unit_change(UNIT_OWN_BOOST, 0x3fu << 16 | 0x3fu << 8, held << 8);
+	for (uint32_t i = 0; i < 8; i++) {
+		unit_change(UNIT_OWN_STEPS + 4 * i, 0xfff0ffffu, (uint32_t)steps[i] << 28 | 0xffu << 20);
+	}
+	unit_change(UNIT_OWN_BOOST, 3, 2);
+	unit_change(UNIT_STATE, UNIT_WRONG | UNIT_ANSWERED, UNIT_ON);
+	boost = true;
+	boost_most = c->most_khz;
+	/* (as Samsung's: told once from where on it is a boost, then what it is at) */
+	if (!unit_set(c->held_khz) || !unit_set(c->now)) {
+		boost_stop("the unit does not answer");
+	}
+}
+
+/* what the boost leaves the big cores: held_khz, or more */
+static uint32_t
+boost_allows(const struct clock *c)
+{
+	if (c->id != BIG || !boost) {
+		return ~0u;
+	}
+	return boost_hot || memory.speeds == 0 || memory.now != memory.khz[memory.speeds - 1] ? c->held_khz : boost_most;
+}
+
+/* At every look: was the line pulled? And how hot is it, while they are that fast. */
+static void
+boost_look(struct clock *c)
+{
+	const bool fast = c->now > c->held_khz;
+	uint32_t state, slower;
+
+	if (!boost) {
+		return;
+	}
+	if (fast || boost_hot) {
+		const uint32_t place = heat(0);
+
+		boosted_looks += fast;
+		boost_hot = place == 0 || place >= (boost_hot ? BOOST_HOT - 8 : BOOST_HOT);
+		if (boost_hot && fast) {
+			(void)speed_set(c, c->held_khz);
+		}
+	}
+	state = rd(unit + WATCH_STATE);
+	if ((state & WATCH_PULLED) == 0) {
+		boost_held = boost_held != 0 ? boost_held - 1 : 0;
+		boost_most = boost_held == 0 ? c->most_khz : boost_most;
+		return;
+	}
+	unit_change(WATCH_COUNT, 0xfffu << 4, 0);
+	unit_change(WATCH_STATE, WATCH_PULLED | WATCH_OWN, 0);
+	if ((state & WATCH_OWN) != 0) {
+		return;
+	}
+	pulled++;
+	slower = c->held_khz;
+	for (uint32_t i = 0; i < c->speeds && c->khz[i] < c->now; i++) {
+		slower = MAX(slower, c->khz[i]);
+	}
+	boost_most = slower;
+	boost_held = BOOST_HELD_LOOKS;
+	if (c->now > slower) {
+		(void)speed_set(c, slower);
+	}
+}
+
 static void
 speeds_of(struct clock *c, uint32_t table, uint32_t percent)
 {
 	const uint32_t entry = table + SPEEDS_ENTRY * c->id, count = word(entry) >> 8 & 0xff, at = table + (word(entry + 20) & 0xffff);
-	const uint32_t allowed = c->most_khz / 100 * percent, most = c->held_khz != 0 ? MIN(allowed, c->held_khz) : allowed;
+	const uint32_t allowed = c->most_khz / 100 * percent, most = c->held_khz != 0 && !boost ? MIN(allowed, c->held_khz) : allowed;
 	const uint32_t first = word(entry + SPEEDS_FIRST) & 0xff;
 
 	c->speeds = 0;
@@ -324,7 +533,7 @@ burst_look(uint32_t busiest, bool moving, uint32_t passed_ms, int battery)
 static uint32_t
 speed_for(const struct clock *c, uint32_t khz)
 {
-	const uint32_t most = c->khz[c->speeds - 1] / 100 * allowed(c);
+	const uint32_t most = MIN(c->khz[c->speeds - 1] / 100 * allowed(c), boost_allows(c));
 	uint32_t chosen = c->khz[0];
 
 	for (uint32_t i = 1; i < c->speeds && chosen < khz && c->khz[i] <= most; i++) {
@@ -353,8 +562,8 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 		want = c->lower_most;
 	}
 	c->lower_looks = c->lower_most = 0;
-	if (want != c->now && clock_set(c->id, want)) {
-		c->now = want;
+	if (want != c->now) {
+		(void)speed_set(c, want);
 	}
 }
 
@@ -378,6 +587,9 @@ memory_look(uint32_t busiest, bool moving)
 	memory_still = fast ? 0 : memory_still + 1;
 	if (!fast && most > memory_calm && memory_still < MEMORY_STILL_LOOKS) {
 		return;
+	}
+	if (!fast && boost && clocks[2].now > clocks[2].held_khz) {
+		(void)speed_set(&clocks[2], clocks[2].held_khz);
 	}
 	want = fast ? bus.khz[bus.speeds - 1] : bus_calm;
 	if (want > bus.now && clock_set(BUS, want)) {
@@ -592,6 +804,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			limit_by_heat(chip, hakios_battery_temperature());
 		}
 		burst_look(busiest, moving, (uint32_t)(passed / NSEC_PER_MSEC), hakios_battery_temperature());
+		boost_look(&clocks[2]);
 		for (uint32_t i = 0; i < GOVERNED && governing; i++) {
 			struct clock *c = &clocks[i];
 			uint32_t busy = 0;
@@ -611,8 +824,8 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 
 			said = now;
 			hakios_say("clocks: small %u, middle %u, big %u, GPU %u, memory %u MHz (core %u measured: %u); %u degrees, %u at most since the "
-			    "last line, battery %d; %u %% allowed, %u ms of full speed left\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
-			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5);
+			    "last line, battery %d; %u %% allowed, %u ms of full speed left; boosted %u looks, too much drawn %u times\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
+			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5, boosted_looks, pulled);
 			most_chip = chip;
 		}
 	}
@@ -630,7 +843,7 @@ hakios_exynos_clock_init(void)
 {
 	const struct hakios_board *board = hakios_board();
 	const ml_topology_info_t *topology = ml_get_topology_info();
-	uint32_t on = 1, percent = 85, with_memory = 1, with_cache = 1, table, m[4] = { 0, HEAT_INIT, 0, 0 };
+	uint32_t on = 1, percent = 85, with_memory = 1, with_cache = 1, with_boost = 0, table, m[4] = { 0, HEAT_INIT, 0, 0 };
 	thread_t thread;
 
 	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
@@ -642,10 +855,11 @@ hakios_exynos_clock_init(void)
 	moving_floor = MIN(moving_floor, 100u);
 	PE_parse_boot_argn("clocks_memory", &with_memory, sizeof(with_memory));
 	PE_parse_boot_argn("system_cache", &with_cache, sizeof(with_cache));
+	PE_parse_boot_argn("clocks_boost", &with_boost, sizeof(with_boost));
 	percent = MAX(MIN(percent, 100u), 30u);
 	sram = ml_io_map(SRAM, SRAM_BYTES);
 	mailbox = ml_io_map(MAILBOX, 0x1000);
-	table = speeds_table();
+	table = speeds_at = speeds_table();
 	if (channel(CHANNEL_CLOCKS) == 0 || table == 0) {
 		hakios_say("clocks: the APM's SRAM is not laid out as expected (%x %x, %u channels, speeds at %x): left alone\n",
 		    word(ABOUT), word(ABOUT + 8), word(ABOUT + 4 * ABOUT_CHANNEL_COUNT), table);
@@ -679,6 +893,10 @@ hakios_exynos_clock_init(void)
 		struct clock *c = &clocks[i];
 
 		speeds_of(c, table, percent);
+		if (c->id == BIG && c->speeds != 0 && on != 0 && with_boost != 0) {
+			boost_start(c);
+			speeds_of(c, table, percent);
+		}
 		hakios_say("clocks: %s: %u MHz from the start, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
 		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
 	}
@@ -699,7 +917,7 @@ hakios_exynos_clock_init(void)
 	{
 		uint32_t measure = 0;
 
-		if (PE_parse_boot_argn("clocks_measure", &measure, sizeof(measure)) && measure != 0) {
+		if (PE_parse_boot_argn("clocks_measure", &measure, sizeof(measure)) && measure != 0 && !boost) {
 			memory_measure_all();
 		}
 	}

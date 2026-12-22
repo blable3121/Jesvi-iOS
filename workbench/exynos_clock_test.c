@@ -21,6 +21,8 @@ static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
+static uint32_t beside[UNIT_BYTES / 4], power_warn, unit_reads;
+static bool unit_dead;
 static uint32_t apm[SRAM_BYTES / 4], khz_of[16], degrees[4], sets, wrong_first, cache_state[6];
 static bool deaf, refuses, sensors_off;
 static int battery = 25;
@@ -117,10 +119,10 @@ apm_made(void)
 static void
 apm_works(uint32_t id)
 {
-	const uint32_t i = id == CHANNEL_CLOCKS ? 1 : id == CHANNEL_HEAT ? 2 : 3;
+	const uint32_t i = id == CHANNEL_POWER ? 0 : id == CHANNEL_CLOCKS ? 1 : id == CHANNEL_HEAT ? 2 : 3;
 	uint32_t *q = &apm[QUEUE(i) / 4];
 
-	CHECK(id == CHANNEL_CLOCKS || id == CHANNEL_HEAT || id == CHANNEL_CACHE, "channel %u woken", id);
+	CHECK(id == CHANNEL_POWER || id == CHANNEL_CLOCKS || id == CHANNEL_HEAT || id == CHANNEL_CACHE, "channel %u woken", id);
 	while (q[0] != q[1]) {
 		uint32_t m[4], *out;
 
@@ -146,9 +148,20 @@ apm_works(uint32_t id)
 			if (refuses) {
 				m[3] = 1;
 			} else {
+				CHECK(clock != BIG || m[1] <= 2002000, "a boost in a message");
+				CHECK(clock != BIG || (beside[UNIT_STATE / 4] & 1) == 0, "both ways at once");
 				khz_of[clock] = m[1];
 				sets++;
 				CHECK(khz_of[MEMORY] <= 2028000 || khz_of[BUS] == 533000, "the memory at %u with the bus at %u", khz_of[MEMORY], khz_of[BUS]);
+			}
+		} else if (id == CHANNEL_POWER) {
+			CHECK((m[0] & 0xffff) == POWER_WARN, "the power chip's %x", m[0] & 0xffff);
+			if ((m[1] & 0xff) == 1) {
+				CHECK((m[1] >> 8 & 0xff) == 0x80, "%x", m[1]);
+				power_warn = refuses ? power_warn : m[1] >> 8 & 0xff;
+				m[1] = 1;
+			} else {
+				m[1] = power_warn << 8;
 			}
 		} else if (id == CHANNEL_CACHE) {
 			const uint32_t what = m[0] & 0x3f;
@@ -173,6 +186,20 @@ apm_works(uint32_t id)
 uint32_t
 hakios_test_rd(vm_offset_t a)
 {
+	if (a >= UNIT && a < UNIT + UNIT_BYTES) {
+		uint32_t *state = &beside[UNIT_STATE / 4];
+
+		/* (it takes a while: the answer is there at the third look) */
+		if (a == UNIT + UNIT_STATE && unit_reads != 0 && --unit_reads == 0) {
+			const uint32_t entry = table_at(BIG) / 4, i = beside[UNIT_ASKED / 4] >> 8 & 0x3f;
+
+			*state = (*state & ~(0x3fu << 24)) | i << 24 | UNIT_ANSWERED;
+			khz_of[BIG] = apm[(PLUGIN_AT + SPEEDS + (apm[entry + 5] & 0xffff)) / 4 + 2 * i];
+			CHECK(khz_of[BIG] <= 2002000 || khz_of[MEMORY] == 2730000 || beside[UNIT_ASKED / 4] >> 14 == 0, "%u with the memory at %u",
+			    khz_of[BIG], khz_of[MEMORY]);
+		}
+		return beside[(a - UNIT) / 4];
+	}
 	CHECK(a >= SRAM && a < SRAM + SRAM_BYTES, "read of %lx", (unsigned long)a);
 	return a >= SRAM && a < SRAM + SRAM_BYTES ? apm[(a - SRAM) / 4] : 0;
 }
@@ -180,14 +207,21 @@ hakios_test_rd(vm_offset_t a)
 void
 hakios_test_wr(vm_offset_t a, uint32_t v)
 {
-	if (a == MAILBOX + APM_INTERRUPT) {
+	if (a >= UNIT && a < UNIT + UNIT_BYTES) {
+		CHECK(power_warn == 0x80, "touched before the supply was watched");
+		beside[(a - UNIT) / 4] = v;
+		if (a == UNIT + UNIT_ASKED && (beside[UNIT_STATE / 4] & UNIT_ON) == UNIT_ON && !unit_dead) {
+			CHECK((v & 0xff) == 0xff && (v >> 14 & 0x3f) == 1, "asked %x", v);
+			unit_reads = 3;
+		}
+	} else if (a == MAILBOX + APM_INTERRUPT) {
 		CHECK((v & 0xffff) == 0 && (v & (v - 1)) == 0, "interrupt %x", v);
 		apm_works((uint32_t)__builtin_ctz(v) - 16);
 	} else if (a == MAILBOX + ANSWERED) {
 	} else {
 		bool queue = false;
 
-		for (uint32_t i = 1; i < 4; i++) {
+		for (uint32_t i = 0; i < 4; i++) {
 			const uint32_t at = (uint32_t)(a - SRAM);
 
 			queue |= at == QUEUE(i) + 4 || at == QUEUE(i) + 8 || (at >= QUEUE(i) + 0x100 && at < QUEUE(i) + 0x140);
@@ -211,7 +245,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\n");
+		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\n");
 		return 0;
 	}
 	ready();
@@ -321,6 +355,69 @@ main(int argc, char **argv)
 		    cache_state[CACHE_ON] == 1, "on: %u", cache_state[CACHE_ON]);
 		deaf = true;
 		CHECK(cache_ask(CACHE_ON, false, 0) == ~0u, "an answer from nobody");
+	} else if (strcmp(argv[1], "boost") == 0) {
+		static const uint32_t speeds[] = { 3016000, 2730000, 2314000, 2106000, 2002000, 1690000, 1222000, 546000 };
+		struct clock *c = &clocks[2];
+
+		speeds_put(BIG, speeds, 8, 6);
+		speeds_at = speeds_table();
+		speeds_of(&memory, speeds_at, 100);
+		speeds_of(&bus, speeds_at, 100);
+		memory_calm = memory.now;
+		bus_calm = bus.now;
+		speeds_of(c, speeds_at, 100);
+		CHECK(c->khz[c->speeds - 1] == 2002000, "without it: %u", c->khz[c->speeds - 1]);
+		refuses = true;
+		boost_start(c);
+		CHECK(!boost && beside[UNIT_STATE / 4] == 0, "with the supply not watched");
+		refuses = false;
+		unit_dead = true;
+		boost_start(c);
+		CHECK(!boost && (beside[UNIT_STATE / 4] & UNIT_ON) == 0, "with a unit that does not answer");
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2002000, "after that, by message: %u", khz_of[BIG]);
+		unit_dead = false;
+		c->now = 1222000;
+		boost_start(c);
+		speeds_of(c, speeds_at, 100);
+		CHECK(boost && c->now == 1222000 && khz_of[BIG] == 1222000 && (beside[UNIT_STATE / 4] & UNIT_ON) == UNIT_ON, "%u", khz_of[BIG]);
+		CHECK((beside[UNIT_OWN_BOOST / 4] & 3) == 2 && (beside[UNIT_OWN_BOOST / 4] >> 8 & 0x3f) == 4 && beside[UNIT_OWN_STEPS / 4] == 0x0ff00000 &&
+		    beside[UNIT_OWN_STEPS / 4 + 1] == 0xaff00000, "%x %x %x", beside[UNIT_OWN_BOOST / 4], beside[UNIT_OWN_STEPS / 4], beside[UNIT_OWN_STEPS / 4 + 1]);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2002000, "with the memory slow: %u", khz_of[BIG]);
+		memory_look(100, true);
+		boost_look(c);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2730000 && c->now == 2730000 && beside[WATCH_LIMIT / 4] >> 24 == 8, "%u, %x", khz_of[BIG], beside[WATCH_LIMIT / 4]);
+		beside[WATCH_STATE / 4] = WATCH_PULLED;
+		boost_look(c);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2314000 && beside[WATCH_STATE / 4] == 0 && pulled == 1, "too much drawn: %u", khz_of[BIG]);
+		for (int i = 0; i < BOOST_HELD_LOOKS; i++) {
+			boost_look(c);
+		}
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2730000, "and up again: %u", khz_of[BIG]);
+		degrees[0] = 90;
+		boost_look(c);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2002000, "hot: %u", khz_of[BIG]);
+		degrees[0] = 82;
+		boost_look(c);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2002000, "not cool yet: %u", khz_of[BIG]);
+		degrees[0] = 70;
+		boost_look(c);
+		clock_look(c, 100, true);
+		CHECK(khz_of[BIG] == 2730000, "cool: %u", khz_of[BIG]);
+		limit = 40;
+		memory_look(100, true);         /* (the model says so if the memory goes first) */
+		CHECK(khz_of[BIG] == 2002000 && khz_of[MEMORY] == 1014000, "the memory made slow: %u %u", khz_of[BIG], khz_of[MEMORY]);
+		limit = 100;
+		memory_look(100, true);
+		unit_dead = true;
+		clock_look(c, 100, true);
+		CHECK(!boost && khz_of[BIG] == 2002000 && c->now == 2002000, "the unit gone: %u", khz_of[BIG]);
 	} else if (strcmp(argv[1], "bursts") == 0) {
 		struct clock *c = &clocks[2];
 		unsigned fast = 0;
