@@ -1818,8 +1818,9 @@ IOSurfaceRootUserClient::methodCreate(IOExternalMethodArguments * args)
 		static unsigned keysSaid;
 
 		proc_selfname(procname, sizeof(procname));
-		/* what a traced program asks for, key by key (the first few surfaces) */
-		if (gSurfaceTraceOf[0] != 0 && strncmp(procname, gSurfaceTraceOf, strlen(gSurfaceTraceOf)) == 0 && keysSaid++ < 12) {
+		/* what a traced program asks for, key by key (the first few surfaces, and those with rows of its own choosing) */
+		if (gSurfaceTraceOf[0] != 0 && strncmp(procname, gSurfaceTraceOf, strlen(gSurfaceTraceOf)) == 0 &&
+		    (keysSaid++ < 12 || s->info.bytesPerRow % MINISURF_ROW_ALIGN != 0)) {
 			OSCollectionIterator * keys = OSCollectionIterator::withCollection(props);
 			char line[512];
 			size_t used = 0;
