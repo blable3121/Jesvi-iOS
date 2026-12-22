@@ -469,6 +469,113 @@ prof_all_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 }
 
+/*
+ * Boot-arg hakios_waits=NAME: what that process's main thread waits for, each wait of WAITS_MS and more a line in the log
+ * ("wt: AT us, MS ms: PC LR ...", the user stack it went to sleep with), and how long it could have run with every core
+ * taken ("wr: AT us, MS ms"). A turn of 300 ms of SpringBoard's is work for half of it; this is the other half. Looked at
+ * a thousand times a second, and asleep in between.
+ */
+#define WAITS_MS        4
+#define WAITS_FRAMES    22
+static char waits_name[17];
+
+static void
+waits_said(char kind, uint64_t from, uint64_t to, const uint64_t *stack, unsigned frames)
+{
+	char line[460];
+	int at;
+	uint64_t us, ms;
+
+	absolutetime_to_nanoseconds(from, &us);
+	absolutetime_to_nanoseconds(to - from, &ms);
+	us /= NSEC_PER_USEC;
+	ms /= NSEC_PER_MSEC;
+	if (ms < (kind == 't' ? WAITS_MS : 2)) {
+		return;
+	}
+	at = snprintf(line, sizeof(line), "w%c: %llu us, %llu ms:", kind, us, ms);
+	for (unsigned i = 0; i < frames && at < (int)sizeof(line) - 16; i++) {
+		at += snprintf(line + at, sizeof(line) - (size_t)at, " %llx", stack[i] & 0x0000ffffffffffffull);
+	}
+	hakios_tl("%s\n", line);
+}
+
+static unsigned
+waits_stack(thread_t thread, uint64_t *stack)
+{
+	const arm_saved_state_t *state = get_user_regs(thread);
+	vm_map_t map = get_task_map_reference(prof_task);
+	unsigned count = 0;
+
+	if (map == VM_MAP_NULL) {
+		return 0;
+	}
+	if (state != NULL && is_saved_state64(state)) {
+		uint64_t frame[2], fp = get_saved_state_fp(state);
+
+		stack[count++] = get_saved_state_pc(state);
+		stack[count++] = get_saved_state_lr(state);
+		while (count < WAITS_FRAMES && fp != 0 && (fp & 7) == 0 && vm_map_read_user(map, fp, frame, sizeof(frame)) == KERN_SUCCESS) {
+			stack[count++] = frame[1];
+			if (frame[0] <= fp) {
+				break;
+			}
+			fp = frame[0];
+		}
+	}
+	vm_map_deallocate(map);
+	return count;
+}
+
+static void
+waits_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	uint64_t stack[WAITS_FRAMES], since = 0, ready_since = 0;
+	uint32_t wait_switch = 0;
+	unsigned frames = 0;
+
+	for (uint64_t tick = 1;; tick++) {
+		bool on = false;
+		int state;
+
+		delay_for_interval(1, NSEC_PER_MSEC);
+		if (prof_task == TASK_NULL || !prof_task->active || prof_main == THREAD_NULL) {
+			if (tick % 1000 == 0) {
+				if (prof_task != TASK_NULL) {
+					task_deallocate(prof_task);
+				}
+				since = ready_since = 0;
+				prof_task = prof_find();
+				if (prof_task != TASK_NULL) {
+					prof_images(prof_task);
+				}
+			}
+			continue;
+		}
+		state = prof_main->state;
+		for (int cpu = 0; cpu < PROF_CPUS && cpu <= ml_get_max_cpu_number(); cpu++) {
+			cpu_data_t *cd = cpu_datap(cpu);
+
+			on |= cd != NULL && cd->cpu_active_thread == prof_main;
+		}
+		if (since != 0 && (on || !(state & TH_WAIT) || prof_main->c_switch != wait_switch)) {
+			waits_said('t', since, mach_absolute_time(), stack, frames);
+			since = 0;
+		}
+		if (ready_since != 0 && (on || !(state & TH_RUN))) {
+			waits_said('r', ready_since, mach_absolute_time(), NULL, 0);
+			ready_since = 0;
+		}
+		if (!on && (state & TH_WAIT) && !(state & TH_RUN) && since == 0) {
+			since = mach_absolute_time();
+			wait_switch = prof_main->c_switch;
+			frames = waits_stack(prof_main, stack);
+		} else if (!on && (state & TH_RUN) && ready_since == 0) {
+			ready_since = mach_absolute_time();
+		}
+	}
+}
+
 void hakios_prof_start(void);
 
 void
@@ -476,6 +583,13 @@ hakios_prof_start(void)
 {
 	thread_t thread;
 
+	if (PE_parse_boot_arg_str("hakios_waits", waits_name, sizeof(waits_name)) && waits_name[0] != 0) {
+		strlcpy(prof_name, waits_name, sizeof(prof_name));
+		if (kernel_thread_start_priority(waits_thread, NULL, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
+		return;
+	}
 	if (!PE_parse_boot_arg_str("hakios_prof", prof_name, sizeof(prof_name)) || prof_name[0] == 0) {
 		return;
 	}
