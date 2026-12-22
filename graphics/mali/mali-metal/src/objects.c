@@ -415,6 +415,9 @@ struct NmbCommandBuffer {
    /* P10b: made, committed, scheduled (before its scheduled handlers); the gap since the device's last commit with
     * passes; what the encoding thread's driver calls cost; the time a thread waited for it to be scheduled (cb->lock) */
    double t_new, t_commit, t_sched, interval, wait, sync_ms;
+   double flow_ms; /* how long the submit thread held it for the ones before it, how many, and why (MM_WAIT_SAY) */
+   unsigned flow_n;
+   bool flow_synced;
    struct mo_costs costs;
    uint64_t status; /* MTLCommandBufferStatus */
    char error[160];
@@ -5651,11 +5654,14 @@ mo_submit_thread(void *arg)
       if (synced ? q->in_complete > 0 : q->in_complete >= MO_MAX_INFLIGHT_CBS) {
          q->flow_wait = true;
          q->flow_synced = synced;
+         cb->flow_n = q->in_complete;
+         cb->flow_synced = synced;
          mo_state(q, MO_ROLE_SUBMIT, MO_FLOW_WAIT, cb->ticket);
          while (synced ? q->in_complete > 0 : q->in_complete >= MO_MAX_INFLIGHT_CBS)
             pthread_cond_wait(&q->idle_cond, &q->lock);
          q->flow_wait = false;
       }
+      cb->flow_ms = (mo_now() - flow_t0) * 1e3;
       pthread_mutex_unlock(&q->lock);
       mo_tls_ticket = cb->ticket;
       mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
@@ -6033,10 +6039,22 @@ mmd_command_buffer_wait_scheduled(NmbCommandBuffer *cb)
    /* until its scheduled handlers have run (on the submit thread), as Metal's does */
    const double t0 = mo_now();
    mo_wait_watched(cb, MO_SCHEDULED);
-   const double waited = (mo_now() - t0) * 1e3;
+   const double t1 = mo_now(), waited = (t1 - t0) * 1e3;
    pthread_mutex_lock(&cb->lock);
    cb->wait += waited;
    pthread_mutex_unlock(&cb->lock);
+   /* MM_WAIT_SAY=MS: what a wait longer than that was for */
+   static int said = -1;
+   int say = __atomic_load_n(&said, __ATOMIC_RELAXED);
+   if (say < 0)
+      __atomic_store_n(&said, say = (int)mm_env_uint("MM_WAIT_SAY", 0, 60000), __ATOMIC_RELAXED);
+   if (say && waited >= say)
+      mm_log("tl: m waited %.1f ms at %llu for %llu: before the submit thread %.1f, held %.1f by %u%s, sync %.1f, submits %.1f; "
+             "%u passes, %u blits, %u events, signals after %d",
+             waited, (unsigned long long)(t1 * 1e6), (unsigned long long)cb->ticket,
+             (cb->gpu_start - cb->t_commit) * 1e3 - cb->flow_ms, cb->flow_ms, cb->flow_n, cb->flow_synced ? " (synced)" : "",
+             cb->sync_ms, (cb->t_sched - cb->gpu_start) * 1e3 - cb->sync_ms, cb->nr_passes, cb->nr_blits, cb->nr_event_ops,
+             cb->signals_after);
    return true;
 }
 

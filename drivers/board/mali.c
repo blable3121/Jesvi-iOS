@@ -46,6 +46,7 @@
 
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
+extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 extern void hakios_display_poll_settle(void);           /* (iokit/MiniIOMobileFramebuffer.cpp: what is on the panel, looked at) */
 
 /* ---- registers ---------------------------------------------------------------------------------------------- */
@@ -1125,7 +1126,7 @@ mali_loop(void)
 
 /*
  * gpu_log=1: every second in which the GPU ran, how long each slot was at work and the chains that took the longest: whose,
- * the picture's size, its draws, L: what was there read first.
+ * the picture's size, its draws, L: what was there read first. gpu_log=MS (2 or more): each chain that took that long, too.
  */
 static void
 log_loop(void)
@@ -1151,6 +1152,9 @@ log_loop(void)
 
 			busy[r.slot] += r.us;
 			count[r.slot]++;
+			if (gpu_log > 1 && r.us >= gpu_log * 1000) {
+				hakios_tl("tl: j %s%u %u at %llu %s\n", r.slot == FRAGMENT ? "p" : "v", r.pass, r.us, (unsigned long long)r.began, r.name);
+			}
 			for (i = kept; i > 0 && most[i - 1].us < r.us; i--) {
 				if (i < sizeof(most) / sizeof(most[0])) {
 					most[i] = most[i - 1];
