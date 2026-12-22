@@ -71,6 +71,85 @@ prof_count(uint64_t pc)
 }
 
 /*
+ * Boot-arg hakios_prof_chains=1 beside hakios_prof=NAME: every function a sample's thread is inside of is counted, not
+ * only the innermost, once a sample ("dprof: i ADDRESS COUNT", return addresses): what a whole piece of work costs. The
+ * user stack is read by its physical pages, as nothing may fault in an interrupt; it ends where one is not there.
+ */
+#define CHAIN_SLOTS     32768u
+#define CHAIN_LINES     900
+#define CHAIN_FRAMES    96
+static struct {
+	uint64_t pc;
+	uint32_t count;
+} *chain_pcs;
+extern pmap_paddr_t pmap_find_pa(pmap_t map, addr64_t va);
+
+static uint64_t
+chain_word(pmap_t pmap, uint64_t va)
+{
+	const pmap_paddr_t pa = (va & 7) == 0 && va != 0 ? pmap_find_pa(pmap, va) : 0;
+
+	return pa != 0 ? ml_phys_read_double_64(pa) : 0;
+}
+
+static void
+chain_count(const arm_saved_state_t *st)
+{
+	const pmap_t pmap = get_task_pmap(prof_task);
+	uint64_t seen[CHAIN_FRAMES], fp = get_saved_state_fp(st) & 0x0000ffffffffffffull;
+	unsigned count = 0;
+
+	seen[count++] = get_saved_state_pc(st) & 0x0000ffffffffffffull;
+	while (count < CHAIN_FRAMES) {
+		const uint64_t up = chain_word(pmap, fp) & 0x0000ffffffffffffull, pc = chain_word(pmap, fp + 8) & 0x0000ffffffffffffull;
+		bool again = pc == 0;
+
+		for (unsigned i = 0; i < count && !again; i++) {
+			again = seen[i] == pc;
+		}
+		if (!again) {
+			seen[count++] = pc;
+		}
+		if (pc == 0 || up <= fp) {
+			break;
+		}
+		fp = up;
+	}
+	lck_spin_lock(&prof_lock);
+	for (unsigned n = 0; n < count; n++) {
+		uint32_t h = (uint32_t)((seen[n] >> 2) * 2654435761u);
+
+		for (uint32_t i = 0; i < 16; i++) {
+			uint32_t k = (h + i) % CHAIN_SLOTS;
+
+			if (chain_pcs[k].pc == seen[n] || chain_pcs[k].pc == 0) {
+				chain_pcs[k].pc = seen[n];
+				chain_pcs[k].count++;
+				break;
+			}
+		}
+	}
+	lck_spin_unlock(&prof_lock);
+}
+
+/* (only what was in a sample of every hundred: the lines are many) */
+static void
+chain_report(void)
+{
+	uint32_t least = 4, said = 0;
+
+	for (uint32_t k = 0; k < CHAIN_SLOTS && said < CHAIN_LINES; k++) {
+		if (chain_pcs[k].count >= least) {
+			hakios_tl("dprof: i %#llx %u\n", chain_pcs[k].pc, chain_pcs[k].count);
+			if (++said % 64 == 0) {
+				delay_for_interval(2, NSEC_PER_MSEC);   /* (the log's reader) */
+			}
+		}
+		chain_pcs[k].pc = chain_pcs[k].count = 0;
+	}
+}
+
+/*
  * Boot-arg hakios_pmu=1 (or 2) beside hakios_prof=NAME: the core's own counters (the ARMv8 PMU, as Linux's perf reads
  * them) read at each sample as well, and what they counted since the last sample of the same CPU added to the thread
  * found there both times -- when it has not been switched out between them (its c_switch the same) and the samples are
@@ -227,6 +306,9 @@ prof_sample_cpu(void *arg __unused)
 		/* ... and who called the leaf it is in (its return address, LR): marked 2 */
 		prof_count((get_saved_state_lr(st) & 0x0000fffffffffffcull) | 2);
 		prof_user++;
+		if (chain_pcs != NULL) {
+			chain_count(st);
+		}
 	} else {
 		prof_count(get_saved_state_pc(st) | 1);                         /* (odd: a kernel PC) */
 		/* ... and its caller's return address, marked 3: a leaf's own PC (current_thread(), a lock's
@@ -360,6 +442,10 @@ prof_thread(__unused void *arg, __unused wait_result_t wr)
 	secs = MAX(secs, 1);    /* (0 would be a division by zero below, as a product that wrapped to 0 in 32 bits) */
 	PE_parse_boot_argn("hakios_pmu", &pmu_set, sizeof(pmu_set));
 	PE_parse_boot_argn("hakios_prof_main", &prof_main_only, sizeof(prof_main_only));
+	uint32_t chains = 0;
+	if (PE_parse_boot_argn("hakios_prof_chains", &chains, sizeof(chains)) && chains != 0) {
+		chain_pcs = kalloc_data(CHAIN_SLOTS * sizeof(chain_pcs[0]), Z_WAITOK | Z_ZERO);
+	}
 	for (uint64_t tick = 1;; tick++) {
 		delay(1000);
 		if (prof_task == TASK_NULL || !prof_task->active) {
@@ -383,6 +469,9 @@ prof_thread(__unused void *arg, __unused wait_result_t wr)
 		if (tick % (secs * 1000ull) == 0) {
 			prof_images(prof_task);
 			prof_report();
+			if (chain_pcs != NULL) {
+				chain_report();
+			}
 			if (pmu_set != 0) {
 				pmu_report();
 			}
