@@ -2,7 +2,7 @@
  * The clocks of an Exynos 990: its three groups of cores and its GPU, by their load, and lower while the chip or the
  * phone is hot (boot-arg clocks=0: left as S-Boot set them; clocks_max=PERCENT of the fastest there is, 85 by default).
  * And what stands between all of them and their work: the memory's clock with its bus's (clocks_memory=0: left as they
- * were), and the system cache before the memory (system_cache=0: likewise). The big cores past 2002 MHz: clocks_boost=1.
+ * were), and the system cache before the memory (system_cache=0: likewise). The big cores no faster than 2002 MHz: clocks_boost=0.
  *
  * The clocks and their voltages belong to a small processor of the SoC's own, the APM. It is asked through queues in its
  * SRAM -- a message of four words into a channel's queue, the queue's end moved on, a mailbox interrupt -- and answers in
@@ -267,7 +267,7 @@ speeds_table(void)
 }
 
 /*
- * The big cores past 2002 MHz: boot-arg clocks_boost=1. Not asked of the APM in a message but of a unit beside the two
+ * The big cores past 2002 MHz (boot-arg clocks_boost=0: not). Not asked of the APM in a message but of a unit beside the two
  * cores, which passes it on and says when it is so ("hiu", its own boosting switched off here as in the c2s's device tree);
  * and not before their supply is watched: the power chip pulls a line when they draw more than it can give, and a second
  * unit beside them halves their clock while it does ("ocp"; Samsung holds them at 2002 without it). How much that is, 0x80
@@ -844,7 +844,7 @@ hakios_exynos_clock_init(void)
 {
 	const struct hakios_board *board = hakios_board();
 	const ml_topology_info_t *topology = ml_get_topology_info();
-	uint32_t on = 1, percent = 85, with_memory = 1, with_cache = 1, with_boost = 0, table, m[4] = { 0, HEAT_INIT, 0, 0 };
+	uint32_t on = 1, percent = 85, with_memory = 1, with_cache = 1, with_boost = 1, table, m[4] = { 0, HEAT_INIT, 0, 0 };
 	thread_t thread;
 
 	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
