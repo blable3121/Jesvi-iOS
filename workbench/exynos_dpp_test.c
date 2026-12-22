@@ -13,9 +13,12 @@
 #define HAKIOS_MMIO_TEST 1
 #define __builtin_arm_dsb(kind)                 ((void)(kind))
 void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
+#define ROOM_PHYS       0x8c0001000ull          /* (as on the phone: a page's alignment, not the table's) */
 #define TABLE_PHYS      0x8c0004000ull
-uint64_t kvtophys(vm_offset_t va __unused) { return TABLE_PHYS; }
+static vm_offset_t room_at(void);
+uint64_t kvtophys(vm_offset_t va) { return ROOM_PHYS + (va - room_at()); }
 #include "board/exynos_dpp.c"
+static vm_offset_t room_at(void) { return (vm_offset_t)room; }
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -143,7 +146,11 @@ frames_above_4_gb(void)
 	*reg(UNIT + U_CAN) = U_CAN_MORE;
 	*reg(UNIT + U_CAN_1) = U_HAS_VM | 4u << 4;
 	CHECK(!hakios_exynos_scan_reach(frame + 0x4000, 0x5c4000) && writes == 0);
+	*reg(UNIT + U_FAULTS) = 2;                      /* on, it does not find the framebuffer: off again, as it was */
+	CHECK(!hakios_exynos_scan_reach(frame, 0x5c4000) && *reg(UNIT + U_CTRL) == U_OFF && *reg(UNIT + U_CTRL_VM) == U_OFF);
+	*reg(UNIT + U_FAULTS) = 0;
 	CHECK(hakios_exynos_scan_reach(frame, 0x5c4000) && hakios_exynos_scan_reach(second, 0x1200000));
+	CHECK(kvtophys((vm_offset_t)table) == TABLE_PHYS && table + ENTRIES <= room + 2 * ENTRIES);
 	CHECK(*reg(UNIT + U_CTRL) == U_ON && *reg(UNIT + U_CTRL_VM) == U_ON);
 	CHECK(*reg(UNIT + U_VM + U_TABLE) == TABLE_PHYS >> 12 && *reg(UNIT + U_VM + U_FORGET) == 1);
 	CHECK(*reg(UNIT + U_TLB(0, 4)) == 0x0a && *reg(UNIT + U_TLB(2, 4)) == 0xaa && *reg(UNIT + U_TLB(2, 8)) == 0x10100);

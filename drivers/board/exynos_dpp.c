@@ -100,7 +100,9 @@ static uint64_t firmware;                               /* the framebuffer S-Boo
 static uint32_t panel_w, panel_h, window, firmware_channel;
 static uint32_t shown_w, shown_h, shown_pixels, shown_light;
 
-static uint32_t table[4096] __attribute__((aligned(16384)));
+#define ENTRIES                 4096u
+static uint32_t room[2 * ENTRIES] __attribute__((aligned(4096)));       /* (what is asked of the linker beyond a page, it does not do) */
+static uint32_t *table;                                 /* in it, at a whole 16 KB of the memory, as the unit wants it */
 static vm_offset_t unit;
 static uint32_t unit_vm, reached = REACH;               /* where the VM's registers are; the next free megabyte */
 static struct { uint64_t phys, length; uint32_t at; } range[8];
@@ -219,6 +221,15 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 	return true;
 }
 
+static void
+unit_off(vm_offset_t u)
+{
+	if (unit_vm != 0) {
+		wr(u + U_CTRL_VM, U_OFF);
+	}
+	wr(u + U_CTRL, U_OFF);
+}
+
 /* The unit switched on, with the firmware's framebuffer (on the panel as this happens) where it was. */
 static bool
 unit_start(void)
@@ -234,10 +245,11 @@ unit_start(void)
 	if ((can & U_CAN_MORE) == 0 || firmware + whole > 1ull << 32 || (firmware & (MEGABYTE - 1)) != 0) {
 		return false;
 	}
+	table = room + ((0x4000 - (kvtophys((vm_offset_t)room) & 0x3fff)) & 0x3fff) / sizeof(room[0]);
 	for (uint64_t at = 0; at < whole; at += MEGABYTE) {
 		table[(firmware + at) / MEGABYTE] = SECTION(firmware + at);
 	}
-	FlushPoC_DcacheRegion((vm_offset_t)table, sizeof(table));
+	FlushPoC_DcacheRegion((vm_offset_t)table, ENTRIES * sizeof(table[0]));
 	__builtin_arm_dsb(0xf);
 	unit_vm = (can_1 & U_HAS_VM) != 0 ? U_VM : 0;
 	if ((can_1 & U_NO_BLOCK) == 0) {
@@ -261,14 +273,15 @@ unit_start(void)
 	if (unit_vm != 0) {
 		wr(u + U_CTRL_VM, U_ON);
 	}
-	unit = u;
-	for (unsigned look = 0; look < 3; look++) {     /* (the panel is being shown: right away, and two refreshes on) */
-		delay(look == 0 ? 10 : 17000);
-		hakios_say("scan: the memory unit on, look %u: faults %x, at %x (%x); table %x of %llx, there %x\n", look, rd(u + U_FAULTS),
-		    rd(u + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT)), rd(u + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT) + 4),
-		    rd(u + unit_vm + U_TABLE), (unsigned long long)kvtophys((vm_offset_t)table), table[firmware / MEGABYTE]);
+	delay(34000);                                   /* (two refreshes of the panel, out of the firmware's framebuffer) */
+	if (rd(u + U_FAULTS) != 0) {
+		hakios_say("scan: the memory unit does not find the framebuffer: fault %x at %x, table at %llx: off again\n", rd(u + U_FAULTS),
+		    rd(u + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT)), (unsigned long long)kvtophys((vm_offset_t)table));
+		unit_off(u);
 		wr(u + U_FAULTS_SEEN, rd(u + U_FAULTS));
+		return false;
 	}
+	unit = u;
 	return true;
 }
 
@@ -317,10 +330,7 @@ hakios_exynos_scan_stop(void)
 		delay(100);
 	}
 	delay(17000);                                   /* (the frame it was taken in, fetched to its end) */
-	if (unit_vm != 0) {
-		wr(unit + U_CTRL_VM, U_OFF);
-	}
-	wr(unit + U_CTRL, U_OFF);
+	unit_off(unit);
 	unit = 0;
 }
 
