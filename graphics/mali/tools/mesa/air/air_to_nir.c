@@ -7702,7 +7702,7 @@ interface_read:
    }
 
    if (options && (options->require_function_constants || options->num_fc_values)) {
-      bool progress;
+      bool progress, tidy = options->fold_through_scratch && c.nir->scratch_size;
       unsigned rounds = 0;
       do {
          progress = false;
@@ -7727,6 +7727,21 @@ interface_read:
          if (!progress && options->fold_through_scratch && c.nir->scratch_size) {
             NIR_PASS(progress, c.nir, nir_lower_scratch_to_var);
             NIR_PASS(progress, c.nir, nir_lower_undef_to_zero, NULL);
+            tidy = false;
+         } else if (!progress && tidy && !c.nir->scratch_size) {
+            /* fold_scratch left it nothing to do: the tidying that pass ends with is worth having all the same (a
+             * twentieth of the instructions of a glass background), and costs little on what is left by now */
+            tidy = false;
+            bool more;
+            do {
+               more = false;
+               NIR_PASS(more, c.nir, nir_opt_constant_folding);
+               NIR_PASS(more, c.nir, nir_opt_algebraic);
+               NIR_PASS(more, c.nir, nir_opt_copy_prop);
+               NIR_PASS(more, c.nir, nir_opt_cse);
+               NIR_PASS(more, c.nir, nir_opt_dce);
+               progress |= more;
+            } while (more);
          }
       } while (progress && ++rounds < 16);
       nir_shader_gather_info(c.nir, nir_shader_get_entrypoint(c.nir));
