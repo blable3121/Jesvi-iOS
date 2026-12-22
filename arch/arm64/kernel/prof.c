@@ -91,6 +91,7 @@ static struct {
 } pmu_last[PROF_CPUS];
 static struct {
 	uint64_t tid, cycBig, cycSmall, ev[6], samples;
+	uint32_t kcycOf[PROF_CPUS], kinstOf[PROF_CPUS];         /* thousands, by core: one kind's caches are not another's */
 } pmu_threads[PMU_THREADS];
 
 static void
@@ -156,6 +157,8 @@ pmu_sample(thread_t th, int cpu, bool big)
 				for (unsigned k = 0; k < 6; k++) {
 					pmu_threads[i].ev[k] += (uint32_t)(ev[k] - pmu_last[cpu].ev[k]);   /* (32-bit counters) */
 				}
+				pmu_threads[i].kcycOf[cpu] += (uint32_t)((cyc - pmu_last[cpu].cyc) / 1000);
+				pmu_threads[i].kinstOf[cpu] += (uint32_t)(ev[0] - pmu_last[cpu].ev[0]) / 1000;
 				pmu_threads[i].samples++;
 				break;
 			}
@@ -196,6 +199,10 @@ pmu_report(void)
 		    names[set][4], set == 0 ? pmu_threads[i].ev[4] * 1000 / (cyc ? cyc : 1) : pmu_threads[i].ev[4] * 1000 / inst,
 		    names[set][5], set == 0 ? pmu_threads[i].ev[5] * 1000 / (cyc ? cyc : 1) : pmu_threads[i].ev[5] * 1000 / inst,
 		    set == 0 ? " (stalls per 1000 cycles)" : "", pmu_threads[i].samples);
+#define ON(n)   pmu_threads[i].kcycOf[n] / 1000, pmu_threads[i].kinstOf[n] / 1000
+		hakios_tl("dpmu: tid %llu by core, Mcycles/Minst: %u/%u %u/%u %u/%u %u/%u %u/%u %u/%u %u/%u %u/%u\n", pmu_threads[i].tid, ON(0),
+		    ON(1), ON(2), ON(3), ON(4), ON(5), ON(6), ON(7));
+#undef ON
 	}
 	bzero(pmu_threads, sizeof(pmu_threads));
 	lck_spin_unlock(&prof_lock);
