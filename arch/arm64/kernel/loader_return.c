@@ -46,6 +46,7 @@ extern void gic_v3_irq_cpu_shutdown(void);
 void loader_log_putc(char c);
 void loader_return(void);
 extern void hakios_adreno_quiesce(void);
+extern void hakios_mali_quiesce(void);
 extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
 extern void hakios_wifi_stop(void);
@@ -658,6 +659,7 @@ loader_return(void)
 	quiescing = true;
 	hakios_bt_uart_quiesce();     /* Bluetooth enable low and its power/clock votes dropped */
 	hakios_ufs_quiesce();          /* this kernel's requests to the storage done, UEFI's list as it was, for the log */
+	hakios_mali_quiesce();         /* (the same for an Exynos phone's) */
 	hakios_adreno_quiesce();       /* the GPU block, if it was started, has tables in memory that is about to be reused */
 	hakios_wifi_quiesce();         /* the Wi-Fi DSP, if it still runs (a panic), is not left to itself */
 	hakios_bt_wcn6750_quiesce();   /* the WCN6750 (board/bt_wcn6750.c) held in reset, its UART stopped */

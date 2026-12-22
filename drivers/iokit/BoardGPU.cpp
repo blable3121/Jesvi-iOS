@@ -54,6 +54,7 @@ extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 
 extern "C" {
 /* bsd/dev/board/adreno.c ("the GPU kept on"; declared in bsd/sys/board/input.h, which is not seen from here) */
+bool HakiosMaliDrawn(uint32_t ticket, uint64_t milliseconds);   /* BoardMali.cpp */
 bool hakios_gpu_ready(void);
 bool hakios_gpu_parameter(uint32_t which, uint64_t * value);
 uint64_t hakios_gpu_address(uint64_t size);
@@ -452,7 +453,10 @@ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 	uint32_t fence = surface->drawn;
 	bool done = true;
 
-	if (fence != 0 && gGPULock != NULL) {
+	if (gGPULock == NULL) {
+		return HakiosMaliDrawn(fence, milliseconds);    /* (a phone with a Mali: this one's service was never started) */
+	}
+	if (fence != 0) {
 		IOLockLock(gGPULock);
 		done = !hakios_gpu_ready() || gpuWait(fence, milliseconds);
 		IOLockUnlock(gGPULock);

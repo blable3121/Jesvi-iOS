@@ -232,6 +232,13 @@ config ADRENO_A6XX
 	  The GPU's clocks, GMU, zap shader and rings, and the service Darwin's Metal stand-in draws through
 	  (board/adreno.c, the board's "gpu-a660", gpu=1).
 
+config MALI_G77
+	bool "Mali-G77 GPU (Exynos 990)"
+	default y
+	help
+	  The GPU's power, page tables and job slots, an address space and a queue of passes for each program
+	  (board/mali.c, mali=1), and the service programs draw through (iokit/Kernel/BoardMali.cpp).
+
 config WIFI_WCN6750
 	bool "WCN6750 Wi-Fi on the SoC's Wi-Fi DSP"
 	default y

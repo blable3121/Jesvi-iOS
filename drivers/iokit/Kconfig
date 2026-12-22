@@ -17,6 +17,11 @@ config IOKIT_GPU
 	  The GPU for user space, as Mesa's freedreno speaks to Linux's msm driver (BoardGPU.cpp): there when the GPU's
 	  driver is.
 
+config IOKIT_MALI
+	def_bool MALI_G77
+	help
+	  The Mali GPU for user space (BoardMali.cpp, include/board/mali.h): there when the GPU's driver is.
+
 config IOKIT_BLUETOOTH
 	def_bool BT_WCN_UART || BT_WCN6750
 	help

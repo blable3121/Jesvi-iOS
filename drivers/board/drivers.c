@@ -30,6 +30,7 @@ extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
+extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
 extern void hakios_usb_init(void);              /* bsd/dev/board/dwc3.c */
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
@@ -126,6 +127,9 @@ hakios_drivers_init(void)
 	hakios_net_init();             /* en0, if something carries its frames */
 	if (CONFIG_ADRENO_A6XX) {
 		hakios_adreno_init();  /* boot-arg adreno=N: the GPU */
+	}
+	if (CONFIG_MALI_G77 && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
+		hakios_mali_init();  /* boot-arg mali=1: an Exynos phone's */
 	}
 	if (CONFIG_BACKLIGHT) {
 		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
