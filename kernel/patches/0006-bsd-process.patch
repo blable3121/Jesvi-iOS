@@ -1507,6 +1507,37 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
  	/*
  	 * We first evaluate policies that may deny the granting of
  	 * privilege unilaterally.
+diff --git a/bsd/kern/kern_resource.c b/bsd/kern/kern_resource.c
+--- a/bsd/kern/kern_resource.c
++++ b/bsd/kern/kern_resource.c
+@@ -1081,6 +1081,15 @@ out:
+ /* Boot arg to allow RunningBoard-managed processes to be mitigated */
+ static TUNABLE(bool, allow_managed_mitigation, "allow_managed_mitigation", false);
+ 
++/*
++ * thread_limit_ignored=PERCENT: a thread that asks to be put to sleep once it has used this much of a core, or
++ * more, of its interval is not (default 90; 100: Apple's own behaviour). BaseBoard asks it, 90 % of 30 ms, for the
++ * main thread of the home screen and the window server's threads, so that one that loops cannot keep the others
++ * from the core: every 27 ms of work was followed by up to 3 ms of sleep, in the middle of an app's opening. With
++ * more cores than such threads nothing is kept from running.
++ */
++static TUNABLE(uint32_t, thread_limit_ignored, "thread_limit_ignored", 90);
++
+ static int
+ proc_set_runaway_mitigation(proc_t targetp, int priority)
+ {
+@@ -3569,6 +3578,11 @@ proc_rlimit_control(__unused struct proc *p, struct proc_rlimit_control_args *ua
+ 
+ 		ns_refill = ((uint64_t)ms_refill) * NSEC_PER_MSEC;
+ 
++		if (percent >= thread_limit_ignored) {
++			error = 0;
++			break;
++		}
++
+ 		error = mach_to_bsd_rv(thread_set_cpulimit(THREAD_CPULIMIT_BLOCK, percent, ns_refill));
+ 		break;
+ 
 diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c

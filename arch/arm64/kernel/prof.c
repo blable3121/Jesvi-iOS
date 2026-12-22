@@ -27,7 +27,6 @@
 #include <string.h>
 
 extern char *proc_name_address(void *p);
-extern int proc_selfpid(void);
 extern lck_mtx_t tasks_threads_lock;
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 extern kern_return_t cpu_xcall(int cpu_number, broadcastFunc func, void *param);
@@ -764,32 +763,6 @@ slow_kernel_stack(thread_t thread, uint64_t *stack)
 		fp = (vm_offset_t)frame[0];
 	}
 	return count;
-}
-
-/*
- * A task or a thread is made to sleep once it has used LIMIT of the processor in PERIOD (osfmk/kern/ledger.c,
- * ledger_set_blocking()): who, by whom, from where. The home screen's main thread lost a tenth of its time to one.
- */
-void hakios_ledger_blocks(uint64_t limit, uint64_t period);
-
-void
-hakios_ledger_blocks(uint64_t limit, uint64_t period)
-{
-	const thread_t th = current_thread();
-	uint64_t stack[WAITS_FRAMES], limit_ns, period_ns;
-	const unsigned frames = get_threadtask(th) != kernel_task ? waits_stack(th, stack) : 0;
-	char line[250];
-	int at;
-
-	absolutetime_to_nanoseconds(limit, &limit_ns);
-	absolutetime_to_nanoseconds(period, &period_ns);
-	at = snprintf(line, sizeof(line), "cpulimit: %s %llu, thread %llu: %llu us of %llu; from %llx %llx:", proc_name_address(get_bsdtask_info(current_task())),
-	    (uint64_t)(uint32_t)proc_selfpid(), thread_tid(th), limit_ns / 1000, period_ns / 1000,
-	    (uint64_t)VM_KERNEL_STRIP_PTR(__builtin_return_address(0)), (uint64_t)VM_KERNEL_STRIP_PTR(__builtin_return_address(1)));
-	for (unsigned f = 0; f < frames && at < (int)sizeof(line) - 14; f++) {
-		at += snprintf(line + at, sizeof(line) - (size_t)at, " %llx", stack[f]);
-	}
-	hakios_tl("%s\n", line);
 }
 
 static void
