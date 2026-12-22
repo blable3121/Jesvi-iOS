@@ -2654,6 +2654,7 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg);
 // and feature tables from a hardware profile (`featureProfile`, `indirectArgumentBufferCapabilities`, a table of Apple GPUs) that this device
 // has not got: running them would claim an Apple GPU's capabilities. They are empty here, so a limit or feature the runtime measured is answered
 // by this file's own answers (installAnswers) and any other stays the base class's neutral 0/NO. Nothing is claimed that nothing measured.
+// (The table of limits is filled with the same answers: fillLimits.)
 - (NSUInteger)featureProfile {return 0;}
 - (void)initLimits {}
 - (void)initFeatureQueries {}
@@ -3264,6 +3265,47 @@ static void installAnswers(Class cls) {
  }
 }
 
+// The base class's table of limits (-limits: a pointer to the struct, which this iOS's frameworks read by themselves), field by field: its instance
+// variable's type encoding holds their names. The driver's answer of that name, or what is listed here; a field nobody answers stays 0, as in initLimits.
+// (Photos: its texture converter takes maxTextureWidth2D and maxTextureHeight2D out of it, and ends by an exception when a picture must fit into 0 x 0.)
+static uint64_t limitNamed(const std::string &name,bool &known) {
+ static const struct {const char *name;uint64_t value;} more[]={
+  {"maxVertexAttributes",31},{"maxVertexInlineDataSize",4096},{"maxFragmentInlineDataSize",4096},{"maxComputeInlineDataSize",4096},
+  {"maxComputeLocalMemorySizes",31},{"maxFunctionConstantIndices",65536},{"maxTextureWidth1D",16384},{"maxTextureWidth3D",2048},{"maxTextureHeight3D",2048},
+  {"maxTextureDepth3D",2048},{"minBufferNoCopyAlignmentBytes",16384},{"maxLineWidth",1},{"maxPointSize",1024},{"maxVertexAmplificationFactor",1},
+ };
+ known=true;
+ if(name=="maxBufferLength")return nmb_device_max_buffer_length(gDevice);
+ auto answer=gAnswers.find(sel_registerName(name.c_str()));
+ if(answer!=gAnswers.end())return answer->second;
+ for(const auto &m:more)if(name==m.name)return m.value;
+ known=false;return 0;
+}
+static void fillLimits(id device,Class base) {
+ unsigned count=0;Ivar *ivars=class_copyIvarList(base,&count);
+ for(unsigned i=0;i<count;i++) {
+  const char *type=ivar_getTypeEncoding(ivars[i]);if(!type || !strstr(type,"\"maxTextureWidth2D\"I"))continue;
+  char *at=(char *)(__bridge void *)device+ivar_getOffset(ivars[i]);size_t offset=0;unsigned filled=0;
+  for(const char *q=strchr(type,'"');q;) {
+   const char *end=strchr(q+1,'"');if(!end)break;
+   const std::string name(q+1,(size_t)(end-q-1));const char kind=end[1];
+   const size_t size=kind=='I'||kind=='i'||kind=='f'?4:kind=='Q'||kind=='q'?8:0;
+   if(!size){NBLOG(@"native-metal: the limits end at %s, of type %c",name.c_str(),kind);break;}
+   offset=(offset+size-1)&~(size-1);
+   bool known=false;const uint64_t value=limitNamed(name,known);
+   if(known) {
+    if(kind=='f'){const float f=(float)value;memcpy(at+offset,&f,4);}
+    else if(size==4){const uint32_t v=value>UINT32_MAX?UINT32_MAX:(uint32_t)value;memcpy(at+offset,&v,4);}
+    else memcpy(at+offset,&value,8);
+    filled++;
+   }
+   offset+=size;q=end[2]=='"'?end+2:nullptr;
+  }
+  NBLOG(@"native-metal: %u of the base class's limits filled (%zu bytes)",filled,offset);
+ }
+ free(ivars);
+}
+
 extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
  if(gDeviceObject)return gDeviceObject;
  gMissing=missing;gInFlight=[NSMutableSet set];
@@ -3337,7 +3379,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  sweetFetchShadowEncoderInstall();
  sweetFetchShadowInstall();
  sweetDrawNoteInstall();
- gDeviceObject=[cls new];
+ gDeviceObject=[cls new];fillLimits(gDeviceObject,base);
  return gDeviceObject;
 }
 

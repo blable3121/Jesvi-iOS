@@ -7215,6 +7215,125 @@ device_writes_from_ir(nir_shader *nir, struct air_shader_info *info)
    }
 }
 
+/* The scratch's bytes a function only ever writes one constant to, read back as that constant; and the writes of bytes
+ * nobody reads, gone.
+ *
+ * A pipeline's function constants reach most of the code they switch through the scratch (a struct of flags on the
+ * stack, handed to a function by its address), and until they are seen through it every branch of QuartzCore's
+ * fixed_frag is kept: nir_lower_scratch_to_var then had 39,000 instructions to take to variables and clean up, half of
+ * the function's whole compile, to throw nearly all of them away. This looks at the bytes alone, in one walk, and
+ * leaves to that pass what is truly computed.
+ *
+ * A byte no write reaches before a read holds nothing in particular, so the constant is right wherever the read is.
+ * A write whose place is not known (an array's, by an index) may be of any byte: then nothing is. */
+struct scratch_byte {
+   bool written, varies, read;
+   uint8_t value;
+};
+
+static bool
+scratch_place(nir_intrinsic_instr *intr, unsigned src, unsigned bytes, unsigned size, unsigned *place)
+{
+   if (!nir_src_is_const(intr->src[src]))
+      return false;
+   const uint64_t at = nir_src_as_uint(intr->src[src]);
+   *place = (unsigned)at;
+   return at + bytes <= size;
+}
+
+static bool
+fold_scratch(nir_shader *nir)
+{
+   const unsigned size = nir->scratch_size;
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   struct scratch_byte *byte = calloc(size, sizeof(*byte));
+   bool unknown_write = false, unknown_read = false, progress = false, used = false;
+   if (!byte)
+      return false;
+
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         unsigned at;
+         if (intr->intrinsic == nir_intrinsic_load_scratch) {
+            const unsigned bytes = intr->def.num_components * intr->def.bit_size / 8;
+            used = true;
+            if (!scratch_place(intr, 0, bytes, size, &at)) {
+               unknown_read = true;
+               continue;
+            }
+            for (unsigned i = 0; i < bytes; i++)
+               byte[at + i].read = true;
+         } else if (intr->intrinsic == nir_intrinsic_store_scratch) {
+            const unsigned part = intr->src[0].ssa->bit_size / 8, n = intr->src[0].ssa->num_components;
+            used = true;
+            if (!scratch_place(intr, 1, n * part, size, &at)) {
+               unknown_write = true;
+               continue;
+            }
+            for (unsigned c = 0; c < n; c++) {
+               if (!(nir_intrinsic_write_mask(intr) & BITFIELD_BIT(c)))
+                  continue;
+               const nir_scalar v = nir_scalar_chase_movs(nir_get_scalar(intr->src[0].ssa, c));
+               const bool known = nir_scalar_is_const(v);
+               const uint64_t bits = known ? nir_scalar_as_uint(v) : 0;
+               for (unsigned i = 0; i < part; i++) {
+                  struct scratch_byte *b = &byte[at + c * part + i];
+                  const uint8_t value = (uint8_t)(bits >> (8 * i));
+                  if (!known || (b->written && b->value != value))
+                     b->varies = true;
+                  b->written = true;
+                  b->value = value;
+               }
+            }
+         }
+      }
+   }
+
+   nir_builder b = nir_builder_create(impl);
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr_safe(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         unsigned at;
+         if (intr->intrinsic == nir_intrinsic_load_scratch && !unknown_write) {
+            const unsigned part = intr->def.bit_size / 8, n = intr->def.num_components;
+            nir_const_value value[NIR_MAX_VEC_COMPONENTS];
+            bool known = scratch_place(intr, 0, n * part, size, &at);
+            for (unsigned i = 0; known && i < n * part; i++)
+               known = !byte[at + i].varies;
+            if (!known)
+               continue;
+            for (unsigned c = 0; c < n; c++) {
+               uint64_t bits = 0;
+               for (unsigned i = 0; i < part; i++)
+                  bits |= (uint64_t)byte[at + c * part + i].value << (8 * i);
+               value[c] = nir_const_value_for_raw_uint(bits, intr->def.bit_size);
+            }
+            b.cursor = nir_before_instr(instr);
+            nir_def_replace(&intr->def, nir_build_imm(&b, n, intr->def.bit_size, value));
+            progress = true;
+         } else if (intr->intrinsic == nir_intrinsic_store_scratch && !unknown_read) {
+            const unsigned bytes = intr->src[0].ssa->num_components * intr->src[0].ssa->bit_size / 8;
+            bool dead = scratch_place(intr, 1, bytes, size, &at);
+            for (unsigned i = 0; dead && i < bytes; i++)
+               dead = !byte[at + i].read;
+            if (dead) {
+               nir_instr_remove(instr);
+               progress = true;
+            }
+         }
+      }
+   }
+   free(byte);
+   if (!used)
+      nir->scratch_size = 0;
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
 /* -- the entry point ---------------------------------------------------- */
 
 /* Everything the caller is handed in INFO, copied out of the scratch context
@@ -7589,6 +7708,8 @@ interface_read:
          progress = false;
          NIR_PASS(progress, c.nir, nir_opt_copy_prop);
          NIR_PASS(progress, c.nir, nir_opt_constant_folding);
+         if (options->fold_through_scratch && c.nir->scratch_size)
+            NIR_PASS(progress, c.nir, fold_scratch);
          NIR_PASS(progress, c.nir, nir_opt_dce);
          NIR_PASS(progress, c.nir, nir_lower_vars_to_ssa);
          NIR_PASS(progress, c.nir, nir_opt_dead_cf);
