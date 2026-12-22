@@ -358,6 +358,7 @@ struct mmd_blit_op {
    NmbTexture *st, *dt;
    uint64_t so, dof, size, bpr, sl, dl, sx, sy, dx, dy, w, h;
    uint64_t sz, dz, d, bpi; /* z origins and depth (3D textures), the buffer's bytes per image */
+   uint64_t ss, ds;         /* slices */
    uint8_t value;
 };
 #define MMD_MAX_EVENT_OPS 8
@@ -3619,7 +3620,8 @@ mmd_texture_new_iosurface(NmbBuffer *b, const struct NmbTextureDescriptor *desc,
 }
 
 /* newTextureViewWithPixelFormat:[textureType:levels:slices:] -- the same memory, some of its levels, as a format of the
- * same size; a 2D view of the one slice. The view holds its texture until it goes. */
+ * same size; some of an array's slices or a cube's faces as a 2D texture (one) or a 2D array. The view holds its
+ * texture until it goes. */
 NmbTexture *
 mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64_t levels[2], const uint64_t slices[2],
                      bool whole)
@@ -3652,11 +3654,15 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
     * an RGBA16Float one's, as the frontend's DEXR does), and a held texture is viewed only as RGBA16Float or held */
    const uint64_t held = mo_held_format(format), memory = mo_texture_format(t);
    const bool held_ok = (held == format || memory == 115) && (memory == t->desc.format || held == 115);
-   if (!whole && (kind != t->desc.type || (kind != 2 /* MTLTextureType2D */ && kind != 0 /* 1D */) || slices[0] != 0 ||
-                  slices[1] != 1)) {
-      MMD_REFUSE("mali-metal: not supported: a view of type %llu, slices %llu+%llu of a texture of type %llu (M3: 2D "
-                 "views of a 2D texture's one slice, 1D views of a 1D texture)", (unsigned long long)kind,
-                 (unsigned long long)slices[0], (unsigned long long)slices[1], (unsigned long long)t->desc.type);
+   const uint64_t has = t->desc.type == 3 /* 2DArray */ ? t->desc.array_length : t->desc.type == 5 /* Cube */ ? 6 : 1;
+   const bool layered = t->desc.type == 3 || t->desc.type == 5;
+   const bool all = whole || (kind == t->desc.type && slices[0] == 0 && slices[1] == has);
+   if (!all && !((layered || t->desc.type == 2 /* 2D */) && slices[1] && slices[0] < has && slices[1] <= has - slices[0] &&
+                 (kind == 3 || (kind == 2 && slices[1] == 1)))) {
+      MMD_REFUSE("mali-metal: not supported: a view of type %llu, slices %llu+%llu of a texture of type %llu, %llu slices "
+                 "(a 2D texture, an array or a cube as a 2D texture of one slice or an array of some; others whole)",
+                 (unsigned long long)kind, (unsigned long long)slices[0], (unsigned long long)slices[1],
+                 (unsigned long long)t->desc.type, (unsigned long long)has);
       return NULL;
    }
    if ((mo_ycc_format(format, NULL) || mo_ycc_format(t->desc.format, NULL)) && format != t->desc.format) {
@@ -3701,7 +3707,8 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
    }
    mo_texture_owner(t)->afbc_used = true;
    NmbTexture *v = calloc(1, sizeof(*v));
-   if (!v || !(v->image = mm_image_new_view(t->image, held, (unsigned)first, (unsigned)(first + count - 1)))) {
+   if (!v || !(v->image = mm_image_new_slices_view(t->image, held, (unsigned)first, (unsigned)(first + count - 1),
+                                                   all ? 0 : (unsigned)slices[0], all ? 0 : (unsigned)slices[1]))) {
       if (v)
          mm_set_call("texture_new_view");
       else
@@ -3719,6 +3726,10 @@ mmd_texture_new_view(NmbTexture *t, uint64_t format, uint64_t kind, const uint64
    v->desc = t->desc;
    v->desc.format = format;
    v->desc.levels = count;
+   if (!all) {
+      v->desc.type = kind;
+      v->desc.array_length = slices[1];
+   }
    uint32_t w, h, pitch;
    mm_image_level(v->image, 0, &w, &h, NULL, &pitch);
    v->desc.width = w;
@@ -3774,13 +3785,22 @@ mo_texture_level_image(NmbTexture *t, uint64_t level)
    return t->level_view[level];
 }
 
-/* One slice of one level of a 2D array as a render pass's target: a 2D view of that layer, made once (the slice of any
- * other texture is its level's image, slice 0 only) */
+/* The slices a render pass's target or a blit names: an array's, a cube's six faces, one of any other texture */
+static unsigned
+mo_texture_slices(const NmbTexture *t)
+{
+   return t->desc.type == 3 /* MTLTextureType2DArray */ ? (unsigned)t->desc.array_length
+          : t->desc.type == 5 /* MTLTextureTypeCube */  ? 6
+                                                        : 1;
+}
+
+/* One slice of one level of a 2D array, or a cube's face, as a render pass's target: a 2D view of that layer, made once
+ * (the slice of any other texture is its level's image, slice 0 only) */
 static struct mm_image *
 mo_texture_slice_image(NmbTexture *t, uint64_t level, uint64_t slice)
 {
-   const unsigned layers = mm_image_layers(t->image);
-   if (t->desc.type != 3 /* MTLTextureType2DArray */ || layers < 2)
+   const unsigned layers = mo_texture_slices(t);
+   if (layers < 2)
       return slice ? NULL : mo_texture_level_image(t, level);
    if (level >= t->desc.levels || slice >= layers)
       return NULL;
@@ -3800,7 +3820,7 @@ mmd_texture_release(NmbTexture *t)
    for (unsigned l = 0; l < sizeof(t->level_view) / sizeof(t->level_view[0]); l++)
       mm_image_destroy(t->level_view[l]);
    if (t->layer_view) {
-      for (size_t l = 0; l < (size_t)mm_image_layers(t->image) * t->desc.levels; l++)
+      for (size_t l = 0; l < (size_t)mo_texture_slices(t) * t->desc.levels; l++)
          mm_image_destroy(t->layer_view[l]);
       free(t->layer_view);
    }
@@ -3863,10 +3883,8 @@ mo_texture_region(const char *call, const NmbTexture *t, const uint64_t region[6
    const uint64_t d = region[5] ? region[5] : 1;
    uint32_t lw = 0, lh = 0, ld = 1;
    *z_stride = 0;
-   const bool cube = mm_image_is_cube(t->image);
    /* a cube's faces, a 2D array's slices (a view of one slice: that one), Mesa's layers */
-   const unsigned layers = t->desc.type == 3 /* MTLTextureType2DArray */ ? (unsigned)t->desc.array_length
-                           : cube ? 6 : 1;
+   const unsigned layers = mo_texture_slices(t);
    if (level < t->desc.levels) {
       mm_image_level(t->image, (unsigned)level, &lw, &lh, offset, row_pitch);
       mm_image_level_3d(t->image, (unsigned)level, &ld, z_stride);
@@ -3880,7 +3898,7 @@ mo_texture_region(const char *call, const NmbTexture *t, const uint64_t region[6
    }
    if (!mo_block_region(call, t->desc.format, x, y, w, h, lw, lh))
       return false;
-   if (cube || mm_image_layers(t->image) > 1) {
+   if (mm_image_layers(t->image) > 1) {
       /* the face or slice: Mesa's layout, also with one level (a view of one slice: from its layer) */
       *offset += mm_image_layer_offset(t->image) + slice * mm_image_face_stride(t->image);
       return true;
@@ -6422,13 +6440,6 @@ mmd_render_encoder_new(NmbCommandBuffer *cb, const struct NmbRenderPassDescripto
                     "textures are for sampling and blits here)", i);
          return NULL;
       }
-      if (mo_texture_owner(c->texture)->desc.type == 5 /* MTLTextureTypeCube */) {
-         /* a face as a target needs a 2D view of one array layer, which the pass's image is not */
-         MMD_REFUSE("mali-metal: not supported: a cube texture as colour attachment %u (slice %llu: a face as a "
-                    "target; cubes are for sampling, replaceRegion and getBytes here)", i,
-                    (unsigned long long)c->slice);
-         return NULL;
-      }
       /* The memory's format must be one v6 renders into (a held one is RGBA16Float): RGB9E5 and RGBX8Snorm are for
        * sampling here, and a pass into one would write a target descriptor of a format the tile buffer has not. */
       struct mmt_pixel_format_info fi;
@@ -6441,14 +6452,14 @@ mmd_render_encoder_new(NmbCommandBuffer *cb, const struct NmbRenderPassDescripto
       }
       if (!mo_ycc_target_ok(c->texture, i))
          return NULL;
-      /* a 2D array's slice: a 2D view of that layer (mo_texture_slice_image); any other texture's slice 0 */
+      /* a 2D array's slice, a cube's face: a 2D view of that layer (mo_texture_slice_image); any other's slice 0 */
       struct mm_image *img = mo_texture_slice_image(c->texture, c->level, c->slice);
       /* MM_MSAA, a pass of four samples: MultisampleResolve (2), and StoreAndMultisampleResolve (3) -- its store half
        * has nowhere to go, as the multisampled texture is memoryless (mo_texture_msaa_ok): both are the encoder's
        * resolve, the writeback averaging the tile's four samples into the resolve texture */
       if (!img || c->depth_plane || c->store > (msaa ? 3 : 1) || c->load > 2) {
          MMD_REFUSE("mali-metal: not supported: colour attachment %u's level/slice/plane %llu/%llu/%llu, load %llu, "
-                    "store %llu (M2: a level it has, slice 0 or a 2D array's slice, load, clear or don't care, store or "
+                    "store %llu (M2: a level it has, a slice it has, load, clear or don't care, store or "
                     "don't care%s)", i,
                     (unsigned long long)c->level, (unsigned long long)c->slice, (unsigned long long)c->depth_plane,
                     (unsigned long long)c->load, (unsigned long long)c->store,
@@ -7222,15 +7233,18 @@ mo_buffer_cpu(const NmbBuffer *b)
    return b ? b->bo.cpu : NULL;
 }
 
-/* A level's place: its size, its offset from mo_texture_cpu() and its row pitch (one-level textures over a buffer or
- * an IOSurface: the pitch they were made with). */
+/* A slice's level's place: its size, its offset from mo_texture_cpu() and its row pitch (one-level textures over a
+ * buffer or an IOSurface: the pitch they were made with). */
 static bool
-mo_texture_level(const NmbTexture *t, uint64_t level, uint32_t *w, uint32_t *h, uint64_t *offset, uint32_t *pitch)
+mo_texture_level(const NmbTexture *t, uint64_t slice, uint64_t level, uint32_t *w, uint32_t *h, uint64_t *offset,
+                 uint32_t *pitch)
 {
-   if (!t || level >= t->desc.levels || !t->image)
+   if (!t || level >= t->desc.levels || !t->image || slice >= mo_texture_slices(t))
       return false;
    mm_image_level(t->image, (unsigned)level, w, h, offset, pitch);
-   if (!t->of && t->desc.levels == 1 && !mm_image_is_cube(t->image) && mm_image_layers(t->image) < 2) { /* a cube or an array: Mesa's layout, its first */
+   if (mm_image_layers(t->image) > 1) { /* a cube, an array or a view of one: Mesa's layout */
+      *offset += mm_image_layer_offset(t->image) + slice * mm_image_face_stride(t->image);
+   } else if (!t->of && t->desc.levels == 1) {
       *offset = 0;
       *pitch = (uint32_t)t->row_pitch;
    }
@@ -7271,7 +7285,7 @@ mo_afbc_settle(const char *call, NmbTexture *t)
    return true;
 }
 
-/* A region [x, x + w) x [y, y + h) of slice 0 of a level; z 0, depth 1 but in a 3D texture, where [z, z + d) */
+/* A region [x, x + w) x [y, y + h) of a slice's level; z 0, depth 1 but in a 3D texture, where [z, z + d) */
 static bool
 mo_blit_region(const char *call, const NmbTexture *t, uint64_t slice, uint64_t level, const uint64_t origin[3],
                const uint64_t size[3])
@@ -7295,15 +7309,16 @@ mo_blit_region(const char *call, const NmbTexture *t, uint64_t slice, uint64_t l
                 t ? (unsigned long long)t->desc.format : 0ull);
       return false;
    }
-   if (slice || (t->desc.type != 7 /* MTLTextureType3D */ && (origin[2] || size[2] != 1))) {
-      MO_REFUSE(call, "mali-metal: not supported: a blit of slice %llu, z %llu, depth %llu (1D and 2D textures: "
-                "slice 0; 3D: z slices of slice 0; a cube: face 0, its other faces by replaceRegion and getBytes)", (unsigned long long)slice, (unsigned long long)origin[2],
-                (unsigned long long)size[2]);
+   if (slice >= mo_texture_slices(t) ||
+       (t->desc.type != 7 /* MTLTextureType3D */ && (origin[2] || size[2] != 1))) {
+      MO_REFUSE(call, "mali-metal: not supported: a blit of slice %llu, z %llu, depth %llu (an array's slices, a cube's "
+                "faces, else slice 0; 3D: z slices of slice 0)", (unsigned long long)slice,
+                (unsigned long long)origin[2], (unsigned long long)size[2]);
       return false;
    }
    if (level < t->desc.levels)
       mm_image_level_3d(t->image, (unsigned)level, &ld, &zs);
-   if (!mo_texture_level(t, level, &lw, &lh, &off, &pitch) || origin[0] > lw || size[0] > lw - origin[0] ||
+   if (!mo_texture_level(t, slice, level, &lw, &lh, &off, &pitch) || origin[0] > lw || size[0] > lw - origin[0] ||
        origin[1] > lh || size[1] > lh - origin[1] || origin[2] > ld || size[2] > ld - origin[2]) {
       MO_REFUSE(call, "mali-metal: a blit region outside level %llu of the texture", (unsigned long long)level);
       return false;
@@ -7369,7 +7384,8 @@ mmd_blit_copy_texture(NmbEncoder *e, NmbTexture *source, uint64_t source_slice, 
    return mo_blit_add(e, call, (struct mmd_blit_op){.kind = MMD_BLIT_COPY_TEXTURE, .st = source, .dt = destination,
                       .sl = source_level, .dl = destination_level, .sx = source_origin[0], .sy = source_origin[1],
                       .dx = destination_origin[0], .dy = destination_origin[1], .w = size[0], .h = size[1],
-                      .sz = source_origin[2], .dz = destination_origin[2], .d = size[2]});
+                      .sz = source_origin[2], .dz = destination_origin[2], .d = size[2], .ss = source_slice,
+                      .ds = destination_slice});
 }
 
 bool
@@ -7391,7 +7407,7 @@ mmd_blit_buffer_to_texture(NmbEncoder *e, NmbBuffer *source, uint64_t offset, ui
    mo_texture_fresh_all(destination);
    return mo_blit_add(e, call, (struct mmd_blit_op){.kind = MMD_BLIT_BUFFER_TO_TEXTURE, .sb = source, .dt = destination,
                       .so = offset, .bpr = bytes_per_row, .dl = level, .dx = origin[0], .dy = origin[1],
-                      .w = size[0], .h = size[1], .dz = origin[2], .d = size[2], .bpi = bytes_per_image});
+                      .w = size[0], .h = size[1], .dz = origin[2], .d = size[2], .bpi = bytes_per_image, .ds = slice});
 }
 
 bool
@@ -7412,7 +7428,7 @@ mmd_blit_texture_to_buffer(NmbEncoder *e, NmbTexture *source, uint64_t slice, ui
    mo_texture_fresh_all(source);
    return mo_blit_add(e, call, (struct mmd_blit_op){.kind = MMD_BLIT_TEXTURE_TO_BUFFER, .st = source, .db = destination,
                       .dof = offset, .bpr = bytes_per_row, .sl = level, .sx = origin[0], .sy = origin[1],
-                      .w = size[0], .h = size[1], .sz = origin[2], .d = size[2], .bpi = bytes_per_image});
+                      .w = size[0], .h = size[1], .sz = origin[2], .d = size[2], .bpi = bytes_per_image, .ss = slice});
 }
 
 /* The formats generateMipmapsForTexture: filters here: every channel an 8-bit normalized one (unorm, or sRGB, which
@@ -7490,8 +7506,8 @@ mo_mipmap_level(uint8_t *base, const NmbTexture *t, unsigned level, unsigned cha
 {
    uint32_t sw, sh, dw, dh, sp, dp;
    uint64_t so, dof;
-   mo_texture_level(t, level, &sw, &sh, &so, &sp);
-   mo_texture_level(t, level + 1, &dw, &dh, &dof, &dp);
+   mo_texture_level(t, 0, level, &sw, &sh, &so, &sp);
+   mo_texture_level(t, 0, level + 1, &dw, &dh, &dof, &dp);
    for (uint32_t y = 0; y < dh; y++) {
       const uint32_t y0 = y * 2 < sh ? y * 2 : sh - 1, y1 = y * 2 + 1 < sh ? y * 2 + 1 : y0;
       const uint8_t *r0 = base + so + (uint64_t)y0 * sp, *r1 = base + so + (uint64_t)y1 * sp;
@@ -7561,7 +7577,7 @@ mo_blit_run(NmbDevice *d, const struct mmd_blit_op *op)
    case MMD_BLIT_BUFFER_TO_TEXTURE:
    case MMD_BLIT_TEXTURE_TO_BUFFER:
       if (op->st) {
-         mo_texture_level(op->st, op->sl, &w, &h, &so, &sp);
+         mo_texture_level(op->st, op->ss, op->sl, &w, &h, &so, &sp);
          mm_image_level_3d(op->st->image, (unsigned)op->sl, &ld, &szs);
          bpp = mo_block(mo_texture_format(op->st), &bw, &bh);
          src = mo_texture_cpu(op->st) + so + op->sz * szs + op->sy / bh * sp;
@@ -7572,7 +7588,7 @@ mo_blit_run(NmbDevice *d, const struct mmd_blit_op *op)
          szs = op->bpi;
       }
       if (op->dt) {
-         mo_texture_level(op->dt, op->dl, &w, &h, &dof, &dp);
+         mo_texture_level(op->dt, op->ds, op->dl, &w, &h, &dof, &dp);
          mm_image_level_3d(op->dt->image, (unsigned)op->dl, &ld, &dzs);
          bpp = mo_block(mo_texture_format(op->dt), &bw, &bh);
          dst = mo_texture_cpu(op->dt) + dof + op->dz * dzs + op->dy / bh * dp;
@@ -7602,8 +7618,8 @@ mo_blit_run(NmbDevice *d, const struct mmd_blit_op *op)
       for (unsigned l = 0; l + 1 < op->dt->desc.levels; l++) {
          uint32_t sw, sh, dw, dh, sp, dp;
          uint64_t so, dof;
-         mo_texture_level(op->dt, l, &sw, &sh, &so, &sp);
-         mo_texture_level(op->dt, l + 1, &dw, &dh, &dof, &dp);
+         mo_texture_level(op->dt, 0, l, &sw, &sh, &so, &sp);
+         mo_texture_level(op->dt, 0, l + 1, &dw, &dh, &dof, &dp);
          mm_mipmap_level_cpu(mo_texture_format(op->dt), base + so, sw, sh, sp, base + dof, dw, dh, dp);
       }
       break;
@@ -7771,7 +7787,7 @@ mo_gpu_blit_pass(NmbCommandBuffer *cb, NmbTexture *dst, unsigned dl, uint64_t dx
    NmbSampler *smp;
    uint32_t dlw, dlh, slw, slh, pitch;
    uint64_t off;
-   if (!mo_texture_level(dst, dl, &dlw, &dlh, &off, &pitch) || !mo_texture_level(src, sl, &slw, &slh, &off, &pitch) ||
+   if (!mo_texture_level(dst, 0, dl, &dlw, &dlh, &off, &pitch) || !mo_texture_level(src, 0, sl, &slw, &slh, &off, &pitch) ||
        !mo_gpu_blit_state(d, dst->desc.format, sl, linear, &rp, &smp))
       return false;
    const bool whole = dx == 0 && dy == 0 && w == dlw && h == dlh;
@@ -7828,7 +7844,7 @@ mo_gpu_blit_op(NmbCommandBuffer *cb, const struct mmd_blit_op *op, unsigned *pas
       for (unsigned l = 0; l + 1 < t->desc.levels; l++) {
          uint32_t w, h, sw, sh, pitch;
          uint64_t off;
-         if (!mo_texture_level(t, l + 1, &w, &h, &off, &pitch) || !mo_texture_level(t, l, &sw, &sh, &off, &pitch))
+         if (!mo_texture_level(t, 0, l + 1, &w, &h, &off, &pitch) || !mo_texture_level(t, 0, l, &sw, &sh, &off, &pitch))
             return false;
          if (!mo_gpu_blit_pass(cb, t, l + 1, 0, 0, w, h, t, l, 0, 0, sw, sh, true))
             return false; /* the levels made are made again on the CPU, after them */

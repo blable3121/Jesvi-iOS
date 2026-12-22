@@ -1902,10 +1902,24 @@ mm_image_swizzle(struct mm_image *img, uint32_t metal)
 struct mm_image *
 mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level)
 {
+   return mm_image_new_slices_view(of, mtl_format, first_level, last_level, 0, 0);
+}
+
+/* The same of some of its layers (a cube's faces, an array's slices), as a 2D image or a 2D array; 0 layers: as it is */
+struct mm_image *
+mm_image_new_slices_view(const struct mm_image *of, uint64_t mtl_format, unsigned first_level, unsigned last_level,
+                         unsigned first_layer, unsigned layers)
+{
    const enum pipe_format format = mtl_format ? mm_image_format(mtl_format) : of->view.format;
    if (format == PIPE_FORMAT_NONE)
       return NULL;
    const unsigned levels = of->view.last_level - of->view.first_level + 1;
+   if (layers && (of->view.dim == MALI_TEXTURE_DIMENSION_3D ||
+                  first_layer + (uint64_t)layers >
+                     of->view.last_layer_or_z_slice - of->view.first_layer_or_z_slice + 1)) {
+      mm_set_error("mali-metal: a view of layers %u+%u the image has not", first_layer, layers);
+      return NULL;
+   }
    /* a compressed or AFBC image is viewed as its own format only: Bifrost v6 cannot reinterpret AFBC */
    if (first_level > last_level || last_level >= levels ||
        util_format_get_blocksize(format) != util_format_get_blocksize(of->view.format) ||
@@ -1928,6 +1942,12 @@ mm_image_new_view(const struct mm_image *of, uint64_t mtl_format, unsigned first
    img->view.astc.hdr = util_format_is_astc_hdr(format);
    img->view.first_level = of->view.first_level + first_level;
    img->view.last_level = of->view.first_level + last_level;
+   if (layers) {
+      if (img->view.dim == MALI_TEXTURE_DIMENSION_CUBE)
+         img->view.dim = MALI_TEXTURE_DIMENSION_2D;
+      img->view.first_layer_or_z_slice += first_layer;
+      img->view.last_layer_or_z_slice = img->view.first_layer_or_z_slice + layers - 1;
+   }
    if (!mm_image_emit(img)) {
       free(img);
       return NULL;

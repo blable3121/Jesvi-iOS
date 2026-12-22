@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,14 @@ put(const void *p, uint64_t n)
    }
 }
 
+static void
+area_sync(const struct area *a, unsigned way)
+{
+   struct kb_sync s = {.handle = (uint64_t)a->mem, .user_addr = (uint64_t)a->mem, .size = a->size, .type = way};
+   if (ioctl(gpu, KB_MEM_SYNC, &s))
+      die("sync");
+}
+
 static uint64_t
 area_new(uint64_t size, unsigned flags)
 {
@@ -126,6 +135,10 @@ area_new(uint64_t size, unsigned flags)
    areas[i] = (struct area){.mem = p, .size = size, .flags = flags, .sent = flags & WIRE_QUIET ? NULL : calloc(1, size)};
    if (i == nr_areas)
       nr_areas++;
+   if (flags & WIRE_QUIET) {
+      memset(p, 0, size);
+      area_sync(&areas[i], TO_GPU);
+   }
    return (uint64_t)p;
 }
 
@@ -140,14 +153,6 @@ area_of(uint64_t va, uint64_t size)
    errno = EFAULT;
    die("an address outside every buffer");
    return NULL;
-}
-
-static void
-area_sync(const struct area *a, unsigned way)
-{
-   struct kb_sync s = {.handle = (uint64_t)a->mem, .user_addr = (uint64_t)a->mem, .size = a->size, .type = way};
-   if (ioctl(gpu, KB_MEM_SYNC, &s))
-      die("sync");
 }
 
 /* The next run of 64-byte lines from *at on where MEM is not as SENT; 0: none */
@@ -221,25 +226,39 @@ run(uint64_t vertex, uint64_t fragment, unsigned runs)
       runs = 1;
    uint64_t *times = calloc(runs, sizeof(*times));
    struct wire_ran best = {.best_ns = ~0ull};
+   static bool ran;
+   bool again = false;
    for (unsigned n = 0; n < runs; n++) {
-      if (n) /* as it was before the first: the GPU writes its jobs' states, and the heap's fill */
+      if (n || again) /* as it was before the first: the GPU writes its jobs' states, and the heap's fill */
          for (unsigned i = 0; i < nr_areas; i++)
             if (areas[i].mem && areas[i].sent)
                for (uint64_t at = 0, len; (len = changed(&areas[i], &at)); at += len)
                   memcpy(areas[i].mem + at, areas[i].sent + at, len);
       for (unsigned i = 0; i < nr_areas; i++)
-         if (areas[i].mem && (n || !(areas[i].flags & WIRE_QUIET)))
+         if (areas[i].mem && (n || again || !(areas[i].flags & WIRE_QUIET)))
             area_sync(&areas[i], TO_GPU);
       struct wire_ran r;
       run_once(vertex, fragment, &r);
-      times[n] = r.best_ns;
-      const int bad = (r.vertex_event | r.fragment_event) > 1;
-      if (bad || r.best_ns < best.best_ns)
-         best = r;
+      /* The first chain of a context fails in about one start of three, with 0x60 (no tiler memory) or 0x58 (invalid
+       * data), and the same chain over the same memory then runs every time (19 of 19, 20 starts). Not cured by a wait,
+       * a second sync, a null or a cache flush job before it, or other addresses; rarer (4 of 64) with 128 MB taken
+       * first. The cause is not known. A chain that is wrong fails again. */
+      const bool bad = (r.vertex_event | r.fragment_event) > 1;
+      again = bad && !ran;
+      ran = true;
+      if (!again) {
+         times[n] = r.best_ns;
+         if (bad || r.best_ns < best.best_ns)
+            best = r;
+      }
       for (unsigned i = 0; i < nr_areas; i++)
          if (areas[i].mem && areas[i].sent)
             area_sync(&areas[i], TO_CPU);
-      if (bad) {
+      if (again) {
+         fprintf(stderr, "mali-phone: the context's first chain failed (0x%x, 0x%x): once more\n", r.vertex_event,
+                 r.fragment_event);
+         n--;
+      } else if (bad) {
          runs = n + 1;
          break;
       }

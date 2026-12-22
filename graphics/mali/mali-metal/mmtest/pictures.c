@@ -808,6 +808,47 @@ t_types(void)
          }
       }
    }
+   for (unsigned cube = 0; cube < 2; cube++) {
+      /* 6 slices of 2 levels: slice 4's level 1 drawn into, copied on to slice 5's, viewed as slice 1 of an array of
+       * slices 4 and 5, and slice 5 alone sampled; what no pass or copy named stays as it was */
+      const char *what = cube ? "a cube's faces" : "an array's slices";
+      NmbTexture *t = tex(cube ? 5 : 3, RGBA32F, N * 2, N * 2, 1, 2, cube ? 1 : 6, 5);
+      const uint64_t lv[2] = {1, 1}, s45[2] = {4, 2}, s5[2] = {5, 1}, r[6] = {0, 0, 0, N, N, 1}, o[3] = {0}, sz[3] = {N, N, 1};
+      NmbTexture *v45 = t ? mmd_texture_new_view(t, RGBA32F, 3, lv, s45, false) : NULL;
+      NmbTexture *v5 = t ? mmd_texture_new_view(t, RGBA32F, 2, lv, s5, false) : NULL;
+      static float flat[6][N * N][4];
+      bool ok = v45 && v5;
+      for (unsigned s = 0; ok && s < 6; s++) {
+         for (unsigned i = 0; i < N * N * 4; i++)
+            flat[s][i / 4][i % 4] = (float)s + 2;
+         ok = mmd_texture_replace(t, r, 1, s, flat[s], N * 16, 0, N * N * 16);
+      }
+      if (!ok) {
+         report(false, "%s: %s", what, mmd_last_error());
+         continue;
+      }
+      cb = mmd_command_buffer_new(q);
+      struct NmbRenderPassDescriptor *p = calloc(1, sizeof(*p));
+      p->width = p->height = N;
+      p->samples = 1;
+      p->colors[0] = (struct NmbPassAttachment){.texture = t, .slice = 4, .level = 1, .load = 2, .store = 1};
+      e = mmd_render_encoder_new(cb, p);
+      free(p);
+      ok = quad(e, g.copy, g.noise, g.near, NULL) && mmd_encoder_end(e);
+      e = ok ? mmd_blit_encoder_new(cb) : NULL;
+      ok = e && mmd_blit_copy_texture(e, t, 4, 1, o, sz, v45, 1, 0, o) && mmd_encoder_end(e);
+      e = ok ? pass_on(cb, g.out, false, NULL) : NULL;
+      if (!run(cb, ok && quad(e, g.copy, v5, g.near, NULL) && mmd_encoder_end(e), what))
+         continue;
+      judge(g.out, g.noise_px, 0, "%s: drawn into, copied, sampled through a view", what);
+      for (unsigned s = 0; s < 6; s++) {
+         char why[240];
+         float(*got)[4] = s < 4 ? pixels(t, N, N, 1, s) : pixels(v45, N, N, 0, s - 4);
+         const unsigned n = differ(got, s < 4 ? flat[s] : g.noise_px, N, N, 0, why, sizeof(why));
+         report(fake || !n, "%s: %u's bytes %s", what, s, why);
+         free(got);
+      }
+   }
    {  /* a 1D row through a kernel */
       NmbComputePipeline *cp = k1 ? mmd_compute_pipeline_new(dev, k1) : NULL;
       NmbTexture *t = tex(0, R32F, 1024, 1, 1, 1, 1, 1);
@@ -1182,7 +1223,7 @@ t_heavy(void)
                   mmd_encoder_end(e), "200,000 triangles")) {
       float(*got)[4] = pixels(t, W, H, 0, 0);
       for (unsigned i = 0; i < W * H; i++)
-         if (edge[i] && got[i][2] != 1)
+         if (edge[i] && !(got[i][0] == 1 && got[i][1] == 0 && got[i][2] == 1))
             memcpy(got[i], want[i], 16);
       const unsigned bad = differ(got, want, W, H, 0.006f, why, sizeof(why));
       report(fake || !bad, "200,000 triangles: %u of %u pixels wrong %s", bad, W * H, why);

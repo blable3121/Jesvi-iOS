@@ -205,15 +205,15 @@ mm_test_cube(void)
             "level 2 of face 4 of a 4-level cube, and face 3's level 2 not it: %s", mmd_last_error());
    }
 
-   /* blits: face 0 as a 2D texture's slice 0; another face refused by name; mipmaps refused */
+   /* blits: any of the six faces, a seventh refused by name; mipmaps refused */
    NmbQueue *q = mmd_queue_new(dev);
    NmbCommandBuffer *cb = mmd_command_buffer_new(q);
    NmbEncoder *e = mmd_blit_encoder_new(cb);
    NmbBuffer *dst = mmd_buffer_new(dev, S * S * 4, 0, NULL);
    const uint64_t o0[3] = {0, 0, 0}, sz[3] = {S, S, 1};
-   CHECK(e && !mmd_blit_texture_to_buffer(e, t, 1, 0, o0, sz, dst, 0, S * 4, 0) &&
-            strstr(mmd_last_error(), "a blit of slice 1"),
-         "a blit of face 1: refused by name: %s", mmd_last_error());
+   CHECK(e && !mmd_blit_texture_to_buffer(e, t, 6, 0, o0, sz, dst, 0, S * 4, 0) &&
+            strstr(mmd_last_error(), "a blit of slice 6"),
+         "a blit of face 6: refused by name: %s", mmd_last_error());
    CHECK(e && !mmd_blit_generate_mipmaps(e, tlev) && strstr(mmd_last_error(), "of type 5"),
          "a cube's mipmaps: refused by name: %s", mmd_last_error());
    if (e)
@@ -221,12 +221,17 @@ mm_test_cube(void)
    mmd_command_buffer_release(cb);
    cb = mmd_command_buffer_new(q);
    e = mmd_blit_encoder_new(cb);
-   bool blit = e && t && mmd_blit_texture_to_buffer(e, t, 0, 0, o0, sz, dst, 0, S * 4, 0) && mmd_encoder_end(e) &&
+   NmbBuffer *dst4 = mmd_buffer_new(dev, S * S * 4, 0, NULL);
+   bool blit = e && t && dst4 && mmd_blit_texture_to_buffer(e, t, 0, 0, o0, sz, dst, 0, S * 4, 0) &&
+               mmd_blit_texture_to_buffer(e, t, 4, 0, o0, sz, dst4, 0, S * 4, 0) && mmd_encoder_end(e) &&
                mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0;
-   uint8_t face0[S * S * 4];
+   uint8_t face0[S * S * 4], face4[S * S * 4];
    cube_face_bytes(0, S, face0);
-   CHECK(blit && !memcmp(mmd_buffer_contents(dst), face0, sizeof(face0)), "a blit of face 0 out to a buffer: %s",
-         mmd_last_error());
+   cube_face_bytes(4, S, face4);
+   CHECK(blit && !memcmp(mmd_buffer_contents(dst), face0, sizeof(face0)) &&
+            !memcmp(mmd_buffer_contents(dst4), face4, sizeof(face4)) && memcmp(face0, face4, sizeof(face0)),
+         "blits of faces 0 and 4 out to buffers: %s", mmd_last_error());
+   mmd_buffer_release(dst4);
    mmd_command_buffer_release(cb);
 
    /* a draw sampling texturecube 1: the bound texture's descriptor is a CUBE over the six faces; unbound, the cube
@@ -309,11 +314,12 @@ mm_test_cube(void)
       free(text);
       mmd_command_buffer_release(cb);
    }
-   /* a cube is no colour attachment here */
+   /* a face as a colour attachment (mmtest pictures draws into one); there is no seventh */
    pass->colors[0].texture = t;
+   pass->colors[0].slice = 6;
    cb = mmd_command_buffer_new(q);
-   CHECK(t && !mmd_render_encoder_new(cb, pass) && strstr(mmd_last_error(), "a cube texture as colour attachment"),
-         "a cube as a colour attachment: refused by name: %s", mmd_last_error());
+   CHECK(t && !mmd_render_encoder_new(cb, pass) && strstr(mmd_last_error(), "level/slice/plane 0/6/0"),
+         "a cube's slice 6 as a colour attachment: refused by name: %s", mmd_last_error());
    mmd_command_buffer_release(cb);
 
    free(pass);

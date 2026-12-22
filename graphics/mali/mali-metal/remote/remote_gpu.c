@@ -178,6 +178,22 @@ remote_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
       wire_get(r, to, part.bytes);
       memcpy(b->cpu + (part.address - b->gpu), to, part.bytes);
    }
+   if (getenv("MM_REMOTE_TRACE")) { /* each job's header and what follows it, as the GPU left them */
+      uint64_t jc = vtc_jc;
+      for (unsigned n = 0; jc && n < 8; n++) {
+         const uint32_t *w = NULL;
+         for (unsigned i = 0; i < r->nr_bos; i++)
+            if (r->bos[i].gpu && jc >= r->bos[i].gpu && jc + 384 <= r->bos[i].gpu + r->bos[i].size)
+               w = (const uint32_t *)(r->bos[i].cpu + (jc - r->bos[i].gpu));
+         if (!w)
+            break;
+         fprintf(stderr, "remote GPU: job 0x%llx:", (unsigned long long)jc);
+         for (unsigned i = 0; i < 48; i++)
+            fprintf(stderr, "%s%08x", i % 8 ? " " : "\n   ", w[i]);
+         fprintf(stderr, "\n");
+         jc = w[6] | (uint64_t)w[7] << 32;
+      }
+   }
    const bool bad = r->dead || (vtc_jc && ran.vertex_event != 1) || (frag_jc && ran.fragment_event != 1);
    *seqno = ++r->submits;
    r->failed[*seqno % 4096] = bad;

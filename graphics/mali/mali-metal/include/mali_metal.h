@@ -346,6 +346,8 @@ uint64_t mm_image_size_msaa(uint64_t mtl_format, uint32_t width, uint32_t height
 unsigned mm_image_layers(const struct mm_image *);
 uint64_t mm_image_layer_offset(const struct mm_image *);
 struct mm_image *mm_image_new_layer_view(const struct mm_image *, unsigned layer, unsigned level);
+struct mm_image *mm_image_new_slices_view(const struct mm_image *, uint64_t mtl_format, unsigned first_level,
+                                          unsigned last_level, unsigned first_layer, unsigned layers);
 struct mm_image *mm_image_new_view(const struct mm_image *, uint64_t mtl_format, unsigned first_level,
                                    unsigned last_level);
 unsigned mm_image_levels(const struct mm_image *);
