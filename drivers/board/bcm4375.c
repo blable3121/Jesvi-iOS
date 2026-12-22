@@ -360,10 +360,16 @@ cores_find(void)
 	return false;
 }
 
-/* The module the chip is in (Samsung buys two): what its maker wrote into its fuses, which is what the settings go by. */
-static void
-module_read(char *text, size_t size)
+/*
+ * The settings for the module the chip is in: Samsung buys two, Murata's and Semco's, and what the maker wrote into the
+ * chip's fuses has the board's type (tag 0x1b), which each settings file names as well ("boardtype=").
+ */
+static const char *
+module_settings(void)
 {
+	char text[160];
+	size_t size = sizeof(text);
+	uint32_t board = 0;
 	uint32_t fuses = bus_read(0x18010324), rail = bus_read(0x18012618);
 	uint8_t raw[88];
 	size_t used = 0;
@@ -384,6 +390,9 @@ module_read(char *text, size_t size)
 	for (unsigned i = 0; i + 2 < sizeof(raw) && raw[i] == 0x80 && raw[i + 1] != 0; i += 2u + raw[i + 1]) {
 		unsigned tag = raw[i + 2], length = raw[i + 1];
 
+		if (tag == 0x1b && length >= 3 && i + 4 < sizeof(raw)) {
+			board = (uint32_t)raw[i + 3] | (uint32_t)raw[i + 4] << 8;
+		}
 		if (tag == 0x81 || tag == 0x1b) {
 			used += (size_t)snprintf(text + used, size - used, "%s%02x:", used == 0 ? "" : " ", tag);
 			for (unsigned b = 1; b < length && i + 2 + b < sizeof(raw) && used + 3 < size; b++) {
@@ -393,6 +402,7 @@ module_read(char *text, size_t size)
 	}
 	hakios_say("bcm4375: the module's fuses begin %02x %02x %02x; what they say of its make: %s\n", raw[0], raw[1], raw[2],
 	    text[0] == 0 ? "nothing" : text);
+	return board == 0x0891 ? "nvram.txt_1rh_es43_b1" : "nvram.txt_CS01_semco_b1";
 }
 
 /* ---- the firmware ---- */
@@ -1170,8 +1180,8 @@ static bool
 chip_start(void)
 {
 	uint32_t id;
-	char module[160], version[160] = { 0 };
-	const char *settings = "nvram.txt_1rh_es43_b1";
+	char version[160] = { 0 };
+	const char *settings;
 	thread_t thread;
 
 	exynos_pcie_survey();
@@ -1204,7 +1214,7 @@ chip_start(void)
 	if ((id & 0xffff) != 0x4375 || !cores_find()) {
 		return false;
 	}
-	module_read(module, sizeof(module));
+	settings = module_settings();
 	if (stage < 4) {
 		return false;
 	}
