@@ -72,7 +72,7 @@ cut_hash=$(fnv1a "$W/cut.bin")
 # what is typed on its console, a line at a time (--type takes them joined by a written \n)
 typed=(
 	'clear'
-	'sysctl hw.ncpu hw.board.name kern.ostype'
+	'sysctl hw.ncpu hw.activecpu hw.board.name kern.ostype'
 	'sysctl kern.maxfiles=20000 kern.procname=shell'
 	'sysctl -a'
 	'ifconfig en0 10.0.2.15'
@@ -354,7 +354,7 @@ open(sys.argv[2], "wb").write(re.sub(rb"memory: free [^\n]*\(anybody\)\n|net: so
 check "the loader takes the kernel and jumps to it" grep -aq "jumping to" "$log"
 check "the kernel starts and says its version" grep -aq "^Darwin Kernel Version" "$log"
 check "it finds the emulator's board" grep -aq "^board: qemu-virt" "$log"
-check "its second processor joins it" grep -aq "2 processors running" "$log"
+check "its second processor joins it" grep -aqx 'hw.activecpu: 2' "$shell"
 check "its network card becomes en0, link up" grep -aq "en0 attached on QEMU's virtio network device.*link up" "$log"
 check "both input devices are found" test "$(sed -n '1,/a shell on the console/p' "$log" | grep -ac "virtio-input: device in slot")" = 2
 check "the root is mounted from the RAM disk" grep -aq 'apfs: volume 0 "Root"' "$log"

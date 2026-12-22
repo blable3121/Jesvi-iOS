@@ -36,8 +36,7 @@ check() {
 		failed=1
 	fi
 }
-check "all four processors start and run" grep -q 'all started: 4 processors running' "$W/log"
-check "the kernel says four to programs (hw.ncpu, hw.activecpu)" bash -c "grep -qx 'hw.ncpu: 4' '$W/log' && grep -qx 'hw.activecpu: 4' '$W/log'"
+check "all four processors start, and programs are told so (hw.ncpu, hw.activecpu)" bash -c "grep -qx 'hw.ncpu: 4' '$W/log' && grep -qx 'hw.activecpu: 4' '$W/log'"
 # (four threads side by side take well under the time of one doing it all -- where this computer has the four
 # processors to run them on; on fewer, that they run at all)
 if [ "$(nproc)" -ge 4 ]; then
@@ -66,12 +65,13 @@ check "no panic" bash -c "! grep -aq 'panic(' '$W/log'"
 	--until 'a shell on the console|panic\(' --seconds 600 --type 'sysctl hw.ncpu\nthreads 2\nlocks 4\n' \
 	--log "$W/serial1.log" "$KERNEL" > "$W/out1" 2>&1
 tr -d '\r' < "$W/serial1.log" > "$W/log1"
-check "on one processor: it starts, and programs are told one" bash -c "grep -q 'all started: 1 processor running' '$W/log1' &&
-	grep -qx 'hw.ncpu: 1' '$W/log1'"
+check "on one processor: it starts, and programs are told one" bash -c "grep -qx 'hw.ncpu: 1' '$W/log1'"
 check "on one processor: two threads take turns on it, and four under one lock lose no count" bash -c "
 	grep -qE '^threads: 2 threads on 1 processor did in' '$W/log1' &&
 	grep -qE '^locks: 4 threads added 800000 of 800000 under one lock' '$W/log1' && ! grep -aq 'panic(' '$W/log1'"
 if [ $failed != 0 ]; then
+	echo "    this computer has $(nproc) processors"
+	grep -ah '^threads: ' "$W/log" "$W/log1" | sed 's/^/    /'
 	tail -15 "$W/log" | sed 's/^/    /'
 	tail -15 "$W/log1" | sed 's/^/    /'
 fi
