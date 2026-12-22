@@ -492,6 +492,13 @@ gpu_draws(void)
 	const char *argument;
 	io_service_t gpu;
 
+	/* (a Mali has no OpenGL ES here: with metal=1 the window server draws with Metal alone) */
+	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "metal=1") != NULL &&
+	    (gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosMali"))) != 0) {
+		IOObjectRelease(gpu);
+		return true;
+	}
+	size = sizeof(arguments) - 1;
 	if (access(HAKIOS_GL, R_OK) != 0) {
 		return false;
 	}
