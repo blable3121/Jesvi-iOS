@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential git curl clang lld python3 perl xz-utils flex bison m4 autoconf \
-            automake gawk clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev
+            automake gawk uuid-dev clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev
       - name: The iPhoneOS 16.5 SDK's headers
         run: |
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
