@@ -19,6 +19,11 @@ never in the repository:
   DIR/device-tree.dtb    the phone's device tree (Mu-Silicium: Resources/DTBs/<board>.dtb)
 
 DIR is firmware/NAME/uefi/ at the top of the repository unless --uefi says otherwise.
+
+Samsung's S-Boot (samsung; in uefi { }) starts an image of its own shape: the kernel as it is, not compressed,
+and its table of device trees in the header's own place for one. There device-tree.dtb is that table, as the
+phone's own boot image has it (--samsung-table BOOT.img OUT takes it out of one), and the image is written to the
+"boot" partition: S-Boot has no `fastboot boot`.
 """
 import argparse
 import gzip
@@ -39,6 +44,10 @@ PAYLOAD_MAX = 0x04000000         # what the payload reservation of the UEFI's me
 BASE, KERNEL_OFFSET, RAMDISK_OFFSET, TAGS_OFFSET, DTB_OFFSET = 0x10000000, 0x00008000, 0x01000000, 0x00000100, 0x01f00000
 PAGE = 2048
 RAMDISK = b'dummy'               # a bootloader may refuse an image without one; the UEFI never reads it
+SAMSUNG_TABLE = bytes.fromhex('d7b7ab1e')         # Android's dt_table: S-Boot takes no bare device tree (it goes to download mode)
+SAMSUNG_CMDLINE = b'androidboot.hardware=exynos990'
+SAMSUNG_TAIL = b'SEANDROIDENFORCE'                # after the image: without it S-Boot warns before every start
+SAMSUNG_KERNEL_MAX = 0x3c00000   # S-Boot puts the kernel at 0x80080000, and EL2's code is at 0x83c80000
 UEFI_FILES = ('SILICIUM_UEFI.fd', 'BootShim.bin', 'device-tree.dtb')
 
 
@@ -55,8 +64,8 @@ def uefi_board(name):
     return name, found[name]
 
 
-def boot_image(kernel, header_version):
-    """An Android boot image, version 0, 1 or 2, of a kernel and the placeholder ramdisk."""
+def boot_image(kernel, header_version, dtb=b'', cmdline=b''):
+    """An Android boot image, version 0, 1 or 2, of a kernel and the placeholder ramdisk (and, version 2, a dtb)."""
     if header_version not in (0, 1, 2):
         raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1 and 2 are made here')
     sha = hashlib.sha1()
@@ -66,19 +75,32 @@ def boot_image(kernel, header_version):
     if header_version >= 1:
         sha.update(struct.pack('<I', 0))                  # recovery DTBO
     if header_version >= 2:
-        sha.update(struct.pack('<I', 0))                  # DTB
+        sha.update(dtb + struct.pack('<I', len(dtb)))     # DTB
     header = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(kernel), BASE + KERNEL_OFFSET,
                          len(RAMDISK), BASE + RAMDISK_OFFSET, 0, 0, BASE + TAGS_OFFSET,
-                         PAGE, header_version, 0, b'', b'', sha.digest(), b'')
+                         PAGE, header_version, 0, b'', cmdline, sha.digest(), b'')
     if header_version >= 1:
         size = len(header) + 16 + (12 if header_version >= 2 else 0)
         header += struct.pack('<IQI', 0, 0, size)
     if header_version >= 2:
-        header += struct.pack('<IQ', 0, BASE + DTB_OFFSET)
+        header += struct.pack('<IQ', len(dtb), BASE + (0 if dtb else DTB_OFFSET))
 
     def page(data):
         return data + b'\0' * (-len(data) % PAGE)
-    return page(header) + page(kernel) + page(RAMDISK)
+    return page(header) + page(kernel) + page(RAMDISK) + page(dtb)
+
+
+def samsung_table(image):
+    """The table of device trees of a Samsung phone's own boot image (version 2)."""
+    if image[:8] != b'ANDROID!' or len(image) < 1660 or struct.unpack_from('<I', image, 40)[0] != 2:
+        raise SystemExit('mkboot.py: not an Android boot image of version 2')
+    kernel, ramdisk, second, page = (struct.unpack_from('<I', image, at)[0] for at in (8, 16, 24, 36))
+    recovery_dtbo, size = (struct.unpack_from('<I', image, at)[0] for at in (1632, 1648))
+    at = page + sum(-(-part // page) * page for part in (kernel, ramdisk, second, recovery_dtbo))
+    table = image[at:at + size]
+    if table[:4] != SAMSUNG_TABLE or len(table) != size:
+        raise SystemExit('mkboot.py: its dtb is not a Samsung table of device trees (d7b7ab1e)')
+    return table
 
 
 def pack(shim, image, dtb, payload, uefi):
@@ -101,10 +123,21 @@ def pack(shim, image, dtb, payload, uefi):
                          f'it. Send big images over USB instead (bench ramdisk)')
     blob = shim + image + payload
     blob += b'\0' * (-len(blob) % 16)
+    if uefi.get('samsung'):
+        if dtb[:4] != SAMSUNG_TABLE:
+            raise SystemExit('mkboot.py: device-tree.dtb is not a Samsung table of device trees (--samsung-table)')
+        if len(blob) > SAMSUNG_KERNEL_MAX:
+            raise SystemExit(f'mkboot.py: {len(blob)} bytes of kernel: S-Boot has room for {SAMSUNG_KERNEL_MAX}')
+        return boot_image(blob, 2, dtb, SAMSUNG_CMDLINE) + SAMSUNG_TAIL
     return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, uefi.get('header_version', 1))
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == '--samsung-table':
+        table = samsung_table(Path(sys.argv[2]).read_bytes())
+        Path(sys.argv[3]).write_bytes(table)
+        print(f'{sys.argv[3]}: {len(table)} bytes, {struct.unpack_from(">I", table, 16)[0]} device tree(s)')
+        return 0
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--board', default=os.environ.get('HAKIOS_BOARD'),
                         help='the phone, by its package\'s name (default: $HAKIOS_BOARD, or the only package '

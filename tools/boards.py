@@ -178,7 +178,7 @@ BOARD_SCHEMA = {
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True), 'partition': (str, False)},
     'loader': {'fb_base': (U64, False), 'log': (str, False), 'log_tail': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
-    'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
+    'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False), 'samsung': (bool, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
 # every key and section name with an underscore, as a word: what as_written() writes with dashes

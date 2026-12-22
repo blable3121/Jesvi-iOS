@@ -113,6 +113,35 @@ class Image(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'over USB'):
             mkboot.pack(SHIM, IMAGE, DTB, b'XNUP' + bytes(mkboot.PAYLOAD_MAX), UEFI)
 
+    def test_samsung_s_boot_gets_its_own_shape(self):
+        uefi = dict(UEFI, header_version=2, samsung=True)
+        table = mkboot.SAMSUNG_TABLE + b'table' * 1000
+        image = mkboot.pack(SHIM, IMAGE, table, PAYLOAD, uefi)
+        magic, kernel_size, ramdisk_size, second_size, page, version = fields(image)
+        self.assertEqual((magic, second_size, page, version), (b'ANDROID!', 0, 2048, 2))
+        kernel = image[page:page + kernel_size]
+        self.assertEqual(kernel.rstrip(b'\0'), (SHIM + IMAGE + PAYLOAD).rstrip(b'\0'))        # (as it is, not compressed)
+        self.assertEqual(struct.unpack_from('<IQIIQ', image, 1632), (0, 0, 1660, len(table), 0x10000000))
+        self.assertEqual(image[64:64 + 30], b'androidboot.hardware=exynos990')
+        self.assertEqual(mkboot.samsung_table(image), table)
+        self.assertEqual(image[-16:], b'SEANDROIDENFORCE')
+        self.assertEqual((len(image) - 16) % page, 0)
+        sha = hashlib.sha1()
+        for part in (kernel, b'dummy', b'', b'', table):
+            sha.update(part + struct.pack('<I', len(part)))
+        self.assertEqual(image[576:596], sha.digest())
+
+    def test_what_s_boot_would_not_start_is_refused(self):
+        uefi = dict(UEFI, header_version=2, samsung=True)
+        with self.assertRaisesRegex(SystemExit, 'not a Samsung table'):
+            mkboot.pack(SHIM, IMAGE, DTB, PAYLOAD, uefi)
+        with patch.object(mkboot, 'SAMSUNG_KERNEL_MAX', 1000), self.assertRaisesRegex(SystemExit, 'S-Boot has room'):
+            mkboot.pack(SHIM, IMAGE, mkboot.SAMSUNG_TABLE, PAYLOAD, uefi)
+        with self.assertRaisesRegex(SystemExit, 'of version 2'):
+            mkboot.samsung_table(mkboot.pack(SHIM, IMAGE, DTB, b'', UEFI))
+        with self.assertRaisesRegex(SystemExit, 'not a Samsung table'):
+            mkboot.samsung_table(mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=2)))
+
     def test_only_the_versions_made_here(self):
         with self.assertRaisesRegex(SystemExit, 'header version 3'):
             mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=3))

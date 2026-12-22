@@ -297,6 +297,7 @@
 		//                              // says the same; mkboot.py compares them)
 		// fd-size = <0x200000>;        // the size of SILICIUM_UEFI.fd
 		// header-version = <1>;        // the Android boot image header its bootloader takes (default 1)
+		// samsung;                     // the bootloader is Samsung's S-Boot: header version 2, the kernel not compressed
 	// };
 
 	// How ./bench and darwin/tools/boot26.py (--board NAME) start this phone. Optional; when it is there, all three keys are.

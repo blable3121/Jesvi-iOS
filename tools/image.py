@@ -126,13 +126,23 @@ def boot_image_parts(data):
     return version, data[page:page + kernel_size]
 
 
+def is_samsung(data):
+    """Whether mkboot.py made this boot image for S-Boot: its kernel is the shim itself, not a gzip stream."""
+    return boot_image_parts(data)[1][56:60] == b'ARMd'
+
+
 def boot_image_payload(data):
     """(shim + UEFI image, payload, device tree) of a boot image mkboot.py made: the payload is the XNUP container at
-    the end of the gzip stream, which is where mkboot.py put it and the only place one ends the stream."""
+    the end of the gzip stream (or of the kernel, where it is a Samsung phone's: that one is not compressed), which is
+    where mkboot.py put it and the only place one ends the stream."""
+    import mkboot
     _, kernel = boot_image_parts(data)
-    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    blob = stream.decompress(kernel)
-    dtb = stream.unused_data
+    if is_samsung(data):
+        blob, dtb = kernel, mkboot.samsung_table(data)
+    else:
+        stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        blob = stream.decompress(kernel)
+        dtb = stream.unused_data
     # (the shim is of any length: the payload starts where it and the UEFI image end, at no particular alignment; the
     # stream is padded to 16 after it)
     at = len(blob)
@@ -150,6 +160,8 @@ def boot_image_with(data, payload):
     front, _, dtb = boot_image_payload(data)
     blob = front + payload
     blob += b'\0' * (-len(blob) % 16)
+    if is_samsung(data):
+        return mkboot.boot_image(blob, version, dtb, mkboot.SAMSUNG_CMDLINE) + mkboot.SAMSUNG_TAIL
     return mkboot.boot_image(gzip.compress(blob, 6, mtime=0) + dtb, version)
 
 

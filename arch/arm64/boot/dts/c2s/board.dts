@@ -28,6 +28,7 @@
 		fd-base = <0xE8000000>;
 		fd-size = <0x200000>;
 		header-version = <2>;
+		samsung;                        // S-Boot starts it: mkboot.py packs the image its way
 	};
 
 	// Android's data partition is Darwin's: the table has no other with room for both volumes, and is left as Samsung
