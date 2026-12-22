@@ -8,6 +8,12 @@ static bool texProbeOn() {
  if(on<0){const char *e=getenv("MM_TEXTURE_PROBE");on=(e && e[0]=='1')?1:0;}
  return on==1;
 }
+// CALL <us> <thread> ...: what the program asks of the device and its command buffers, as it asks
+__attribute__((format(printf,1,2))) static void texProbeCall(const char *format,...) {
+ char what[200],said[256];va_list list;va_start(list,format);vsnprintf(what,sizeof what,format,list);va_end(list);
+ uint64_t thread=0;pthread_threadid_np(nullptr,&thread);
+ snprintf(said,sizeof said,"CALL %llu %llu %s",(unsigned long long)nowUs(),(unsigned long long)thread,what);sm2_logs(said);
+}
 static unsigned texProbePixel(MTLPixelFormat f) {
  switch((unsigned)f){
  case 10:case 1:return 1;case 25:case 30:return 2;case 55:case 65:case 70:case 71:case 80:case 81:case 90:case 94:return 4;case 115:case 550:case 552:return 8;

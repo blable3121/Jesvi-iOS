@@ -101,6 +101,9 @@ static void noteFormat(uint32_t format,bool made) {
 #include "YCbCrTrace.h"
 #include "YCbCrProbe.h"
 #include "DrawNote.h"
+// TexProbe.h (below): MM_TEXTURE_PROBE=1
+static bool texProbeOn();
+static void texProbeCall(const char *format,...) __attribute__((format(printf,1,2)));
 static NSError *nbError(NSString *why) {
  return [NSError errorWithDomain:@"org.blu-sharky.native-metal" code:-1 userInfo:@{NSLocalizedDescriptionKey:why?:@"refused"}];
 }
@@ -690,7 +693,9 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 }
 @implementation NBBuffer (Textures)
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)row {
- return applySwizzle((id<MTLTexture>)textureOnBuffer(self,d,offset,row,false),descriptorSwizzle(d));
+ id<MTLTexture> made=applySwizzle((id<MTLTexture>)textureOnBuffer(self,d,offset,row,false),descriptorSwizzle(d));
+ if(texProbeOn())texProbeCall("texture on buffer %lux%lu f%lu row %lu -> %p",(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)row,made);
+ return made;
 }
 - (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
@@ -1201,6 +1206,7 @@ static void waitForResource(id resource) {
  if(_passLog && stage!=1)passLogTex(_passLog,(unsigned)index,texture);
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
+ if(!texture && texProbeOn())texProbeCall("no texture at %lu of stage %u",(unsigned long)index,stage);
  if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
  sweetDrawNoteTexture(self,stage,index,texture);
  if(texture && [(NBTexture *)texture surface]) {
@@ -1297,6 +1303,7 @@ static void waitForResource(id resource) {
  gDispatches++;self.commandBuffer->encodedWork.dispatches++;
  passLogDispatch(self.passLog,(uint64_t)size.width*size.height*size.depth*(threads?1:(uint64_t)group.width*group.height*group.depth));
  const uint64_t s[3]={size.width,size.height,size.depth},g[3]={group.width,group.height,group.depth};
+ if(texProbeOn())texProbeCall("dispatch in %p %lux%lu group %lux%lu %s",self.commandBuffer,(unsigned long)size.width,(unsigned long)size.height,(unsigned long)group.width,(unsigned long)group.height,threads?"threads":"groups");
  [self check:nmb_compute_dispatch(self.handle,s,g,threads) what:"dispatch"];
 }
 - (void)dispatchThreads:(MTLSize)t threadsPerThreadgroup:(MTLSize)g {[self dispatch:t group:g threads:true];}
@@ -1716,6 +1723,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
 - (uint64_t)protectionOptions {return 0;}
 - (void)setProtectionOptions:(uint64_t)options {if(options)[self refuse:[NSString stringWithFormat:@"protection options 0x%llx",options]];}
 - (void)refuse:(NSString *)what {
+ if(texProbeOn())texProbeCall("refused %p: %s",self,what.UTF8String);
  if(!self.encodeFailure){self.encodeFailure=what;NBLOG(@"native-metal: command buffer refused: %@",what);}
 }
 // A turned texture, or a view of one, that a pass of this buffer draws into (or a blit copies with): its surface is written at commit.
@@ -1907,6 +1915,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  if(queue)dispatch_async(queue,run);else run();
 }
 - (void)commit {
+ if(texProbeOn())texProbeCall("commit %p",self);
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
  if(_turned.count && !self.encodeFailure)sweetEncodeTurns(self);
  self.committed=YES;
@@ -1983,6 +1992,7 @@ static void completed(void *context) {callbackPoolRun(callbackPoolOn(),^{
  if(!handle){NBLOG(@"native-metal: commandBuffer refused: %@",lastError());return nil;}
  NBCommandBuffer *commandBuffer=[NBCommandBuffer new];commandBuffer.handle=handle;commandBuffer.queue=self;
  commandBuffer->passLogID=passLogCommandBuffer();
+ if(texProbeOn())texProbeCall("command buffer %p",commandBuffer);
  return (id<MTLCommandBuffer>)commandBuffer;
 }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {return [self commandBuffer];}
@@ -2810,6 +2820,7 @@ static bool neverWritable(const void *pointer,size_t length) {
 }
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options deallocator:(void (^)(void *,NSUInteger))deallocator {
  NmbBuffer *handle=nmb_buffer_new_no_copy(gDevice,pointer,length,options);
+ if(texProbeOn())texProbeCall("buffer over %p+%#lx -> %p",pointer,(unsigned long)length,handle);
  // iOS 27: the kernel's IMPORT_HOST cannot wire memory this process maps read-only and shared (CoreAnimation's images from
  // other processes, VM tag 51, prot 1/1, share mode 5), so the device refuses a no-copy buffer over it, and the app switcher's
  // cards drew black. Nothing in this process can write those pages and CoreAnimation only samples them, so the buffer holds a
@@ -2855,7 +2866,11 @@ static bool neverWritable(const void *pointer,size_t length) {
  buffer.wrapped=pointer;buffer.deallocator=deallocator;
  return (id<MTLBuffer>)buffer;
 }
-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {return applySwizzle([self deviceTextureWithDescriptor:d],descriptorSwizzle(d));}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+ id<MTLTexture> made=applySwizzle([self deviceTextureWithDescriptor:d],descriptorSwizzle(d));
+ if(texProbeOn())texProbeCall("texture %lux%lu f%lu usage %lx storage %lu -> %p",(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.usage,(unsigned long)d.storageMode,made);
+ return made;
+}
 - (id<MTLTexture>)deviceTextureWithDescriptor:(MTLTextureDescriptor *)d {
  NmbTextureDescriptor req;if(!textureDescriptor(d,&req,true,"device"))return nil;
  NmbTexture *handle=takePooledTexture(req);
@@ -2873,7 +2888,9 @@ static bool neverWritable(const void *pointer,size_t length) {
 // The surface's pages are the texels: its mapping in this process is imported without a copy (pinned by the kernel, mapped into the GPU's
 // 4 KiB context by Turnip), so every process that imports the surface renders and samples the same memory.
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
- return applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
+ id<MTLTexture> made=applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
+ if(texProbeOn())texProbeCall("texture of surface %u %lux%lu f%lu usage %lx -> %p",surface?IOSurfaceGetID(surface):0,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.usage,made);
+ return made;
 }
 - (id<MTLTexture>)surfaceTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
  if(!surface || !d)return nil;
@@ -3042,6 +3059,7 @@ static bool neverWritable(const void *pointer,size_t length) {
  gCompiler.async(mixKey(functionKey(function),0x5c),[=](std::string &why)->void * {
   NSError *error=nil;
   box->state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
+  if(texProbeOn())texProbeCall("program %s -> %p",function.name.UTF8String,box->state);
   box->error=error;
   if(!box->state)why=errorText(error);
   return box->state?(__bridge void *)box->state:nullptr;
@@ -3069,6 +3087,7 @@ static bool neverWritable(const void *pointer,size_t length) {
  gCompiler.async(mixKey(mixKey(functionKey(copy.computeFunction),copy.maxTotalThreadsPerThreadgroup),0x5e),[=](std::string &why)->void * {
   NSError *error=nil;
   box->state=[self newComputePipelineStateWithDescriptor:copy error:&error];
+  if(texProbeOn())texProbeCall("program %s -> %p",copy.computeFunction.name.UTF8String,box->state);
   box->error=error;
   if(!box->state)why=errorText(error);
   return box->state?(__bridge void *)box->state:nullptr;
