@@ -20,7 +20,13 @@ bool hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t hei
  * where the controller sees them, by its own memory unit. False: that unit is not the one known, or full. */
 bool hakios_exynos_scan_reach(uint64_t phys, uint64_t length);
 
-/* The memory unit off again, once the firmware's framebuffer is back on the panel: before the kernel's memory goes. */
+/* The panel made to refresh 120 times a second, at a smaller size: pictures are shown over the whole of it as before, and
+ * the firmware's framebuffer is on it. After hakios_exynos_scan_start(); may take a quarter of a second. False: this panel
+ * is not known to, or it did not come to it, and it is as it was. */
+bool hakios_exynos_scan_fast(void);
+
+/* The panel as the firmware had it, and the memory unit off again, once the firmware's framebuffer is back on the panel:
+ * before the kernel's memory goes. */
 void hakios_exynos_scan_stop(void);
 
 /* The picture at PHYS (32 bits a pixel, BGRA, below 4 GB or in what was put in reach) over the panel from the next refresh on, LIGHT of 255 bright.

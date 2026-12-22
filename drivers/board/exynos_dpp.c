@@ -12,6 +12,10 @@
  * TLB is divided among the channels: the phone's device tree (sysmmu@19100000, tlb_property).
  *
  * The filter is Catmull-Rom over four pixels each way: an enlargement needs no more, and stays sharp.
+ *
+ * The Note20 Ultra's panel can refresh a hundred and twenty times a second, at 1080x2316: exynos_panel.h has how the panel
+ * and the link to it are told, hakios_exynos_scan_fast() is the change. The firmware's framebuffer then goes through the
+ * scaler as well, and everything is put back before the loader has the panel again.
  */
 #include <kern/clock.h>
 #include <mach/mach_types.h>
@@ -22,8 +26,14 @@
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
+#include "exynos_panel.h"
 
 #define DECON                   0x19050000ull
+#define DECON_SIZE              0x6000u                 /* (the encoders' halves of it included) */
+#define GLOBAL_CONTROL          0x000u
+#define IDLE                    (1u << 5)               /* there: no frame is on its way out */
+#define TRIGGER                 0x070u                  /* what starts a frame: the panel's own word that it refreshes */
+#define TRIGGER_SHUT            (1u << 4)
 #define INT_ENABLE              0x040u                  /* 0: on at all; 12, 13: a frame begun, a frame done */
 #define INT_PENDING             0x04cu                  /* (written back: seen) */
 #define INT_ON                  (1u << 0)
@@ -106,6 +116,8 @@ static vm_offset_t decon, fetch, scale;
 static uint64_t firmware;                               /* the framebuffer S-Boot left on the panel, its channel and window */
 static uint32_t panel_w, panel_h, window, firmware_channel;
 static uint32_t shown_w, shown_h, shown_pixels, shown_light;
+static uint32_t firmware_w, firmware_h;                 /* its framebuffer, whatever size the panel now has */
+static bool fast;                                       /* the panel is at 120 */
 
 #define ENTRIES                 4096u
 static uint32_t room[2 * ENTRIES] __attribute__((aligned(4096)));       /* (what is asked of the linker beyond a page, it does not do) */
@@ -184,7 +196,7 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 	if (board == NULL || strcmp(board->soc, "exynos990") != 0 || framebuffer == 0) {
 		return false;
 	}
-	decon = ml_io_map(DECON, 0x2000);
+	decon = ml_io_map(DECON, DECON_SIZE);
 	on = rd(decon + DATA_PATH_0);
 	channels = rd(decon + DATA_PATH_1);
 	for (window = 0; window < WINDOWS; window++) {
@@ -211,8 +223,9 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 		return false;
 	}
 	firmware = framebuffer;
-	panel_w = width;
-	panel_h = height;
+	panel_w = firmware_w = width;
+	panel_h = firmware_h = height;
+	fast = false;
 	fetch = ml_io_map(FETCH(SCALER), 0x1000);
 	scale = ml_io_map(SCALE(SCALER), 0x1000);
 	/* no interrupt of theirs is wanted, what they say is read: masked, but on, or they would not say it */
@@ -244,7 +257,7 @@ unit_start(void)
 	static const struct { uint32_t cfg, name; } parts[] = {
 		{ 0x10a, 0 }, { 0x1010a, 0x1c0004 }, { 0x101aa, 0x1c0010 }, { 0x101aa, 0x1c0014 }, { 0x1016a, 0x1c0018 }, { 0x1016a, 0x1c001c },
 	};
-	const uint64_t whole = (uint64_t)panel_w * panel_h * 4;
+	const uint64_t whole = (uint64_t)firmware_w * firmware_h * 4;
 	const vm_offset_t u = ml_io_map(UNIT, UNIT_SIZE);
 	const uint32_t can = rd(u + U_CAN), can_1 = (can & U_CAN_MORE) != 0 ? rd(u + U_CAN_1) : 0;
 
@@ -380,7 +393,7 @@ hakios_exynos_refresh_start(void)
 		return false;
 	}
 	if (decon == 0) {
-		decon = ml_io_map(DECON, 0x2000);
+		decon = ml_io_map(DECON, DECON_SIZE);
 	}
 	wr(decon + INT_PENDING, INT_FRAME_BEGUN | INT_FRAME_DONE);
 	if (gic_v3_spi_attach(FRAME_BEGUN_INTID, false, refresh_interrupt, NULL) != KERN_SUCCESS ||
@@ -413,9 +426,96 @@ hakios_exynos_refresh(uint32_t *count, uint64_t *began, uint64_t *sending)
 	return *began != 0 && *sending != 0 && mach_absolute_time() - *began < old;
 }
 
+/* No frame is begun any more, and the one being sent is over. False: it does not end (40 ms), and all goes on as before. */
+static bool
+controller_stop(void)
+{
+	wr(decon + TRIGGER, rd(decon + TRIGGER) | TRIGGER_SHUT);
+	spin_us(50);                                    /* (one begun just before is seen to have been) */
+	for (unsigned waited = 0; waited < 4000; waited++) {
+		if ((rd(decon + GLOBAL_CONTROL) & IDLE) != 0) {
+			return true;
+		}
+		spin_us(10);
+	}
+	hakios_say("scan: the controller does not come to rest: %x, trigger %x\n", rd(decon + GLOBAL_CONTROL), rd(decon + TRIGGER));
+	wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+	return false;
+}
+
+/* The controller at rest, the panel made the other way: the picture after it is the firmware's framebuffer. */
+static bool
+turn(bool to_fast)
+{
+	const bool done = panel_to(decon, to_fast);
+
+	fast = to_fast;
+	panel_w = panel_ways[fast].w;
+	panel_h = panel_ways[fast].h;
+	shown_w = 0;                                    /* (the scaler's settings are for the other size) */
+	wr(decon + WIN_END(window), size(panel_w - 1, panel_h - 1));
+	hakios_exynos_scan_show(firmware, firmware_w, firmware_h, firmware_w * 4, shown_light);
+	wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+	return done;
+}
+
+/* How long a refresh takes, in microseconds, by six of them; 0: they do not come. */
+static uint32_t
+refresh_us(void)
+{
+	uint32_t first = 0, count;
+	uint64_t since = 0, began, sending, ns;
+
+	for (unsigned waited = 0; waited < 200; waited++) {
+		if (hakios_exynos_refresh(&count, &began, &sending)) {
+			if (since == 0) {
+				first = count;
+				since = began;
+			} else if (count - first >= 6) {
+				absolutetime_to_nanoseconds((began - since) / (count - first), &ns);
+				return (uint32_t)(ns / NSEC_PER_USEC);
+			}
+		}
+		sleep_ms(1);
+	}
+	return 0;
+}
+
+bool
+hakios_exynos_scan_fast(void)
+{
+	const uint32_t wanted = 1000000 / panel_ways[1].hz;
+	uint32_t us;
+
+	if (firmware == 0 || fast || firmware_w != panel_ways[0].w || firmware_h != panel_ways[0].h || !panel_look(decon) ||
+	    !hakios_exynos_refresh_start() || !controller_stop()) {
+		return false;
+	}
+	if (!panel_is_known()) {
+		wr(decon + TRIGGER, rd(decon + TRIGGER) & ~TRIGGER_SHUT);
+		return false;
+	}
+	if (turn(true)) {
+		sleep_ms(30);                           /* (what is known of the refresh is of the way before, till then) */
+		us = refresh_us();
+		if (us > wanted - wanted / 20 && us < wanted + wanted / 20) {
+			hakios_say("scan: the panel is %ux%u and refreshes every %u us\n", panel_w, panel_h, us);
+			return true;
+		}
+		hakios_say("scan: the panel at %u refreshes every %u us: back to %u\n", panel_ways[1].hz, us, panel_ways[0].hz);
+	}
+	if (controller_stop()) {
+		turn(false);
+	}
+	return false;
+}
+
 void
 hakios_exynos_scan_stop(void)
 {
+	if (fast && controller_stop()) {                /* (the loader's picture is as big as the firmware's) */
+		turn(false);
+	}
 	if (refresh_ours) {                             /* (nobody is there for them from here on) */
 		wr(decon + INT_ENABLE, rd(decon + INT_ENABLE) & ~(INT_FRAME_BEGUN | INT_FRAME_DONE));
 		wr(decon + INT_PENDING, INT_FRAME_BEGUN | INT_FRAME_DONE);
@@ -436,8 +536,9 @@ hakios_exynos_scan_stop(void)
 void
 hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride, uint32_t light)
 {
-	const bool own = phys == firmware;
-	const uint32_t channel = own ? firmware_channel : SCALER, at = own ? 0 : seen_at(phys);
+	/* (its own channel cannot scale; the scaler's sees it at the same address, by the table or without) */
+	const bool own = phys == firmware && !fast;
+	const uint32_t channel = own ? firmware_channel : SCALER, at = own ? 0 : phys == firmware ? (uint32_t)phys : seen_at(phys);
 
 	if (!own) {
 		if (at == 0) {

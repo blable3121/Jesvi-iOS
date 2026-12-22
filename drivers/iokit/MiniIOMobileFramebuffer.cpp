@@ -167,6 +167,8 @@ static TUNABLE(uint32_t, gDiff, "fb_diff", 0);
  */
 static TUNABLE(uint32_t, gFilter, "fb_filter", 1);
 static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
+/* panel_hz=120: the panel itself made to refresh so often, where it can and this kernel knows how (the Note20 Ultra) */
+static TUNABLE(uint32_t, gPanelHz, "panel_hz", kFBRefreshHz);
 static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 0);
 /*
  * Boot-arg fb_double=1: the frame is scaled into a copy in ordinary memory first and copied to the
@@ -1022,6 +1024,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	flipStart();
 	if (fFlipCount != 0) {
 		gFlipping = this;
+		if (fExynos && gPanelHz > kFBRefreshHz) {
+			hakios_exynos_scan_fast();
+		}
 	}
 	/* (the frame: rows of 4 bytes a pixel, padded to 64 bytes as IOSurface pads them, and a little to spare) */
 	fScanLead = usToAbs(gScanLeadUs >= 1000 && gScanLeadUs <= 8000 ? gScanLeadUs : 2000);

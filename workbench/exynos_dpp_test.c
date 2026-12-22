@@ -2,7 +2,8 @@
  * The Exynos 990's display controller as the display driver uses it (drivers/board/exynos_dpp.c), over made-up registers
  * set as S-Boot leaves them: the window found and fed from the channel with the scaler, a picture's size and address, the
  * light, the way back to the firmware's own, frames above 4 GB seen through the memory unit, and a controller that is not
- * set that way left alone.
+ * set that way left alone. And the panel at 120 (exynos_panel.h), with a panel behind the link that does what it is told,
+ * refreshes as it is set to, and has its voltages in a flash chip: what it was sent is what Samsung's kernel sends it.
  */
 #include <stdarg.h>
 #include <time.h>
@@ -16,14 +17,16 @@ void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
 #define ROOM_PHYS       0x8c0001000ull          /* (as on the phone: a page's alignment, not the table's) */
 #define TABLE_PHYS      0x8c0004000ull
 static uint64_t clock_now = 1000000000;
-#define mach_absolute_time()    (clock_now)
+static uint64_t the_time(void);
+static void the_time_goes(uint64_t nanoseconds);
+#define mach_absolute_time()    the_time()
+#define delay_for_interval(interval, scale)     the_time_goes((uint64_t)(interval) * (scale))
 static vm_offset_t room_at(void);
 uint64_t kvtophys(vm_offset_t va) { return ROOM_PHYS + (va - room_at()); }
-#include "board/exynos_dpp.c"
-static vm_offset_t room_at(void) { return (vm_offset_t)room; }
-
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#include "board/exynos_dpp.c"
+static vm_offset_t room_at(void) { return (vm_offset_t)room; }
 
 static struct hakios_board phone = { .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
@@ -33,11 +36,200 @@ vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; 
 static uint32_t regs[0xc8000 / 4];
 static unsigned writes;
 static uint32_t *reg(vm_offset_t a) { return &regs[(a - FIRST) / 4]; }
-uint32_t hakios_test_rd(vm_offset_t a) { return *reg(a); }
+
+/*
+ * The panel. It takes packets as the link sends them, keeps its registers by what is written where, and refreshes: each
+ * time the controller, unless its trigger is shut, takes what it was asked to take and says that a frame begins.
+ */
+static struct {
+	uint8_t reg[256][128];
+	uint8_t pps[128], payload[256], id[3];
+	unsigned offset, held, asked, answers, packets;
+	uint32_t answer[4];
+	bool open, dsc, deaf, lazy;                     /* (deaf: packets do not leave; lazy: at 60 whatever it is told) */
+	unsigned torn;                                  /* frames of a size that is not the panel's */
+	uint64_t refreshed;
+} panel;
+static void (*handler[2])(void *, uint32_t);
+
+static bool at_120(void) { return panel.reg[0x60][0] == 0x08 && !panel.lazy; }
+
+static void
+panel_takes(uint8_t kind, uint32_t length)
+{
+	const uint8_t *b = panel.payload;
+
+	panel.packets++;
+	panel.held = 0;
+	if (kind == DSI_PPS) {
+		CHECK(length == 128);
+		memcpy(panel.pps, b, 128);
+		return;
+	}
+	CHECK(kind == DSI_LONG && length > 0);
+	if (b[0] == 0x9f || b[0] == 0xf0) {
+		panel.open = b[1] == (b[0] == 0x9f ? 0xa5 : 0x5a);
+		return;
+	}
+	CHECK(panel.open);
+	if (b[0] == 0xb0) {
+		panel.offset = b[1];
+		return;
+	}
+	memcpy(panel.reg[b[0]] + panel.offset, b + 1, length - 1);
+	panel.offset = 0;
+}
+
+/* does the time go on: a refresh, if one is due */
+static void
+panel_lives(void)
+{
+	uint64_t period;
+
+	nanoseconds_to_absolutetime(at_120() ? 8333333 : 16666667, &period);
+	if (panel.reg[0x60][0] == 0xff || clock_now - panel.refreshed < period) {
+		return;
+	}
+	panel.refreshed = clock_now;
+	if ((*reg(DECON + TRIGGER) & TRIGGER_SHUT) != 0) {
+		return;
+	}
+	*reg(DECON + UPDATE_REQ) = 0;
+	{
+		const uint32_t w = (uint32_t)(panel.reg[0x2a][2] << 8 | panel.reg[0x2a][3]) + 1;
+		const uint32_t h = (uint32_t)(panel.reg[0x2b][2] << 8 | panel.reg[0x2b][3]) + 1;
+
+		if (w > 1 && (*reg(DECON + 0xa0) != (h << 16 | w) || *reg(LINK + L_LINES) != h || *reg(DECON + WIN_END(5)) != ((h - 1) << 16 | (w - 1)))) {
+			panel.torn++;
+		}
+	}
+	if (handler[1] != NULL && (*reg(DECON + INT_ENABLE) & INT_FRAME_BEGUN) != 0) {
+		*reg(DECON + INT_PENDING) |= INT_FRAME_BEGUN;
+		handler[1](NULL, 286);
+		clock_now += period / 2;
+		*reg(DECON + INT_PENDING) |= INT_FRAME_DONE;
+		handler[0](NULL, 285);
+	}
+}
+static bool passing;                                    /* the time goes by itself, a little at every look */
+static uint64_t
+the_time(void)
+{
+	static bool in;
+
+	if (passing && !in) {
+		in = true;
+		clock_now += 20000;
+		panel_lives();
+		in = false;
+	}
+	return clock_now;
+}
+
+static void
+the_time_goes(uint64_t nanoseconds)
+{
+	uint64_t ticks;
+
+	nanoseconds_to_absolutetime(nanoseconds, &ticks);
+	for (const uint64_t end = clock_now + ticks; passing && clock_now < end;) {
+		(void)the_time();
+	}
+}
+
+/* The flash chip, on its bus: a FIFO that echoes, but where the chip answers. */
+static struct { uint8_t cell[VOLTAGES_SIZE], in[128]; unsigned got, put, taken, at; uint32_t address, config; bool chosen; } flash;
+static uint32_t others[4][0x1000 / 4];                  /* pins, clocks, the USI's mode, the bus */
+static uint32_t *
+other(vm_offset_t a)
+{
+	switch (a & ~0xfffull) {
+	case 0x15c30000: return &others[0][(a & 0xfff) / 4];
+	case 0x15c01000: case 0x15c02000: case 0x15c03000: return &others[1][(a - 0x15c01000) % 0x1000 / 4];
+	case 0x15c22000: return &others[2][(a & 0xfff) / 4];
+	case 0x15d20000: return &others[3][(a & 0xfff) / 4];
+	default: fprintf(stderr, "no such register: %llx\n", (unsigned long long)a); abort();
+	}
+}
+
+uint32_t
+hakios_test_rd(vm_offset_t a)
+{
+	if (a < FIRST || a >= FIRST + sizeof(regs)) {
+		if (a == 0x15d20000 + SPI_STATUS) {
+			return (flash.config & SPI_RECEIVE) != 0 ? (flash.put - flash.taken) << 15 : 0;
+		}
+		if (a == 0x15d20000 + SPI_RX) {
+			return flash.in[flash.taken++ % sizeof(flash.in)];
+		}
+		return *other(a);
+	}
+	if (a == DECON + GLOBAL_CONTROL) {
+		(void)the_time();
+		return *reg(a) | ((*reg(DECON + TRIGGER) & TRIGGER_SHUT) != 0 ? IDLE : 0);
+	}
+	if (a == LINK + L_QUEUES) {
+		return (panel.deaf ? 0 : L_ALL_SENT) | (panel.answers == 0 ? L_NO_ANSWER : 0);
+	}
+	if (a == LINK + L_ANSWER) {
+		CHECK(panel.answers != 0);
+		return panel.answer[2 - panel.answers--];
+	}
+	return *reg(a);
+}
+
 void
 hakios_test_wr(vm_offset_t a, uint32_t v)
 {
 	writes++;
+	if (a < FIRST || a >= FIRST + sizeof(regs)) {
+		*other(a) = v;
+		if (a == 0x15d20000 + SPI_SELECT) {
+			flash.chosen = v == 0;
+			flash.at = flash.address = 0;
+		} else if (a == 0x15d20000 + SPI_CONFIG) {
+			flash.config = v;
+			if ((v & SPI_RESET) != 0) {
+				flash.put = flash.taken = 0;
+			}
+		} else if (a == 0x15d20000 + SPI_TX) {
+			CHECK(flash.chosen && (flash.at != 0 || v == FLASH_READ));      /* (reading is all that is ever asked of it) */
+			if (flash.at > 0 && flash.at < 4) {
+				flash.address = flash.address << 8 | v;
+			}
+			flash.in[flash.put++ % sizeof(flash.in)] = flash.at < 4 ? 0xff :
+			    flash.address == VOLTAGES_AT && flash.at - 4 < sizeof(flash.cell) ? flash.cell[flash.at - 4] : 0xff;
+			flash.at++;
+		}
+		return;
+	}
+	if (a == LINK + L_PAYLOAD) {
+		CHECK(panel.held + 4 <= sizeof(panel.payload));
+		memcpy(panel.payload + panel.held, &v, 4);
+		panel.held += 4;
+		return;
+	}
+	if (a == LINK + L_HEADER) {
+		CHECK((*reg(DECON + TRIGGER) & TRIGGER_SHUT) != 0);             /* (never into a frame) */
+		if ((v & 0xff) == DSI_ANSWER_SIZE) {
+			panel.asked = v >> 8 & 0xffff;
+		} else if ((v & 0xff) == DSI_READ) {
+			CHECK((v & L_ANSWER_WANTED) != 0 && (v >> 8 & 0xff) == 0x04);
+			panel.answer[0] = 0x1c | panel.asked << 8;
+			panel.answer[1] = panel.id[0] | (uint32_t)panel.id[1] << 8 | (uint32_t)panel.id[2] << 16;
+			panel.answers = 2;
+			*reg(LINK + L_HAPPENED) |= L_ANSWERED;
+		} else if ((v & 0xff) == DSI_COMPRESS) {
+			panel.dsc = (v >> 8 & 0xff) == 1;
+		} else {
+			panel_takes(v & 0xff, v >> 8 & 0xffff);
+		}
+		return;
+	}
+	if (a == LINK + L_HAPPENED) {
+		*reg(a) &= ~v;
+		return;
+	}
 	if (a == DECON + INT_PENDING) {
 		*reg(a) &= ~v;
 		return;
@@ -60,6 +252,40 @@ sboot(void)
 	*reg(FETCH(0) + F_IMG_SIZE) = 3088u << 16 | 1440;
 	*reg(FETCH(0) + F_BASE) = FB;
 	*reg(SCALE(5) + S_IN_CON) = 0xf9;
+	*reg(DECON + TRIGGER) = 0x1001;
+	*reg(DECON + WIN_END(5)) = 3087u << 16 | 1439;
+	/* (the encoders' and the link's, as Samsung's kernel printed them on the phone at 1440x3088) */
+	{
+		static const struct { uint32_t at, value; } said[] = {
+			{ 0x0a0, 0x0c1005a0 }, { 0x120, 0x0c1000f0 }, { 0x124, 0xf0 }, { 0x128, 0x00c100f0 }, { 0x200, 0x0c1005a0 },
+			{ 0x0c, 0x30f0 }, { 0x20, 0x11000089 }, { 0x24, 0x30800c10 }, { 0x28, 0x02d000c1 }, { 0x2c, 0x02d002d0 },
+			{ 0x30, 0x020001b4 }, { 0x34, 0x0020158b }, { 0x38, 0x000a000c }, { 0x3c, 0x00800066 }, { 0x40, 0x180010f0 },
+		};
+		static const struct { uint32_t at, value; } link[] = {
+			{ 0x30, 0xc10 }, { 0x34, 0x14cc }, { 0x38, 0x1e0 }, { 0x3c, 0x0c1001e0 }, { 0x78, 0x02d002d0 }, { 0x84, 0x1c },
+			{ 0x88, 0x2d3a345e },
+		};
+
+		for (unsigned i = 0; i < 15; i++) {
+			*reg(DECON + (i < 5 ? 0 : 0x4000) + said[i].at) = said[i].value;
+			*reg(DECON + (i < 5 ? 0 : 0x5000) + said[i].at) = said[i].value;
+		}
+		for (unsigned i = 0; i < 7; i++) {
+			*reg(LINK + link[i].at) = link[i].value;
+		}
+	}
+	memcpy(panel.id, "\x81\x04\x56", 3);
+	for (unsigned row = 0; row < 6; row++) {                        /* (made up, each row its own) */
+		for (unsigned i = 0; i < 14; i++) {
+			flash.cell[14 * row + i] = (uint8_t)(0x30 + 16 * row + i);
+		}
+	}
+	for (unsigned i = 0, sum = 0; i < 84; i++) {
+		sum += flash.cell[i];
+		flash.cell[84] = (uint8_t)(sum >> 8);
+		flash.cell[85] = (uint8_t)sum;
+	}
+	memcpy(flash.cell + 86, "\x01\x05\x03", 3);
 }
 
 static void
@@ -199,7 +425,6 @@ left_alone(void)
 	CHECK(writes == 0);
 }
 
-static void (*handler[2])(void *, uint32_t);
 static bool no_interrupts;
 kern_return_t
 gic_v3_spi_attach(uint32_t intid, bool edge, void (*h)(void *context, uint32_t intid), void *context __unused)
@@ -249,12 +474,141 @@ the_panels_refresh(void)
 	CHECK(!hakios_exynos_refresh_start());
 }
 
+/* The panel's registers as Samsung's kernel left them on the phone, each way ("to120", "to60": its log). */
+static void
+as_samsung_sets_it(bool at_120hz)
+{
+	static const struct { uint8_t at, offset, length; const char *value[2]; } said[] = {
+		{ 0x2a, 0, 4, { "\x00\x00\x05\x9f", "\x00\x00\x04\x37" } }, { 0x2b, 0, 4, { "\x00\x00\x0c\x0f", "\x00\x00\x09\x0b" } },
+		{ 0xba, 0, 1, { "\x01", "\x02" } }, { 0xb9, 0, 5, { "\x09\x0c\x20\x0c\x3f", "\x09\x0c\x20\x0c\x3f" } },
+		{ 0xbd, 6, 9, { "\x00\x01\x00\x00\x01\x00\x00\x00\x00", "\x00\x00\x10\x00\x01\x00\x00\x00\x01" } },
+		{ 0xbd, 0x13, 1, { "\x41", "\x41" } },
+		{ 0xf2, 0, 17, { "\xc3\xb4\x04\x14\x01\x20\x00\x10\x10\x00\x14\xbc\x20\x00\x30\x0f\xe0",
+		    "\xc1\xb4\x04\x00\x01\x20\x00\x10\x10\x00\x14\xbc\x20\x00\x10\x10\x00" } },
+		{ 0x6a, 0x12, 2, { "\x00\x0f", "\x21\x0f" } },
+		{ 0xb1, 0x2b, 2, { "\x0c\x60", "\x0c\x60" } }, { 0xb1, 0x3d, 2, { "\x0c\x60", "\x0c\x60" } },
+		{ 0xb1, 0x43, 2, { "\x0c\x40", "\x0c\x40" } }, { 0xb1, 0x55, 2, { "\x0c\x40", "\x0c\x40" } },
+		{ 0xb1, 0x3f, 2, { "\x0c\x22", "\x0c\x22" } }, { 0xb1, 0x57, 2, { "\x0c\x02", "\x0c\x02" } },
+		{ 0xb1, 0x41, 2, { "\x02\x00", "\x02\x00" } }, { 0xb1, 0x59, 2, { "\x01\xf8", "\x01\xf8" } },
+		{ 0x60, 0, 2, { "\x00\x00", "\x08\x00" } }, { 0xf7, 0, 1, { "\x0f", "\x0f" } },
+	};
+
+	for (unsigned i = 0; i < sizeof(said) / sizeof(said[0]); i++) {
+		if (memcmp(panel.reg[said[i].at] + said[i].offset, said[i].value[at_120hz], said[i].length) != 0) {
+			fprintf(stderr, "register %02x at %02x\n", said[i].at, said[i].offset);
+			CHECK(!"the panel's register");
+		}
+	}
+	CHECK(!panel.open && panel.dsc);
+	CHECK(memcmp(panel.pps + 6, at_120hz ? "\x09\x0c\x04\x38\x00\xc1\x02\x1c\x02\x1c\x02\x00\x02\x0e\x00\x20\x12\xd7\x00\x07" :
+	    "\x0c\x10\x05\xa0\x00\xc1\x02\xd0\x02\xd0\x02\x00\x02\x68\x00\x20\x15\x8b\x00\x0a", 20) == 0);
+	CHECK(panel.pps[0] == 0x11 && panel.pps[32] == 0x18 && panel.pps[86] == 0x6b && panel.pps[87] == 0xf4 && panel.pps[88] == 0);
+	/* (its voltages: the first row, or the fourth; seven 0 between them and the last) */
+	for (unsigned i = 0; i < 14; i++) {
+		CHECK(panel.reg[0xf4][0x29 + i] == (at_120hz ? 0x60 : 0x30) + i);
+	}
+	CHECK(panel.reg[0xf4][0x29 + 14] == 0 && panel.reg[0xf4][0x3d] == 0 && panel.reg[0xf4][0x3e] == (at_120hz ? 3 : 5));
+}
+
+static void
+panel_at_120(void)
+{
+	static uint32_t before[sizeof(regs) / sizeof(regs[0])];
+	uint32_t count;
+	uint64_t began, sending;
+
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	memcpy(before, regs, sizeof(regs));
+	passing = true;
+	CHECK(hakios_exynos_scan_fast());
+	as_samsung_sets_it(true);
+	CHECK(at_120() && panel.torn == 0);
+	/* the controller and the link: what Samsung's rules make of 1080x2316 */
+	CHECK(*reg(DECON + 0x0a0) == 0x090c0438 && *reg(DECON + 0x200) == 0x090c0438 && *reg(DECON + 0x120) == 0x090c00b4);
+	CHECK(*reg(DECON + 0x124) == 0xb4 && *reg(DECON + 0x128) == 0x00c100b4 && *reg(DECON + WIN_END(5)) == (2315u << 16 | 1079));
+	for (unsigned e = 0x4000; e <= 0x5000; e += 0x1000) {
+		CHECK(*reg(DECON + e + 0x0c) == 0x30b4 && *reg(DECON + e + 0x24) == 0x3080090c && *reg(DECON + e + 0x28) == 0x021c00c1);
+		CHECK(*reg(DECON + e + 0x2c) == 0x021c021c && *reg(DECON + e + 0x30) == 0x020001b4 && *reg(DECON + e + 0x34) == 0x002012d7);
+		CHECK(*reg(DECON + e + 0x38) == 0x0007000c && *reg(DECON + e + 0x3c) == 0x00800087 && *reg(DECON + e + 0x40) == 0x180010f0);
+	}
+	CHECK(*reg(LINK + 0x30) == 2316 && *reg(LINK + 0x34) == 0x1e56 && *reg(LINK + 0x38) == 360 && *reg(LINK + 0x3c) == (2316u << 16 | 360));
+	CHECK(*reg(LINK + 0x78) == (540u << 16 | 540) && *reg(LINK + 0x84) == 21 && *reg(LINK + 0x88) == (5789u << 16 | 6703));
+	/* the firmware's framebuffer goes through the scaler, all of it */
+	CHECK((*reg(DECON + DATA_PATH_1) >> 20 & 7) == SCALER && *reg(FETCH(5) + F_BASE) == FB);
+	CHECK(*reg(SCALE(5) + S_IMG_SIZE) == (3088u << 16 | 1440) && *reg(SCALE(5) + S_SCALED_SIZE) == (2316u << 16 | 1080));
+	CHECK(*reg(SCALE(5) + S_H_RATIO) == (4u << 20) / 3 && *reg(SCALE(5) + S_V_RATIO) == (4u << 20) / 3);
+	/* and the window server's */
+	hakios_exynos_scan_show(0xc0004000u, 828, 1792, 3328, 255);
+	CHECK(*reg(SCALE(5) + S_SCALED_SIZE) == (2316u << 16 | 1080) && *reg(SCALE(5) + S_H_RATIO) == (828u << 20) / 1080);
+	CHECK(hakios_exynos_refresh(&count, &began, &sending) && !hakios_exynos_scan_fast());
+	/* the way back: everything as it was found, for the loader */
+	hakios_exynos_scan_show(FB, 1440, 3088, 5760, 255);
+	CHECK((*reg(DECON + DATA_PATH_1) >> 20 & 7) == SCALER);
+	hakios_exynos_scan_stop();
+	as_samsung_sets_it(false);
+	CHECK(!at_120() && panel.torn == 0 && (*reg(DECON + DATA_PATH_1) >> 20 & 7) == 0 && *reg(DECON + TRIGGER) == 0x1001);
+	for (vm_offset_t a = DECON; a < DECON + DECON_SIZE; a += 4) {
+		if (*reg(a) != before[(a - FIRST) / 4] && a != DECON + INT_ENABLE && a != DECON + UPDATE_REQ && a != DECON + INT_PENDING) {
+			fprintf(stderr, "%llx: %x, was %x\n", (unsigned long long)a, *reg(a), before[(a - FIRST) / 4]);
+			CHECK(!"put back");
+		}
+	}
+	for (vm_offset_t a = LINK + 0x30; a < LINK + 0x90; a += 4) {
+		CHECK(*reg(a) == before[(a - FIRST) / 4] || a == LINK + L_HAPPENED);
+	}
+}
+
+/* whatever is not as it should be: the panel stays, or goes back to, what it was */
+static void
+panel_stays_at_60(void)
+{
+	CHECK(!hakios_exynos_scan_fast());                      /* (nothing started) */
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	passing = true;
+	*reg(DECON + 0x5034) ^= 1;                              /* an encoder set another way */
+	CHECK(!hakios_exynos_scan_fast() && panel.packets == 0 && *reg(DECON + TRIGGER) == 0x1001);
+	*reg(DECON + 0x5034) ^= 1;
+	panel.id[2] = 0x51;                                     /* an older panel */
+	CHECK(!hakios_exynos_scan_fast() && panel.packets == 0 && *reg(DECON + TRIGGER) == 0x1001);
+	panel.id[2] = 0x56;
+	*reg(LINK + L_TE_STABLE) = 7;                           /* (this may be otherwise) */
+	panel.lazy = true;                                      /* it takes the commands and refreshes as before */
+	CHECK(!hakios_exynos_scan_fast());
+	as_samsung_sets_it(false);
+	CHECK(!fast && panel_w == 1440 && *reg(DECON + 0xa0) == 0x0c1005a0 && *reg(LINK + L_TE_STABLE) == 7 && panel.torn == 0);
+	CHECK((*reg(DECON + DATA_PATH_1) >> 20 & 7) == 0 && *reg(DECON + TRIGGER) == 0x1001);
+}
+
+/* a flash chip that is not written: the panel keeps the voltages it has */
+static void
+no_voltages(void)
+{
+	flash.cell[3]++;
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	passing = true;
+	CHECK(hakios_exynos_scan_fast() && !panel_voltages_known);
+	CHECK(at_120() && panel.reg[0xf4][0x29] == 0 && panel.torn == 0);
+}
+
+/* a link that takes nothing: the trigger is let go again, and nobody waits for ever */
+static void
+a_dead_link(void)
+{
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	passing = true;
+	panel.deaf = true;
+	CHECK(!hakios_exynos_scan_fast());
+	CHECK(!fast && *reg(DECON + TRIGGER) == 0x1001 && *reg(DECON + 0xa0) == 0x0c1005a0);
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } all[] = {
 		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light },
 		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone }, { "the_panels_refresh", the_panels_refresh },
+		{ "panel_at_120", panel_at_120 }, { "panel_stays_at_60", panel_stays_at_60 }, { "no_voltages", no_voltages },
+		{ "a_dead_link", a_dead_link },
 	};
 
 	for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
