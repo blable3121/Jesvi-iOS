@@ -262,6 +262,13 @@ unit_start(void)
 		wr(u + U_CTRL_VM, U_ON);
 	}
 	unit = u;
+	for (unsigned look = 0; look < 3; look++) {     /* (the panel is being shown: right away, and two refreshes on) */
+		delay(look == 0 ? 10 : 17000);
+		hakios_say("scan: the memory unit on, look %u: faults %x, at %x (%x); table %x of %llx, there %x\n", look, rd(u + U_FAULTS),
+		    rd(u + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT)), rd(u + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT) + 4),
+		    rd(u + unit_vm + U_TABLE), (unsigned long long)kvtophys((vm_offset_t)table), table[firmware / MEGABYTE]);
+		wr(u + U_FAULTS_SEEN, rd(u + U_FAULTS));
+	}
 	return true;
 }
 
