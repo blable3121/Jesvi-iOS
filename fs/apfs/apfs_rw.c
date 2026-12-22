@@ -176,6 +176,7 @@ static LCK_MTX_DECLARE(apfs_rw_list_lock, &apfs_rw_grp);
 static struct apfs_rwmount *apfs_rw_mounts;
 
 extern bool hakios_vm_privileged(void);
+extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 
 static uint64_t
 rw_us(uint64_t t0)
@@ -484,7 +485,7 @@ rw_commit(struct apfs_rwmount *rm, enum rw_push push)
 				}
 				vnode_put(vp);
 			}
-			printf("apfs-rw: before commit %llu: %llu files pushed in %llu ms, %llu requests; longest %llu ms, %llu requests: %s "
+			hakios_tl("apfs-rw: before commit %llu: %llu files pushed in %llu ms, %llu requests; longest %llu ms, %llu requests: %s "
 			    "(inode %llu); device writes so far %llu in %llu ms, commits %llu ms, fsyncs %llu\n", rm->rm_commits,
 			    rm->rm_n_pushed - files, rw_us(began) / 1000, rm->rm_n_strategy - io, rm->rm_push_most_us / 1000,
 			    rm->rm_push_most_io, name, rm->rm_push_most_id, rm->rm_n_dwrite, rm->rm_t_dwrite / 1000, rm->rm_commit_us / 1000,
@@ -1818,7 +1819,7 @@ apfs_rw_pageout(struct vnop_pageout_args *ap)
 	if (!node->n_written && !node->n_pushing && !ubc_is_mapped_writable(vp)) {
 		node->n_written = true;
 		if (rm->rm_n_unmarked++ < 8) {
-			printf("apfs-rw: inode %llu has a dirty page and was not marked as written\n", (unsigned long long)node->n_id);
+			hakios_tl("apfs-rw: inode %llu has a dirty page and was not marked as written\n", (unsigned long long)node->n_id);
 		}
 	}
 	/*
