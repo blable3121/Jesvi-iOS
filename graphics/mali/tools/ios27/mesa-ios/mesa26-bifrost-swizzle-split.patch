@@ -1,0 +1,26 @@
+Starbite: a 16-bit operation whose two halves come from two words (v.yz, folded together by the last copy propagation)
+is split again before instruction selection. Without it a release build reads the wrong half (v.wz) and a build with
+assertions stops in bi_alu_src_index: RenderBox's filter_color and primitive_image, 26.2.6 as released.
+
+--- a/src/panfrost/compiler/bifrost/bifrost_nir.c
++++ b/src/panfrost/compiler/bifrost/bifrost_nir.c
+@@ -1286,6 +1286,19 @@
+    NIR_PASS(_, nir, nir_opt_copy_prop);
+    NIR_PASS(_, nir, nir_opt_dce);
+ 
++   /* Copy propagation folds vec2(v.y, v.z) of 16-bit values into a source v.yz, which is halves of two words: no
++    * instruction reads that (bi_alu_src_index asserts, and without asserts reads v.wz). Such an operation is split
++    * again; what copy propagation then finds can make another, one component narrower each time. */
++   bool split = true;
++   while (split) {
++      split = false;
++      NIR_PASS(split, nir, nir_lower_alu_width, bi_vectorize_filter, &gpu_id);
++      if (split) {
++         NIR_PASS(_, nir, nir_opt_copy_prop);
++         NIR_PASS(_, nir, nir_opt_dce);
++      }
++   }
++
+    info->tls_size = nir->scratch_size;
+    info->stage = nir->info.stage;
+    info->fau.max = PAN_MAX_PUSH;

@@ -57,7 +57,7 @@
 #include "util/u_dynarray.h"
 
 /* Bump when what a cache entry holds, or how a binary is made from AIR, changes (a new Mesa pin or patch too). */
-#define MM_CACHE_VERSION 9 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
+#define MM_CACHE_VERSION 10 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
                             * 4: a fragment function's key holds its targets' formats (framebuffer fetch);
                             * 5: noperspective from the linked fragment function; 6: render functions' device
                             * buffers (the trailer's table and buffer words); 7: fragment functions reserve FAU
