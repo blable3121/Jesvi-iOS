@@ -63,6 +63,7 @@ extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
 extern void hakios_sec_ts_quiesce(void);
 extern void hakios_max77705_quiesce(void);
+extern void hakios_exynos_clock_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_usb_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
@@ -676,6 +677,7 @@ loader_return(void)
 	hakios_goodix_quiesce();       /* the Goodix touch controller's polling stopped, the chip powered down, if it was powered up */
 	hakios_fts_quiesce();          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
+	hakios_exynos_clock_quiesce();
 	hakios_max77705_quiesce();
 	hakios_sec_ts_quiesce();       /* ... and Samsung's, on an Exynos phone */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */

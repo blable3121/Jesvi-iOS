@@ -42,6 +42,7 @@
 #define F_SRC_OFFSET            0x014u
 #define F_IMG_SIZE              0x018u
 #define F_BASE                  0x040u                  /* (the second plane's after it) */
+#define F_IN_USE                0x800u                  /* the same registers as the channel uses them this frame */
 #define FETCH_CHANNELS          6
 
 #define SCALE(c)                (0x19091000ull + 0x1000 * (c))
@@ -106,6 +107,24 @@ scaler_filter(void)
 	}
 }
 
+/* (into the log) the words of LENGTH bytes from FROM that are not 0 */
+static void
+words(const char *what, vm_offset_t from, uint32_t first, uint32_t length)
+{
+	char line[220];
+	int used = 0;
+
+	line[0] = 0;
+	for (uint32_t at = first; at < first + length && used < (int)sizeof(line) - 24; at += 4) {
+		const uint32_t w = rd(from + at);
+
+		if (w != 0) {
+			used += snprintf(line + used, sizeof(line) - (size_t)used, " %x=%x", at, w);
+		}
+	}
+	hakios_say("scan: %s:%s\n", what, line);
+}
+
 bool
 hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 {
@@ -129,7 +148,9 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 		hakios_say("scan: window %u, %x to %x, from channel %u: %x at %x, format %x; trigger %x, alpha %x %x\n", window,
 		    rd(decon + WIN_START(window)), rd(decon + WIN_END(window)), firmware_channel, rd(from + F_IMG_SIZE), rd(from + F_BASE),
 		    rd(from + F_IN_CON), rd(decon + 0x70), rd(decon + WIN_CONTROL_0(window)), rd(decon + WIN_CONTROL_1(window)));
-		if (rd(from + F_BASE) == framebuffer && rd(from + F_IMG_SIZE) == size(width, height)) {
+		words("its registers", from, 0, 0x100);
+		words("its registers in use", from, 0x800, 0x100);
+		if ((rd(from + F_BASE) == framebuffer || rd(from + F_IN_USE + F_BASE) == framebuffer) && rd(from + F_IMG_SIZE) == size(width, height)) {
 			in_con = rd(from + F_IN_CON);
 			break;
 		}

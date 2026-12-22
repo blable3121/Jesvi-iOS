@@ -1,0 +1,289 @@
+/*
+ * The Exynos 990's clocks (drivers/board/exynos_clock.c), run as it is against a model of the APM: its SRAM with the
+ * channels and the table of speeds, and what it does when its interrupt is raised.
+ */
+#include <stdarg.h>
+
+#include "fakekernel.h"
+
+#pragma GCC diagnostic ignored "-Wunused-function"
+void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
+#define KERNEL 1
+#define HAKIOS_MMIO_TEST 1
+#ifndef __ARM_ARCH
+#define __builtin_arm_dsb(x) __sync_synchronize()
+#elif !defined(__clang__)
+#define __builtin_arm_dsb(x) __sync_synchronize()
+#endif
+#include "board/exynos_clock.c"
+
+static int failures;
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
+
+static uint32_t apm[SRAM_BYTES / 4], khz_of[16], degrees[4], sets, wrong_first;
+static bool deaf, sensors_off;
+static int battery = 25;
+int hakios_battery_temperature(void) { return battery; }
+static struct hakios_board phone = { .soc = "exynos990" };
+const struct hakios_board *hakios_board(void) { return &phone; }
+vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
+
+#define CHANNELS_AT     0x7100u
+#define PLUGINS_AT      0x7600u
+#define NAME_AT         0x7702u         /* (a name need not begin at a word) */
+#define PLUGIN_AT       0x9000u
+#define QUEUE(i)        (0x20000u + 0x1000u * (i))
+
+static uint32_t table_at(uint32_t id) { return PLUGIN_AT + SPEEDS + SPEEDS_ENTRY * id; }
+
+static void
+speeds_put(uint32_t id, const uint32_t *khz, uint32_t count)
+{
+	const uint32_t values = 0x400 + 0x100 * id;
+
+	apm[table_at(id) / 4] = 2 | count << 8;
+	apm[table_at(id) / 4 + 5] = values | 0x1234u << 16;
+	for (uint32_t i = 0; i < count; i++) {
+		apm[(PLUGIN_AT + SPEEDS + values) / 4 + 2 * i] = khz[i];
+		apm[(PLUGIN_AT + SPEEDS + values) / 4 + 2 * i + 1] = 700000;
+	}
+}
+
+static void
+apm_made(void)
+{
+	static const uint32_t ids[3] = { 2, CHANNEL_CLOCKS, CHANNEL_HEAT };
+	static const uint32_t small[] = { 2210000, 2002000, 1950000, 1742000, 1482000, 1248000, 1066000, 949000, 897000, 715000, 442000 };
+	static const uint32_t middle[] = { 2600000, 2504000, 2106000, 1794000, 1508000, 1092000, 507000 };
+	static const uint32_t big[] = { 3016000, 2730000, 2314000, 1924000, 1690000, 1222000, 546000 };
+	static const uint32_t gpu[] = { 832000, 800000, 702000, 650000, 572000, 377000, 260000, 156000 };
+	const uint8_t name[] = "DVFS_9830";
+
+	apm[ABOUT / 4 + ABOUT_PLUGINS] = PLUGINS_AT;
+	apm[ABOUT / 4 + ABOUT_PLUGIN_COUNT] = 2;
+	apm[ABOUT / 4 + ABOUT_CHANNELS] = CHANNELS_AT;
+	apm[ABOUT / 4 + ABOUT_CHANNEL_COUNT] = 3;
+	apm[PLUGINS_AT / 4 + PLUGIN_WORDS + PLUGIN_BASE] = PLUGIN_AT | 1;
+	apm[PLUGINS_AT / 4 + PLUGIN_WORDS + PLUGIN_NAME] = NAME_AT;
+	memcpy((uint8_t *)apm + NAME_AT, name, sizeof(name));
+	for (uint32_t i = 0; i < 3; i++) {
+		uint32_t *c = &apm[CHANNELS_AT / 4 + CHANNEL_WORDS * i];
+
+		c[0] = ids[i];
+		c[4] = QUEUE(i);
+		c[5] = QUEUE(i) + 4;
+		c[6] = QUEUE(i) + 0x100;
+		c[10] = QUEUE(i) + 8;
+		c[11] = QUEUE(i) + 12;
+		c[12] = QUEUE(i) + 0x800;
+		c[CHANNEL_LENGTH] = 4;
+		c[CHANNEL_MESSAGE] = 16;
+	}
+	speeds_put(SMALL, small, 11);
+	speeds_put(MIDDLE, middle, 7);
+	speeds_put(BIG, big, 7);
+	speeds_put(GPU, gpu, 8);
+	khz_of[MEMORY] = 1539000;
+	khz_of[SMALL] = 1066000;
+	khz_of[MIDDLE] = 1092000;
+	khz_of[BIG] = 1222000;
+	khz_of[GPU] = 260000;
+	degrees[0] = 41;
+	degrees[1] = 40;
+	degrees[2] = 39;
+	degrees[3] = 38;
+}
+
+/* everything in a channel's queue answered, in turn */
+static void
+apm_works(uint32_t id)
+{
+	const uint32_t i = id == CHANNEL_CLOCKS ? 1 : 2;
+	uint32_t *q = &apm[QUEUE(i) / 4];
+
+	CHECK(id == CHANNEL_CLOCKS || id == CHANNEL_HEAT, "channel %u woken", id);
+	while (q[0] != q[1]) {
+		uint32_t m[4], *out;
+
+		memcpy(m, &q[0x100 / 4 + 4 * q[0]], sizeof(m));
+		q[0] = (q[0] + 1) % 4;
+		if (deaf) {
+			continue;
+		}
+		if (wrong_first != 0) {
+			uint32_t *old = &q[0x800 / 4 + 4 * q[3]];       /* an answer that came too late for who asked */
+
+			wrong_first--;
+			old[0] = (m[0] & 0xffff) | 62u << 16;
+			old[1] = 1;
+			q[3] = (q[3] + 1) % 4;
+		}
+		CHECK((m[0] >> 16 & 0x3f) != 0 && m[0] >> 22 == 0, "a message without its number: %x", m[0]);
+		if (id == CHANNEL_CLOCKS) {
+			const uint32_t clock = m[0] & 0xffff;
+
+			CHECK(clock == MEMORY || clock == SMALL || clock == MIDDLE || clock == BIG || clock == GPU, "clock %u", clock);
+			if (m[2] == ASK_GET) {
+				m[1] = khz_of[clock];
+			} else {
+				CHECK(m[2] == ASK_SET && clock != MEMORY, "asked %u of %u", m[2], clock);
+				khz_of[clock] = m[1];
+				sets++;
+			}
+		} else if ((m[1] & 0xff) == HEAT_READ) {
+			m[1] = (m[1] & 0xffffff) | (sensors_off ? 0 : degrees[m[1] >> 16 & 3]) << 24;
+		} else if ((m[1] & 0xff) == HEAT_ON) {
+			sensors_off = false;
+		}
+		out = &q[0x800 / 4 + 4 * q[3]];
+		memcpy(out, m, sizeof(m));
+		q[3] = (q[3] + 1) % 4;
+	}
+}
+
+uint32_t
+hakios_test_rd(vm_offset_t a)
+{
+	CHECK(a >= SRAM && a < SRAM + SRAM_BYTES, "read of %lx", (unsigned long)a);
+	return a >= SRAM && a < SRAM + SRAM_BYTES ? apm[(a - SRAM) / 4] : 0;
+}
+
+void
+hakios_test_wr(vm_offset_t a, uint32_t v)
+{
+	if (a == MAILBOX + APM_INTERRUPT) {
+		CHECK((v & 0xffff) == 0 && (v & (v - 1)) == 0, "interrupt %x", v);
+		apm_works((uint32_t)__builtin_ctz(v) - 16);
+	} else if (a == MAILBOX + ANSWERED) {
+	} else {
+		bool queue = false;
+
+		for (uint32_t i = 1; i < 3; i++) {
+			const uint32_t at = (uint32_t)(a - SRAM);
+
+			queue |= at == QUEUE(i) + 4 || at == QUEUE(i) + 8 || (at >= QUEUE(i) + 0x100 && at < QUEUE(i) + 0x140);
+		}
+		CHECK(queue, "write to %lx", (unsigned long)a);
+		if (queue) {
+			apm[(a - SRAM) / 4] = v;
+		}
+	}
+}
+
+static void
+ready(void)
+{
+	apm_made();
+	sram = SRAM;
+	mailbox = MAILBOX;
+}
+
+int
+main(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\n");
+		return 0;
+	}
+	ready();
+	if (strcmp(argv[1], "asks") == 0) {
+		for (uint32_t i = 0; i < 200; i++) {    /* (round the queue and through every number) */
+			CHECK(clock_get(BIG) == 1222000, "%u: %u", i, clock_get(BIG));
+			CHECK(heat(2) == 39, "%u", heat(2));
+		}
+		wrong_first = 2;
+		CHECK(clock_get(GPU) == 260000, "another's answer taken");
+		deaf = true;
+		CHECK(clock_get(GPU) == 0 && !clock_set(GPU, 702000) && heat(0) == 0, "an answer from nobody");
+		deaf = false;
+		CHECK(clock_set(GPU, 702000) && khz_of[GPU] == 702000, "after that");
+		sensors_off = true;
+		CHECK(hottest() == 0, "off");
+		sensors_off = false;
+		CHECK(hottest() == 41, "%u", hottest());
+	} else if (strcmp(argv[1], "not_as_expected") == 0) {
+		apm[CHANNELS_AT / 4 + CHANNEL_WORDS + CHANNEL_MESSAGE] = 32;
+		hakios_exynos_clock_init();
+		CHECK(!governing && sets == 0, "messages of another size");
+		apm_made();
+		apm[CHANNELS_AT / 4 + CHANNEL_WORDS + 5] = SRAM_BYTES;
+		hakios_exynos_clock_init();
+		CHECK(!governing && sets == 0, "a queue outside");
+		memset(apm, 0xff, sizeof(apm));
+		hakios_exynos_clock_init();
+		CHECK(!governing && sets == 0, "all ones");
+		memset(apm, 0, sizeof(apm));
+		hakios_exynos_clock_init();
+		CHECK(!governing && sets == 0, "nothing");
+	} else if (strcmp(argv[1], "speeds") == 0) {
+		uint32_t table = speeds_table();
+
+		CHECK(table == PLUGIN_AT + SPEEDS, "%x", table);
+		speeds_of(&clocks[0], table, 100);
+		CHECK(clocks[0].speeds == 8 && clocks[0].khz[0] == 897000 && clocks[0].khz[7] == 2002000, "%u: %u to %u", clocks[0].speeds,
+		    clocks[0].khz[0], clocks[0].khz[clocks[0].speeds - 1]);
+		speeds_of(&clocks[2], table, 85);
+		CHECK(clocks[2].khz[clocks[2].speeds - 1] == 2314000 && clocks[2].khz[0] == 546000, "%u", clocks[2].khz[clocks[2].speeds - 1]);
+		speeds_of(&clocks[3], table, 100);
+		CHECK(clocks[3].khz[clocks[3].speeds - 1] == 800000 && clocks[3].khz[0] == 156000, "%u", clocks[3].khz[clocks[3].speeds - 1]);
+		apm[(PLUGIN_AT + SPEEDS + 0x400 + 0x100 * GPU) / 4 + 4] = 12;
+		speeds_of(&clocks[3], table, 100);
+		CHECK(clocks[3].speeds == 0, "not speeds");
+	} else if (strcmp(argv[1], "by_load") == 0) {
+		struct clock *c = &clocks[2];
+
+		speeds_of(c, speeds_table(), 100);
+		c->now = 1222000;
+		clock_look(c, 100, false);
+		CHECK(khz_of[BIG] == 2730000 && c->now == 2730000, "busy: %u", khz_of[BIG]);
+		for (int i = 0; i < LOWER_LOOKS - 1; i++) {
+			clock_look(c, i == 1 ? 40 : 5, false);
+		}
+		CHECK(khz_of[BIG] == 2730000, "down too soon: %u", khz_of[BIG]);
+		clock_look(c, 5, false);
+		CHECK(khz_of[BIG] == 1690000, "down to the most any look wanted: %u", khz_of[BIG]);
+		for (int i = 0; i < 2 * LOWER_LOOKS; i++) {
+			clock_look(c, 0, true);
+		}
+		CHECK(khz_of[BIG] == 1690000, "while it moves: %u", khz_of[BIG]);
+		for (int i = 0; i < 2 * LOWER_LOOKS; i++) {
+			clock_look(c, 0, false);
+		}
+		CHECK(khz_of[BIG] == 546000, "at rest: %u", khz_of[BIG]);
+		deaf = true;
+		clock_look(c, 100, false);
+		CHECK(c->now == 546000, "believed to run at what was not taken");
+	} else {
+		struct clock *c = &clocks[3];
+
+		speeds_of(c, speeds_table(), 100);
+		c->now = 260000;
+		clock_look(c, 100, true);
+		CHECK(khz_of[GPU] == 800000, "%u", khz_of[GPU]);
+		for (int i = 0; i < 4; i++) {
+			limit_by_heat(78, 30);
+		}
+		CHECK(limit == 80, "%u", limit);
+		clock_look(c, 100, true);
+		CHECK(khz_of[GPU] <= 640000, "still fast when hot: %u", khz_of[GPU]);
+		limit_by_heat(60, 41);
+		CHECK(limit == 75, "a warm battery: %u", limit);
+		limit_by_heat(90, 30);
+		CHECK(limit == 40, "%u", limit);
+		clock_look(c, 100, true);
+		CHECK(khz_of[GPU] <= 320000, "%u", khz_of[GPU]);
+		for (int i = 0; i < 40; i++) {
+			limit_by_heat(72, 30);
+		}
+		CHECK(limit == 40, "between the two it stays: %u", limit);
+		for (int i = 0; i < 40; i++) {
+			limit_by_heat(50, 30);
+		}
+		CHECK(limit == 100, "%u", limit);
+		limit_by_heat(0, 30);
+		CHECK(limit == 60, "it does not say: %u", limit);
+	}
+	fprintf(stderr, "%-30s %s\n", argv[1], failures ? "FAILED" : "ok");
+	return failures != 0;
+}

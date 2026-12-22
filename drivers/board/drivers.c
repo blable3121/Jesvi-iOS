@@ -30,6 +30,7 @@ extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
+extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
 extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
@@ -138,6 +139,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_MALI_G77 && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
 		hakios_mali_init();  /* boot-arg mali=1: an Exynos phone's */
+	}
+	if (CONFIG_EXYNOS_CLOCK) {
+		hakios_exynos_clock_init();  /* its cores' and GPU's clocks by load and heat (clocks=0: as they are) */
 	}
 	if (CONFIG_BACKLIGHT) {
 		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */

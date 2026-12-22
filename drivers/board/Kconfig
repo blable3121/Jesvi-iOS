@@ -118,6 +118,12 @@ config EXYNOS_CORES
 	help
 	  What the PMU is told of a core that is switched off, so that it takes the core's power away (board/exynos_cores.c).
 
+config EXYNOS_CLOCK
+	bool "The clocks of an Exynos 990 by load and heat"
+	default y
+	help
+	  The cores' and the GPU's speeds, asked of the SoC's power processor (board/exynos_clock.c, clocks=, clocks_max=).
+
 config MAX77705
 	bool "The battery of an Exynos 990 Galaxy"
 	default y

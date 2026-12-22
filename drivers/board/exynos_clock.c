@@ -1,0 +1,436 @@
+/*
+ * The clocks of an Exynos 990: its three groups of cores and its GPU, by their load, and lower while the chip or the
+ * phone is hot (boot-arg clocks=0: left as S-Boot set them; clocks_max=PERCENT of the fastest there is, 85 by default).
+ *
+ * The clocks and their voltages belong to a small processor of the SoC's own, the APM. It is asked through queues in its
+ * SRAM -- a message of four words into a channel's queue, the queue's end moved on, a mailbox interrupt -- and answers in
+ * the channel's other queue under the message's number. What a clock can run at, each speed with its voltage, stands in
+ * the same SRAM, written by S-Boot from the chip's fuses. Layouts: Samsung's acpm_ipc.c, acpm_dvfs.c, fvmap.h,
+ * exynos_acpm_tmu.h.
+ */
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <libkern/libkern.h>
+#include <mach/mach_types.h>
+#include <machine/machine_routines.h>
+#include <pexpert/pexpert.h>
+#include <sys/board/input.h>
+#include <sys/systm.h>
+
+#include "board.h"
+#include "kernel.h"
+#include "log.h"
+#include "mmio.h"
+#include "time.h"
+
+extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
+
+#define MAILBOX                 0x15900000ull
+#define APM_INTERRUPT           0x08u                   /* (its channels' bits from 16 on) */
+#define ANSWERED                0x20u                   /* (a channel's bit: its answer has been taken) */
+#define SRAM                    0x02039000ull
+#define SRAM_BYTES              0x38000u
+#define ABOUT                   0x7000u                 /* what is where: words */
+#define ABOUT_PLUGINS           0u
+#define ABOUT_PLUGIN_COUNT      1u
+#define ABOUT_CHANNELS          2u
+#define ABOUT_CHANNEL_COUNT     6u
+#define PLUGIN_WORDS            12u
+#define PLUGIN_BASE             1u
+#define PLUGIN_NAME             11u
+#define CHANNEL_WORDS           18u                     /* its number first; then, from the APM's side: */
+#define CHANNEL_IN_REAR         4u                      /* what it takes from: how far it has got, the end, the messages */
+#define CHANNEL_OUT_REAR        10u                     /* what it answers into: how far we have got, the end, the messages */
+#define CHANNEL_LENGTH          13u
+#define CHANNEL_MESSAGE         14u                     /* a message's bytes */
+#define SPEEDS                  0xbc00u                 /* the table of clocks, from the "dvfs" plug-in's base on */
+#define SPEEDS_ENTRY            24u                     /* one clock's: how many speeds in its second byte, where they are at +20 */
+
+#define CHANNEL_CLOCKS          5u
+#define CHANNEL_HEAT            9u
+#define ASK_SET                 0u
+#define ASK_GET                 1u
+#define HEAT_INIT               0x01u
+#define HEAT_READ               0x02u
+#define HEAT_ON                 0x13u
+#define NUMBER_SHIFT            16
+#define ANSWER_US               2000
+
+enum { MEMORY = 0, SMALL = 2, MIDDLE = 3, BIG = 4, GPU = 10 };          /* the APM's numbers for them */
+
+#define SPEEDS_MAX              40
+#define GOVERNED                4
+
+static struct clock {
+	const char *name;
+	uint32_t id, most_khz, floor_khz, load_floor_khz;       /* never above, never below, never below while the interface moves */
+	uint32_t cores;                                         /* the kernel's cores in it, by cpu number */
+	uint32_t khz[SPEEDS_MAX], speeds;                       /* slowest first, none above the most allowed */
+	uint32_t now, lower_looks, lower_most;
+} clocks[GOVERNED] = {
+	{ .name = "small", .id = SMALL, .most_khz = 2002000, .floor_khz = 800000, .load_floor_khz = 1000000 },
+	{ .name = "middle", .id = MIDDLE, .most_khz = 2600000, .floor_khz = 500000, .load_floor_khz = 1500000 },
+	{ .name = "big", .id = BIG, .most_khz = 2730000, .floor_khz = 500000, .load_floor_khz = 1600000 },
+	{ .name = "GPU", .id = GPU, .most_khz = 800000, .floor_khz = 150000, .load_floor_khz = 500000 },
+};
+
+static vm_offset_t sram, mailbox;
+static LCK_GRP_DECLARE(clock_group, "exynos_clock");
+static LCK_MTX_DECLARE(asking, &clock_group);
+static uint32_t number[16];
+static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat */
+static bool governing;
+static uint64_t moved_at;
+
+static uint32_t
+word(uint32_t at)
+{
+	return at + 4 <= SRAM_BYTES && (at & 3) == 0 ? rd(sram + at) : 0;
+}
+
+/* a channel's words in the SRAM, or 0: no such channel, or not laid out as this driver takes it to be */
+static uint32_t
+channel(uint32_t wanted)
+{
+	const uint32_t first = word(ABOUT + 4 * ABOUT_CHANNELS), count = word(ABOUT + 4 * ABOUT_CHANNEL_COUNT);
+
+	for (uint32_t i = 0; i < count && i < 32; i++) {
+		const uint32_t at = first + 4 * CHANNEL_WORDS * i, length = word(at + 4 * CHANNEL_LENGTH);
+
+		if (word(at) != wanted) {
+			continue;
+		}
+		for (uint32_t w = 0; w < 3; w++) {
+			const uint32_t in = word(at + 4 * (CHANNEL_IN_REAR + w)), out = word(at + 4 * (CHANNEL_OUT_REAR + w));
+
+			if (in == 0 || out == 0 || in >= SRAM_BYTES || out >= SRAM_BYTES || ((in | out) & 3) != 0) {
+				return 0;
+			}
+		}
+		return word(at + 4 * CHANNEL_MESSAGE) == 16 && length >= 2 && length <= 64 ? at : 0;
+	}
+	return 0;
+}
+
+/* MESSAGE to a channel and its answer in its place; false: no answer in time */
+static bool
+ask(uint32_t to, uint32_t message[4])
+{
+	const uint32_t at = channel(to);
+	uint32_t length, in_rear, in_end, in, out_rear, out_end, out, end, n;
+	bool answered = false;
+
+	if (at == 0) {
+		return false;
+	}
+	length = word(at + 4 * CHANNEL_LENGTH);
+	in_rear = word(at + 4 * CHANNEL_IN_REAR);
+	in_end = word(at + 4 * (CHANNEL_IN_REAR + 1));
+	in = word(at + 4 * (CHANNEL_IN_REAR + 2));
+	out_rear = word(at + 4 * CHANNEL_OUT_REAR);
+	out_end = word(at + 4 * (CHANNEL_OUT_REAR + 1));
+	out = word(at + 4 * (CHANNEL_OUT_REAR + 2));
+	lck_mtx_lock(&asking);
+	end = word(in_end);
+	if (end >= length || (end + 1) % length == word(in_rear)) {
+		lck_mtx_unlock(&asking);
+		return false;                   /* (full: it does not take them) */
+	}
+	n = number[to] = number[to] % 63 + 1;
+	message[0] = (message[0] & ~(0x3fu << NUMBER_SHIFT)) | n << NUMBER_SHIFT;
+	for (uint32_t w = 0; w < 4; w++) {
+		wr(sram + in + 16 * end + 4 * w, message[w]);
+	}
+	__builtin_arm_dsb(0xf);
+	wr(sram + in_end, (end + 1) % length);
+	__builtin_arm_dsb(0xf);
+	wr(mailbox + APM_INTERRUPT, 1u << (to + 16));
+	for (uint32_t waited = 0; waited < ANSWER_US && !answered; waited += 10) {
+		uint32_t rear = word(out_rear);
+
+		delay(10);
+		while (rear < length && rear != word(out_end) && !answered) {
+			const uint32_t from = out + 16 * rear;
+
+			if ((word(from) >> NUMBER_SHIFT & 0x3f) == n) {
+				for (uint32_t w = 0; w < 4; w++) {
+					message[w] = word(from + 4 * w);
+				}
+				answered = true;
+			}
+			rear = (rear + 1) % length;     /* (one that is not ours is an answer nobody waited for any more) */
+			wr(sram + out_rear, rear);
+		}
+	}
+	wr(mailbox + ANSWERED, 1u << to);
+	lck_mtx_unlock(&asking);
+	return answered;
+}
+
+static uint32_t
+clock_get(uint32_t id)
+{
+	uint32_t m[4] = { id, 0, ASK_GET, 0 };
+
+	return ask(CHANNEL_CLOCKS, m) ? m[1] : 0;
+}
+
+static bool
+clock_set(uint32_t id, uint32_t khz)
+{
+	uint32_t m[4] = { id, khz, ASK_SET, 0 };
+
+	return ask(CHANNEL_CLOCKS, m);
+}
+
+/* degrees at one of the chip's places (0 the big cores, 1 middle, 2 small, 3 GPU); 0: not said */
+static uint32_t
+heat(uint32_t place)
+{
+	uint32_t m[4] = { 0, HEAT_READ | place << 16, 0, 0 };
+
+	return ask(CHANNEL_HEAT, m) && (m[1] >> 24) < 126 ? m[1] >> 24 : 0;
+}
+
+static uint32_t
+hottest(void)
+{
+	uint32_t most = 0;
+
+	for (uint32_t place = 0; place < 4; place++) {
+		most = MAX(most, heat(place));
+	}
+	return most;
+}
+
+/* where the table of speeds is: past the plug-in that sets them */
+static uint32_t
+speeds_table(void)
+{
+	const uint32_t first = word(ABOUT + 4 * ABOUT_PLUGINS), count = word(ABOUT + 4 * ABOUT_PLUGIN_COUNT);
+
+	for (uint32_t i = 0; i < count && i < 32; i++) {
+		const uint32_t at = first + 4 * PLUGIN_WORDS * i, name = word(at + 4 * PLUGIN_NAME);
+		char text[16];
+
+		for (uint32_t c = 0; c < sizeof(text); c++) {
+			text[c] = (char)(word((name + c) & ~3u) >> (8 * ((name + c) & 3)) | 0x20);      /* (small letters) */
+		}
+		text[sizeof(text) - 1] = 0;
+		if (name != 0 && strstr(text, "dvfs") != NULL) {
+			return (word(at + 4 * PLUGIN_BASE) & ~1u) + SPEEDS;
+		}
+	}
+	return 0;
+}
+
+static void
+speeds_of(struct clock *c, uint32_t table, uint32_t percent)
+{
+	const uint32_t entry = table + SPEEDS_ENTRY * c->id, count = word(entry) >> 8 & 0xff, at = table + (word(entry + 20) & 0xffff);
+	const uint32_t most = c->most_khz / 100 * percent;
+
+	c->speeds = 0;
+	for (uint32_t i = 0; i < count && i < SPEEDS_MAX; i++) {
+		const uint32_t khz = word(at + 8 * i);
+		uint32_t place = c->speeds;
+
+		if (khz < 50000 || khz > 4000000) {
+			c->speeds = 0;
+			return;                 /* (no table of speeds, then) */
+		}
+		if (khz > most || khz < c->floor_khz) {
+			continue;
+		}
+		for (; place > 0 && c->khz[place - 1] > khz; place--) {
+			c->khz[place] = c->khz[place - 1];
+		}
+		c->khz[place] = khz;
+		c->speeds++;
+	}
+}
+
+/* the slowest speed that is at least KHZ, within what the heat leaves */
+static uint32_t
+speed_for(const struct clock *c, uint32_t khz)
+{
+	const uint32_t most = c->khz[c->speeds - 1] / 100 * limit;
+	uint32_t chosen = c->khz[0];
+
+	for (uint32_t i = 1; i < c->speeds && chosen < khz && c->khz[i] <= most; i++) {
+		chosen = c->khz[i];
+	}
+	return chosen;
+}
+
+/*
+ * What a clock runs at next: for what its busiest core did in the last look, at the speed it had, a quarter to spare; up
+ * at once, down after some looks that all wanted it.
+ */
+#define LOWER_LOOKS             5
+static void
+clock_look(struct clock *c, uint32_t busy, bool moving)
+{
+	uint32_t want = busy >= 85 ? c->khz[c->speeds - 1] : c->now / 80 * busy;
+
+	want = speed_for(c, moving ? MAX(want, c->load_floor_khz) : want);
+	if (want < c->now && c->now <= c->khz[c->speeds - 1] / 100 * limit) {
+		c->lower_most = MAX(c->lower_most, want);
+		if (++c->lower_looks < LOWER_LOOKS) {
+			return;
+		}
+		want = c->lower_most;
+	}
+	c->lower_looks = c->lower_most = 0;
+	if (want != c->now && clock_set(c->id, want)) {
+		c->now = want;
+	}
+}
+
+/*
+ * Once a second. The chip is made for more than a hand is: from 75 degrees inside, or 39 at the battery, everything gets
+ * slower a step a second, and faster again under 68 and 38. A chip that does not say how hot it is runs at 60 %.
+ */
+static void
+limit_by_heat(uint32_t chip, int battery)
+{
+	if (chip == 0) {
+		limit = 60;
+	} else if (chip >= 88) {
+		limit = 40;
+	} else if (chip >= 75 || battery >= 39) {
+		limit = limit > 45 ? limit - 5 : 40;
+	} else if (chip < 68 && battery < 38 && limit < 100) {
+		limit += 5;
+	}
+}
+
+/* The interface moves: a touch, a frame shown (cpufreq.c's hakios_cpufreq_hint()). */
+void
+hakios_exynos_clock_hint(void)
+{
+	os_atomic_store(&moved_at, mach_absolute_time(), relaxed);
+}
+
+#define LOOK_MS                 10
+#define LOOK_CALM_MS            40
+static void
+clock_thread(void *arg __unused, wait_result_t wr __unused)
+{
+	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), heated = then, said = then, second, ten, while_moving;
+	uint32_t chip = hottest(), most_chip = chip;
+	bool moving = false;
+
+	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
+	nanoseconds_to_absolutetime(10 * NSEC_PER_SEC, &ten);
+	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &while_moving);
+	while (governing) {
+		uint32_t busy_of[32] = { 0 };
+		uint64_t now, hint;
+
+		sleep_ms(moving ? LOOK_MS : LOOK_CALM_MS);
+		now = mach_absolute_time();
+		for (uint32_t i = 0; i < 32 && i < MAX_CPUS; i++) {
+			uint64_t idle = 0, was = idle_before[i];
+
+			if (ml_cpu_idle_time((int)i, &idle) && now > then) {
+				idle_before[i] = idle;
+				busy_of[i] = now - then > idle - was ? (uint32_t)(100 * (now - then - (idle - was)) / (now - then)) : 0;
+			}
+		}
+		then = now;
+		hint = os_atomic_load(&moved_at, relaxed);
+		moving = hint != 0 && now - hint < while_moving;
+		if (now - heated >= second) {
+			heated = now;
+			chip = hottest();
+			most_chip = MAX(most_chip, chip);
+			limit_by_heat(chip, hakios_battery_temperature());
+		}
+		for (uint32_t i = 0; i < GOVERNED && governing; i++) {
+			struct clock *c = &clocks[i];
+			uint32_t busy = 0;
+
+			if (c->speeds == 0) {
+				continue;
+			}
+			for (uint32_t cpu = 0; cpu < 32; cpu++) {
+				busy = c->cores >> cpu & 1 ? MAX(busy, busy_of[cpu]) : busy;
+			}
+			/* (the GPU: as fast as it may while something is drawn, its slowest when nothing is) */
+			clock_look(c, c->id == GPU ? (moving ? 100 : 0) : busy, moving);
+		}
+		if (now - said >= ten) {
+			said = now;
+			hakios_say("clocks: small %u, middle %u, big %u, GPU %u MHz; %u degrees, %u at most since the last line; %u %% allowed\n",
+			    clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000, chip, most_chip, limit);
+			most_chip = chip;
+		}
+	}
+}
+
+/* Before the way back to the loader: the governor stops where it is. (No message is sent from there: nothing may wait.) */
+void
+hakios_exynos_clock_quiesce(void)
+{
+	governing = false;
+}
+
+void
+hakios_exynos_clock_init(void)
+{
+	const struct hakios_board *board = hakios_board();
+	const ml_topology_info_t *topology = ml_get_topology_info();
+	uint32_t on = 1, percent = 85, table, m[4] = { 0, HEAT_INIT, 0, 0 };
+	thread_t thread;
+
+	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
+		return;
+	}
+	PE_parse_boot_argn("clocks", &on, sizeof(on));
+	PE_parse_boot_argn("clocks_max", &percent, sizeof(percent));
+	percent = MAX(MIN(percent, 100u), 30u);
+	sram = ml_io_map(SRAM, SRAM_BYTES);
+	mailbox = ml_io_map(MAILBOX, 0x1000);
+	table = speeds_table();
+	if (channel(CHANNEL_CLOCKS) == 0 || table == 0) {
+		hakios_say("clocks: the APM's SRAM is not laid out as expected (%x %x, %u channels, speeds at %x): left alone\n",
+		    word(ABOUT), word(ABOUT + 8), word(ABOUT + 4 * ABOUT_CHANNEL_COUNT), table);
+		return;
+	}
+	for (uint32_t i = 0; i < topology->num_cpus && i < 32; i++) {
+		const uint32_t core = topology->cpus[i].phys_id;
+
+		clocks[core & 0x100 ? 2 : (core & 7) >= 4 ? 1 : 0].cores |= 1u << i;
+	}
+	/* (S-Boot measures too, and may have left the sensors on: only those that say nothing are started) */
+	if (hottest() == 0) {
+		(void)ask(CHANNEL_HEAT, m);
+		for (uint32_t place = 0; place < 4 && hottest() == 0; place++) {
+			uint32_t start[4] = { 0, HEAT_ON | place << 16, 1, 0 };
+
+			(void)ask(CHANNEL_HEAT, start);
+		}
+		sleep_ms(20);
+		hakios_say("clocks: the heat sensors were off, started\n");
+	}
+	hakios_say("clocks: memory %u MHz; %u %u %u %u degrees\n", clock_get(MEMORY) / 1000, heat(0), heat(1), heat(2), heat(3));
+	for (uint32_t i = 0; i < GOVERNED; i++) {
+		struct clock *c = &clocks[i];
+
+		c->now = clock_get(c->id);
+		speeds_of(c, table, percent);
+		hakios_say("clocks: %s: %u MHz, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
+		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
+		if (c->now == 0) {
+			c->speeds = 0;          /* (it does not even say: not asked for anything) */
+		}
+	}
+	if (on == 0) {
+		return;
+	}
+	governing = true;
+	if (kernel_thread_start(clock_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
+}
