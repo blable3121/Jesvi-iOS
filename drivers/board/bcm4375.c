@@ -214,6 +214,7 @@ static volatile uint32_t bell_count, bell;
 static volatile int flow_state;                         /* 0 none, 1 asked for, 2 open, -1 refused */
 static uint16_t send_free[SEND_BUFFERS], send_free_count, receive_posted;
 static uint64_t sent_frames, received_frames, dropped_frames;
+/* (whether the firmware runs) */
 static bool running, console_wanted;
 static uint32_t console_read;
 
@@ -242,10 +243,50 @@ bus_write(uint32_t address, uint32_t value)
 	wr(window(address), value);
 }
 
+/* TRIAL: what is so when a read comes back as all ones */
+static unsigned bad_told;
+static uint32_t
+bad_read(uint32_t address, unsigned width, uint64_t took)
+{
+	uint32_t ones = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu, is = ones;
+	uint32_t power, clock, state, device;
+	uint64_t again_took, began;
+	unsigned again = 0;
+
+	if (!running || bad_told >= 60) {
+		return ones;
+	}
+	power = rd(registers + PCIE_CORE + 0xa0c);
+	clock = rd(registers + PCIE_CORE + 0x1e0);
+	state = exynos_pcie_state();
+	device = exynos_pcie_config(0xac + 8);
+	began = mach_absolute_time();
+	for (again = 0; again < 200 && is == ones; again++) {
+		is = width == 4 ? rd(tcm + address) : width == 2 ? *(volatile uint16_t *)(tcm + address) : *(volatile uint8_t *)(tcm + address);
+	}
+	again_took = mach_absolute_time() - began;
+	bad_told++;
+	hakios_say("bcm4375: BAD %u at %#x on %d after %llu: power %#x clock %#x link %#x device %#x; then %#x after %u in %llu\n", width,
+	    address, cpu_number(), took, power, clock, state, device, is, again, again_took);
+	return is;
+}
+
 static uint32_t
 tcm_read(uint32_t address)
 {
-	return rd(tcm + address);
+	uint64_t began = mach_absolute_time();
+	uint32_t is = rd(tcm + address);
+
+	return is == 0xffffffffu ? bad_read(address, 4, mach_absolute_time() - began) : is;
+}
+
+static uint8_t
+tcm_read_byte(uint32_t address)
+{
+	uint64_t began = mach_absolute_time();
+	uint8_t is = *(volatile uint8_t *)(tcm + address);
+
+	return is == 0xff ? (uint8_t)bad_read(address, 1, mach_absolute_time() - began) : is;
 }
 
 static void
@@ -257,7 +298,10 @@ tcm_write(uint32_t address, uint32_t value)
 static uint32_t
 tcm_read_index(uint32_t address)
 {
-	return *(volatile uint16_t *)(tcm + address);
+	uint64_t began = mach_absolute_time();
+	uint16_t is = *(volatile uint16_t *)(tcm + address);
+
+	return is == 0xffff ? bad_read(address, 2, mach_absolute_time() - began) : is;
 }
 
 static void
@@ -645,7 +689,7 @@ console_show(void)
 		return;
 	}
 	for (unsigned n = 0; console_read != write && n < 4096; n++) {
-		uint8_t c = *(volatile uint8_t *)(tcm + text + console_read);
+		uint8_t c = tcm_read_byte(text + console_read);
 
 		console_read = (console_read + 1) % size;
 		if (c == '\r') {
@@ -1367,13 +1411,7 @@ chip_start(void)
 	}
 	reads_check("buffers posted");
 	if (bcm4375_get("ver", version, sizeof(version)) != 0) {
-		for (unsigned what = 0; what < 8; what++) {
-			static char name[32];
-
-			snprintf(name, sizeof(name), "after change %u", what);
-			exynos_pcie_try(what);
-			reads_check(name);
-		}
+		exynos_pcie_try(0);
 		(void)bus_stays_on();
 		for (unsigned i = 0; i < RINGS; i++) {
 			tcm_write_index(i < FROM_CONTROL ? rings[i].write_at : rings[i].read_at, i < FROM_CONTROL ? rings[i].write : rings[i].read);

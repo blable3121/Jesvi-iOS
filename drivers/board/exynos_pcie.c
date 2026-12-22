@@ -527,3 +527,9 @@ exynos_pcie_try(unsigned what)
 		break;
 	}
 }
+
+uint32_t
+exynos_pcie_state(void)
+{
+	return rd(elbi + LINK_STATE);
+}
