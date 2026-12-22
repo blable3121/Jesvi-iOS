@@ -336,6 +336,9 @@ main(int argc, char **argv)
 		CHECK(khz_of[MEMORY] == 1014000 && khz_of[BUS] == 400000, "at rest: %u %u", khz_of[MEMORY], khz_of[BUS]);
 		memory_look(90, false);
 		CHECK(khz_of[MEMORY] == 2730000, "a busy core: %u", khz_of[MEMORY]);
+		limit = 70;
+		memory_look(90, true);
+		CHECK(khz_of[MEMORY] == 2730000, "warm: %u", khz_of[MEMORY]);
 		limit = 40;
 		memory_look(90, true);
 		CHECK(khz_of[MEMORY] == 1014000 && khz_of[BUS] == 400000, "hot: %u %u", khz_of[MEMORY], khz_of[BUS]);

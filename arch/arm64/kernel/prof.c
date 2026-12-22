@@ -593,7 +593,7 @@ static unsigned
 waits_stack(thread_t thread, uint64_t *stack)
 {
 	const arm_saved_state_t *state = get_user_regs(thread);
-	vm_map_t map = get_task_map_reference(prof_task);
+	vm_map_t map = get_task_map_reference(get_threadtask(thread));
 	unsigned count = 0;
 
 	if (map == VM_MAP_NULL) {
@@ -662,6 +662,190 @@ waits_thread(__unused void *arg, __unused wait_result_t wr)
 		} else if (!on && (state & TH_RUN) && ready_since == 0) {
 			ready_since = mach_absolute_time();
 		}
+	}
+}
+
+/*
+ * Boot-arg fb_slow=MS (drivers/iokit/MiniIOMobileFramebuffer.cpp): where the window server's thread is at every
+ * millisecond of a frame, said when the frame took longer: "sf: FRAME MS ms" and a line for each look -- "sf: +MS ms KIND
+ * CPU: PC LR ...", KIND u in its own code, k in the kernel (the kernel's PC and its caller's first, then the stack it came
+ * from), w asleep, r with no core to run on.
+ */
+#define SLOW_LOOKS      160
+#define SLOW_FRAMES     24
+struct slow_look {
+	uint64_t at;
+	uint32_t frames;
+	char kind, cpu;
+	uint64_t stack[SLOW_FRAMES];
+};
+static struct slow_look *slow_looks;
+static thread_t slow_thread;                    /* the frame's being made, by this one; NULL: none is */
+static uint64_t slow_since;
+static uint32_t slow_count, slow_frame, slow_took;      /* (slow_took: to be said, and nothing looked at until it is) */
+static int slow_asleep;
+void hakios_slow_begins(void);
+void hakios_slow_ends(uint32_t frame, uint32_t slow_ms);
+
+static void
+slow_look_here(void *arg)
+{
+	struct slow_look *look = arg;
+	const arm_saved_state_t *st = (const arm_saved_state_t *)getCpuDatap()->cpu_int_state;
+	const thread_t th = current_thread();
+
+	if (th != os_atomic_load(&slow_thread, relaxed) || st == NULL) {
+		return;
+	}
+	const char kind = PSR64_IS_USER(get_saved_state_cpsr(st)) ? 'u' : 'k';
+
+	look->cpu = (char)('0' + cpu_number());
+	if (kind == 'k') {
+		look->stack[look->frames++] = get_saved_state_pc(st);
+		look->stack[look->frames++] = VM_KERNEL_STRIP_PTR(get_saved_state_lr(st));
+		st = get_user_regs(th);
+	}
+	if (st != NULL) {
+		const pmap_t pmap = get_task_pmap(get_threadtask(th));
+		uint64_t fp = get_saved_state_fp(st) & 0x0000ffffffffffffull;
+
+		look->stack[look->frames++] = get_saved_state_pc(st);
+		look->stack[look->frames++] = get_saved_state_lr(st) & 0x0000ffffffffffffull;
+		while (look->frames < SLOW_FRAMES) {
+			const uint64_t up = chain_word(pmap, fp) & 0x0000ffffffffffffull, pc = chain_word(pmap, fp + 8) & 0x0000ffffffffffffull;
+
+			if (pc == 0) {
+				break;
+			}
+			look->stack[look->frames++] = pc;
+			if (up <= fp) {
+				break;
+			}
+			fp = up;
+		}
+	}
+	os_atomic_store(&look->kind, kind, release);
+}
+
+static void
+slow_say(void)
+{
+	hakios_tl("sf: %u %u ms, %u looks\n", slow_frame, slow_took, slow_count);
+	for (uint32_t i = 0; i < slow_count; i++) {
+		const struct slow_look *look = &slow_looks[i];
+		char line[460];
+		uint64_t ms;
+		int at;
+
+		absolutetime_to_nanoseconds(look->at - slow_since, &ms);
+		at = snprintf(line, sizeof(line), "sf: +%llu ms %c %c:", ms / NSEC_PER_MSEC, look->kind, look->cpu);
+		for (uint32_t f = 0; f < look->frames && at < (int)sizeof(line) - 20; f++) {
+			at += snprintf(line + at, sizeof(line) - (size_t)at, " %llx", look->stack[f]);
+		}
+		hakios_tl("%s\n", line);
+		if (i % 32 == 31) {
+			delay_for_interval(2, NSEC_PER_MSEC);   /* (the log's reader) */
+		}
+	}
+}
+
+static void
+slow_watch(__unused void *arg, __unused wait_result_t wr)
+{
+	for (;;) {
+		thread_t thread;
+		struct slow_look *look;
+		int state, on = -1;
+
+		if (os_atomic_load(&slow_took, acquire) != 0) {
+			slow_say();
+			slow_count = 0;
+			os_atomic_store(&slow_took, 0, release);
+		}
+		thread = os_atomic_load(&slow_thread, acquire);
+		if (thread == THREAD_NULL) {
+			assert_wait((event_t)&slow_thread, THREAD_UNINT);
+			os_atomic_store(&slow_asleep, 1, seq_cst);
+			if (os_atomic_load(&slow_thread, seq_cst) != THREAD_NULL || os_atomic_load(&slow_took, seq_cst) != 0) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+			}
+			thread_block(THREAD_CONTINUE_NULL);
+			os_atomic_store(&slow_asleep, 0, relaxed);
+			continue;
+		}
+		if (slow_count >= SLOW_LOOKS) {
+			delay_for_interval(2, NSEC_PER_MSEC);
+			continue;
+		}
+		look = &slow_looks[slow_count];
+		look->at = mach_absolute_time();
+		look->frames = 0;
+		look->kind = '?';
+		look->cpu = '-';
+		state = thread->state;
+		for (int cpu = 0; cpu < PROF_CPUS && cpu <= ml_get_max_cpu_number(); cpu++) {
+			cpu_data_t *cd = cpu_datap(cpu);
+
+			on = cd != NULL && cd->cpu_active_thread == thread ? cpu : on;
+		}
+		if (on >= 0 && on != cpu_number()) {
+			(void)cpu_xcall(on, slow_look_here, look);      /* (which does not wait for it) */
+			for (int us = 0; us < 200 && os_atomic_load(&look->kind, acquire) == '?'; us += 5) {
+				delay(5);
+			}
+		} else if (on < 0) {
+			look->kind = (state & TH_WAIT) && !(state & TH_RUN) ? 'w' : 'r';
+			look->frames = waits_stack(thread, look->stack);
+		}
+		if (os_atomic_load(&slow_thread, acquire) == thread && look->kind != '?') {
+			slow_count++;
+		}
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+}
+
+/* by the thread that makes the frame: it begins one, it hands it over */
+void
+hakios_slow_begins(void)
+{
+	thread_t thread;
+
+	if (slow_looks == NULL) {
+		static int started;
+
+		if (os_atomic_xchg(&started, 1, relaxed) != 0) {
+			return;
+		}
+		slow_looks = kalloc_data(SLOW_LOOKS * sizeof(slow_looks[0]), Z_WAITOK | Z_ZERO);
+		if (slow_looks != NULL && kernel_thread_start_priority(slow_watch, NULL, BASEPRI_KERNEL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
+		return;
+	}
+	if (os_atomic_load(&slow_took, acquire) != 0) {
+		return;
+	}
+	slow_count = 0;
+	slow_since = mach_absolute_time();
+	os_atomic_store(&slow_thread, current_thread(), seq_cst);
+	if (os_atomic_load(&slow_asleep, seq_cst) != 0) {
+		thread_wakeup((event_t)&slow_thread);
+	}
+}
+
+void
+hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
+{
+	uint64_t ns;
+
+	if (os_atomic_load(&slow_thread, relaxed) != current_thread()) {
+		return;
+	}
+	absolutetime_to_nanoseconds(mach_absolute_time() - slow_since, &ns);
+	os_atomic_store(&slow_thread, THREAD_NULL, seq_cst);
+	if (ns >= slow_ms * NSEC_PER_MSEC) {
+		slow_frame = frame;
+		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}
 }
 

@@ -243,62 +243,13 @@ static TUNABLE(uint32_t, gFps, "fb_fps", 1);
 #define FRAME_LATE              25
 static TUNABLE(uint32_t, gLate, "fb_late", 0);
 /*
- * fb_slow=MS: what the window server spends on a frame, from its asking after the last one to its handing over this one: a
- * line for every frame that took longer ("slow: ID MS, on a processor MS"), and where its thread stands at that moment, if it
- * is not done yet (as ustacks=, with ustacks_tname=coreanimation: that thread alone)
+ * fb_slow=MS: each frame the window server took longer over than that, from its asking after the last one to its handing
+ * over this one, and where its thread was at every millisecond of it (the lines: arch/arm64/kernel/prof.c)
  */
 static TUNABLE(uint32_t, gSlow, "fb_slow", 0);
-static struct {
-	thread_call_t   call;
-	uint64_t        thread, since, cpu;
-} gSlowFrame;
-extern "C" void ustacks_now(const char * name);
-extern "C" uint64_t thread_get_runtime_self(void);
+extern "C" void hakios_slow_begins(void);
+extern "C" void hakios_slow_ends(uint32_t frame, uint32_t slow_ms);
 
-static void
-slowFrame(thread_call_param_t, thread_call_param_t)
-{
-	if (gSlowFrame.since != 0) {
-		ustacks_now("backboardd");
-	}
-}
-
-static void
-slowFrameBegins(void)
-{
-	uint64_t late;
-
-	if (gSlowFrame.call == NULL) {
-		gSlowFrame.call = thread_call_allocate(&slowFrame, NULL);
-	}
-	gSlowFrame.thread = thread_tid(current_thread());
-	gSlowFrame.cpu = thread_get_runtime_self();
-	gSlowFrame.since = mach_absolute_time();
-	clock_interval_to_deadline(gSlow, kMillisecondScale, &late);
-	if (gSlowFrame.call != NULL) {
-		thread_call_enter_delayed(gSlowFrame.call, late);
-	}
-}
-
-static void
-slowFrameEnds(uint32_t swap)
-{
-	uint64_t took, cpu;
-
-	if (gSlowFrame.since == 0 || gSlowFrame.thread != thread_tid(current_thread())) {
-		return;
-	}
-	absolutetime_to_nanoseconds(mach_absolute_time() - gSlowFrame.since, &took);
-	absolutetime_to_nanoseconds(thread_get_runtime_self() - gSlowFrame.cpu, &cpu);
-	gSlowFrame.since = 0;
-	if (gSlowFrame.call != NULL) {
-		thread_call_cancel(gSlowFrame.call);
-	}
-	if (took > gSlow * NSEC_PER_MSEC) {
-		hakios_tl("slow: %u %llu.%llu ms, on a processor %llu.%llu\n", swap, took / NSEC_PER_MSEC, took / 100000 % 10,
-		    cpu / NSEC_PER_MSEC, cpu / 100000 % 10);
-	}
-}
 /*
  * Flipping (boot-arg fb_flip, 1 by default where the board names the pipe the firmware scans its framebuffer out through,
  * soc: [display] scanout_pipe, ctl0; board: [screen] flip_region). Written into the one buffer the panel is read from,
@@ -3562,7 +3513,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 				    micros(t[0]), micros(t[1]), micros(t[2]), micros(t[3]), micros(t[4]), micros(t[5]), micros(t[6]), micros(t[7]), micros(t[8]));
 			}
 			if (gSlow) {
-				slowFrameEnds(swapWord(old, SWAP_ID));
+				hakios_slow_ends(swapWord(old, SWAP_ID), gSlow);
 			}
 			fOwner->present(old);
 			return kIOReturnSuccess;
@@ -3573,7 +3524,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
 		hakios_cpufreq_hint();                  /* (the window server begins a frame) */
 		if (gSlow && args->scalarInputCount > 1 && (in[1] & 1)) {
-			slowFrameBegins();
+			hakios_slow_begins();
 		}
 		if (gTouchLat) {
 			hakios_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,

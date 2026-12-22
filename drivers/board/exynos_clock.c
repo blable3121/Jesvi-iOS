@@ -504,14 +504,15 @@ speeds_of(struct clock *c, uint32_t table, uint32_t percent)
 /*
  * What the heat leaves a clock, in percent. The processors give way first: the GPU, which draws every frame of glass, keeps
  * all of its speed until they are at 70, and is 30 above them from there on. (Cut alike, a warm phone's GPU ran at 377 MHz
- * of 800 and a frame took it 16 ms, while the processors had time over.)
+ * of 800 and a frame took it 16 ms, while the processors had time over.) The memory keeps its own until 70 too: it is what
+ * a processor waits for, and what the big ones' boost needs.
  */
 static uint32_t
 allowed(const struct clock *c)
 {
 	const uint32_t now = burst ? limit_chip : limit;
 
-	return c->id == GPU ? MIN(now + 30, 100u) : now;
+	return c->id == GPU ? MIN(now + 30, 100u) : c->id == MEMORY && now >= 70 ? 100 : now;
 }
 
 /*
