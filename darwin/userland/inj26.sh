@@ -70,7 +70,7 @@ $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-fairplay.dylib -fr
 # the layer tree of any application on the notification com.hakios.layers (rwtouch notify): inject_sb.c alone, which in a
 # program that is not SpringBoard does only that (root26-darwin.sh LAYERS="NAME ...")
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-layers.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios-layers.dylib" "$O/src/inject_sb.c"
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-statusbar.dylib -framework CoreFoundation -framework IOKit -lobjc -F"$SDK/System/Library/PrivateFrameworks" -weak_framework CMPhoto -o "$O/libhakios-statusbar.dylib" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/uncaught.c" "$RN/userland/heic_vt.c" "$RN/userland/cb_barrier.c" "$RN/userland/motion_caps.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-statusbar.dylib -framework CoreFoundation -framework IOKit -lobjc -F"$SDK/System/Library/PrivateFrameworks" -weak_framework CMPhoto -o "$O/libhakios-statusbar.dylib" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/uncaught.c" "$RN/userland/heic_vt.c" "$RN/userland/cb_barrier.c"
 # the audio server's output device (AudioServerPlugIn, arm64e: the audio server is): the speaker route and its
 # volume, Control Center's slider included; the samples go to /dev/hakios-audio when the kernel has it
 $DYN -DHAKIOS_IOS27 -bundle -framework CoreFoundation -o "$O/HakiosAudio" "$RN/../components/audio/audio_plugin.c"
@@ -80,6 +80,8 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-app.dylib -lobjc -o "$O/lib
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-tweaks.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-tweaks.dylib" "$RN/../components/tweaks/inject_tweaks.c"
 # ... and a tweak to check that path with (components/tweaks/tweak_test.c: Settings, hooked through ElleKit)
 $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/hakios-tweaktest.dylib -lobjc -o "$O/hakios-tweaktest.dylib" "$RN/../components/tweaks/tweak_test.c"
+# device motion mixed in the application, for the Compass (darwin/userland/motion_caps.c)
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-motion.dylib -o "$O/libhakios-motion.dylib" "$RN/userland/motion_caps.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-console.dylib -o "$O/libhakios-console.dylib" "$RN/userland/console_log.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-poster.dylib" "$RN/../components/wallpaper/inject_poster.c"
 # (WALLPAPER_PNG=FILE: that picture built into it, shown over the poster: inject_wallpaper.m's own_picture)

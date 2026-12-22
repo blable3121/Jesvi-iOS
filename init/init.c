@@ -1597,7 +1597,7 @@ icons_of_this_driver(void)
 	char kept[32];
 	int fd;
 
-	if (first_line(ICONS_KEPT, kept, sizeof(kept)) && strcmp(kept, ICONS_DRAWN) == 0) {
+	if (first_line(ICONS_KEPT, kept, sizeof(kept)) && strcmp(kept, ICONS_DRAWN) == 0 && boot_arg("icons_new") == NULL) {
 		return;
 	}
 	printf("  icons drawn before: %u files removed, to be drawn again\n", empty_directory(ICONS_CACHES, 3));

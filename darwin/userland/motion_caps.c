@@ -1,6 +1,5 @@
 /*
- * CMMotionManager's device motion in applications (linked into libhakios-statusbar.dylib, which etc/inject.conf gives
- * every application). CoreMotion keeps a table of what each iPhone's motion hardware does, CLPlatformInfo::motionCaps(),
+ * libhakios-motion.dylib: CMMotionManager's device motion in the application etc/inject.conf gives it to. CoreMotion keeps a table of what each iPhone's motion hardware does, CLPlatformInfo::motionCaps(),
  * and with these of its bits an application takes attitude and gravity ready made from the sensor processor's HID
  * service, in its own process:
  *     4  accelerometer and gyroscope (mode 3)         5  with the magnetometer (modes 7 and 15)

@@ -488,6 +488,8 @@ echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences"
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 # Camera.app: its preview's picture given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
+# Compass.app: attitude and gravity mixed in the application, for want of a sensor processor (darwin/userland/motion_caps.c)
+echo "/hakios/lib/libhakios-motion.dylib Compass" >> $T/etc/inject.conf
 # locationd: its Mescal signer refused before it asks fairplayd, which never answers here and would hold one of
 # locationd's silos, and every client behind it, for good (src: components/location/inject_locationd.c)
 echo "/hakios/lib/liblocationd-silo.dylib locationd" >> $T/etc/inject.conf
