@@ -333,21 +333,32 @@ static const struct cdevsw touch_cdevsw = {
  *   [2] how long, in milliseconds (0: a tap of 60); bit 31: a button, whose number is in [0]
  *   [3] another number than before: now
  *   [4] the GPU's shortcuts turned off (sysctl kern.hakios.mali_off, asked by mali-metal with MM_LIVE=1)
+ *   [5] another number than before: where the threads of the process called [8] to [15] are, to the log
  */
-static volatile uint32_t asked[8] __attribute__((aligned(64)));
+static volatile uint32_t asked[16] __attribute__((aligned(64)));
 SYSCTL_UINT(_kern_hakios, OID_AUTO, mali_off, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &asked[4]), 0,
     "the GPU's shortcuts turned off over USB (mali-metal's MM_OFF_...)");
 extern uint64_t kvtophys(vm_offset_t va);
+extern void ustacks_to_log(const char *name);
 
 static void
 ask_thread(__unused void *argument, __unused wait_result_t result)
 {
-	uint32_t last = 0;
+	uint32_t last = 0, last_stacks = 0;
 
 	delay_for_interval(8000, NSEC_PER_MSEC);
 	hakios_tl("tl: touches asked at %#llx\n", (unsigned long long)kvtophys((vm_offset_t)asked));
 	for (;;) {
 		delay_for_interval(4, NSEC_PER_MSEC);
+		if (asked[5] != last_stacks) {
+			uint32_t name[9] = { 0 };
+
+			last_stacks = asked[5];
+			for (unsigned i = 0; i < 8; i++) {
+				name[i] = asked[8 + i];
+			}
+			ustacks_to_log((const char *)name);
+		}
 		if (asked[3] == last) {
 			continue;
 		}

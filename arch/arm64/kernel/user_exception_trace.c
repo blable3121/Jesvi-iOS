@@ -219,7 +219,7 @@ extern queue_head_t tasks;
 extern lck_mtx_t tasks_threads_lock;
 
 #define USTACKS_MAX_THREADS 96
-#define USTACKS_MAX_FRAMES  14
+#define USTACKS_MAX_FRAMES  32
 
 static char ustacks_name[32];
 static uint32_t ustacks_every;
@@ -323,9 +323,12 @@ ustacks_task(task_t task, struct proc *proc)
 			if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
 				break;
 			}
-			if (at < (int)sizeof(line) - 24) {
-				at += snprintf(line + at, sizeof(line) - at, " 0x%llx", (unsigned long long)frame[1]);
+			if (at > 220) {         /* (the late log takes some 250 letters a line) */
+				snprintf(line + at, sizeof(line) - at, "\n");
+				ustacks_say(line);
+				at = snprintf(line, sizeof(line), "ustacks:  and 0x%llx:", (unsigned long long)snap[i].tid);
 			}
+			at += snprintf(line + at, sizeof(line) - at, " 0x%llx", (unsigned long long)frame[1]);
 			if (frame[0] <= fp) {
 				break;
 			}
@@ -466,6 +469,17 @@ again:
 
 /* The same at once, for whoever asks (a debugging key sequence, see bsd/dev/board/virtio_input.c). */
 void ustacks_now(const char *name);
+void ustacks_to_log(const char *name);
+
+/* ustacks_now(), its lines sent to the loader's log as well */
+void
+ustacks_to_log(const char *name)
+{
+	if (ustacks_tname[0] == 0) {
+		strlcpy(ustacks_tname, "*", sizeof(ustacks_tname));
+	}
+	ustacks_now(name);
+}
 
 void
 ustacks_now(const char *name)
