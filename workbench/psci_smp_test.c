@@ -119,8 +119,12 @@ static bool stop_sent_to(uint32_t phys_id)
 static unsigned loader_returns;
 void loader_return(void) { loader_returns++; }
 
-/* the device tree's /chosen: psci-method "hvc" when the test says so */
+/* the device tree's /chosen: psci-method "hvc" when the test says so, and the loader's start code with its slot */
 static const char *psci_method;
+static uint64_t loader_entry, loader_slot, slot_words[2] __attribute__((aligned(16)));
+#define trunc_page(x)                           ((x) & ~(uint64_t)PAGE_MASK)
+static vm_offset_t ml_io_map(uint64_t physical, size_t size) { (void)size; return (vm_offset_t)physical; }
+static struct { uint32_t dec_clock_rate_hz; } gPEClockFrequencyInfo = { 24000000 };
 static int
 dt_lookup(const DTEntry search, const char *path, DTEntry *entry)
 {
@@ -135,6 +139,16 @@ dt_property(const DTEntry entry, const char *name, void const **value, unsigned 
 	if (strcmp(name, "psci-method") == 0 && psci_method != NULL) {
 		*value = psci_method;
 		*size = (unsigned int)strlen(psci_method) + 1;
+		return kSuccess;
+	}
+	if (strcmp(name, "hakios,secondary-entry") == 0 && loader_entry != 0) {
+		*value = &loader_entry;
+		*size = sizeof(loader_entry);
+		return kSuccess;
+	}
+	if (strcmp(name, "hakios,secondary-slot") == 0 && loader_slot != 0) {
+		*value = &loader_slot;
+		*size = sizeof(loader_slot);
 		return kSuccess;
 	}
 	return kError;
@@ -274,12 +288,41 @@ refused_start_not_counted(void)
 	cpu_on_answer = PSCI_ALREADY_ON;
 	CHECK(psci_smp_start_cpu(1) == KERN_FAILURE, "refused");
 	CHECK(cpu_on_calls == 1 && cpu_on_target == 0x100, "CPU_ON for MPIDR 0x%llx", (unsigned long long)cpu_on_target);
-	CHECK(cpu_on_entry == (uint64_t)(uintptr_t)LowResetVectorBase && cpu_on_context == 0, "entry 0x%llx",
-	    (unsigned long long)cpu_on_entry);
+	CHECK(cpu_on_entry == (uint64_t)(uintptr_t)LowResetVectorBase && cpu_on_context == 0x100,
+	    "entry 0x%llx, context 0x%llx", (unsigned long long)cpu_on_entry, (unsigned long long)cpu_on_context);
 	CHECK(hvc_calls == 1 && smc_calls == 0, "HVC %u, SMC %u", hvc_calls, smc_calls);
 	CHECK(psci_smp_started == 0, "not counted: 0x%x", psci_smp_started);
 	CHECK(psci_smp_cpu_stage[1] == 0, "stage %u", psci_smp_cpu_stage[1]);
 	CHECK(logged("already on"), "said why");
+}
+
+/*
+ * A firmware that starts a core below 4 GB only and passes it no context (Samsung's): the core is started at the
+ * loader's code, and the slot there holds the reset vector and the core's number when CPU_ON is asked for. A loader
+ * that names no slot is not started through: its code would send the core on with no number.
+ */
+static uint64_t slot_at_start[2];
+static void slot_seen(uint64_t target) { (void)target; memcpy(slot_at_start, slot_words, sizeof(slot_at_start)); }
+
+static void
+start_through_the_loader(void)
+{
+	loader_entry = 0xa1000000;
+	loader_slot = (uint64_t)(uintptr_t)slot_words;
+	on_cpu_on = slot_seen;
+	(void)psci_smp_start_cpu(2);
+	CHECK(cpu_on_target == 0x200 && cpu_on_entry == 0xa1000000, "core 0x%llx at 0x%llx", (unsigned long long)cpu_on_target,
+	    (unsigned long long)cpu_on_entry);
+	CHECK(slot_at_start[0] == (uint64_t)(uintptr_t)LowResetVectorBase && slot_at_start[1] == 0x200, "slot 0x%llx 0x%llx",
+	    (unsigned long long)slot_at_start[0], (unsigned long long)slot_at_start[1]);
+}
+
+static void
+loader_without_a_slot(void)
+{
+	loader_entry = 0xa1000000;
+	(void)psci_smp_start_cpu(2);
+	CHECK(cpu_on_entry == (uint64_t)(uintptr_t)LowResetVectorBase, "at 0x%llx", (unsigned long long)cpu_on_entry);
 }
 
 /*
@@ -317,7 +360,7 @@ new_core_ends_system_at_once(void)
 
 /*
  * Core 1's start is given up on (no sign of it in 5 seconds); while core 2 is waited for, core 1 takes an
- * exception on its way in after all and leaves its note. That note is core 1's (its MPIDR says so), not core 2's:
+ * exception on its way in after all and leaves its note. That note is core 1's (its number says so), not core 2's:
  * core 2, which comes, is started and counted, and is told to stop at the end. Taken for core 2's, core 2 was
  * reported failed and dropped from the started, and at the return to the loader it was left running.
  */
@@ -325,7 +368,8 @@ static void
 late_fault_of_core1(unsigned n)
 {
 	if (n == 1) {
-		psci_smp_start_fault.mpidr = 0x80000100;        /* MPIDR_EL1 of core 1 (bit 31 reads as one) */
+		psci_smp_start_fault.mpidr = 0x81000200;        /* (what a core reads in MPIDR_EL1 can be another's number) */
+		psci_smp_start_fault.phys_id = 0x100;
 		psci_smp_start_fault.esr = 0x96000004;
 		psci_smp_start_fault.valid = 1;
 	}
@@ -400,6 +444,8 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "refused_start_not_counted", refused_start_not_counted },
+		{ "start_through_the_loader", start_through_the_loader },
+		{ "loader_without_a_slot", loader_without_a_slot },
 		{ "new_core_ends_system_at_once", new_core_ends_system_at_once },
 		{ "late_fault_of_another_core", late_fault_of_another_core },
 		{ "sleeping_core_leaves_device_interrupts", sleeping_core_leaves_device_interrupts },
