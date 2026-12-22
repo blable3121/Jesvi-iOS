@@ -25,9 +25,8 @@ struct layout_entry {
 };
 
 static unsigned
-layout_lookup(const struct air_module *m, char kind, unsigned bits, bool *found)
+layout_parse(const struct air_module *m, char kind, unsigned bits, bool *found)
 {
-   /* parsed on every call: the string is short and this is not hot */
    const char *s = m->datalayout ? m->datalayout : "";
    unsigned best_bigger = 0, best_bigger_bits = ~0u, largest = 0, largest_bits = 0;
    *found = false;
@@ -90,6 +89,21 @@ store_size(const struct air_module *m, const struct air_type *t)
    default:
       return DIV_ROUND_UP(air_type_bit_size(t), 8);
    }
+}
+
+/* Asked for every stack variable, member and element of a function: 13,000 times for QuartzCore's fixed_frag, a tenth of
+ * its translation when each one parsed the string. The module keeps the few answers there are. */
+static unsigned
+layout_lookup(const struct air_module *m, char kind, unsigned bits, bool *found)
+{
+   struct air_layout_memo *memo = &((struct air_module *)m)->layout_memo[(bits ^ (unsigned)kind * 5) % AIR_LAYOUT_MEMO];
+   if (memo->kind != kind || memo->bits != bits) {
+      memo->align = layout_parse(m, kind, bits, &memo->found);
+      memo->kind = kind;
+      memo->bits = bits;
+   }
+   *found = memo->found;
+   return memo->align;
 }
 
 /* Never 0, whatever the datalayout says: an "f32:0" or "v64:4" (an alignment under a byte) would make it 0, and

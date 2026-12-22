@@ -272,6 +272,13 @@ struct air_module {
    const char *identification;
    const char *triple;
    const char *datalayout;
+   /* what the datalayout says of a scalar's or a vector's alignment, kept once asked (air_layout.c) */
+#define AIR_LAYOUT_MEMO 32
+   struct air_layout_memo {
+      char kind;
+      bool found;
+      unsigned bits, align;
+   } layout_memo[AIR_LAYOUT_MEMO];
    const char *source_filename;
 
    unsigned num_types;
