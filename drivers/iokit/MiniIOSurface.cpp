@@ -800,6 +800,16 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		    : alignUp((uint64_t) ((width + ew - 1) / ew) * bpe, MINISURF_ROW_ALIGN);
 	}
 	/*
+	 * Rows of the maker's own choosing, in memory that is ours: with Metal they are lengthened to what its device answers
+	 * for a surface's textures (the GPU draws linear pictures of no other rows). CoreImage picks rows of eight whole
+	 * pixels, which Apple's GPUs take; for 160 bytes it was given no texture here and left the last step of the drawing
+	 * out without a word: Settings' icons of 22 to 40 points a side were blank, those whose rows were 64's by luck right.
+	 * The maker reads the rows back from the surface (IOSurfaceGetBytesPerRow).
+	 */
+	if (wrapped == NULL && metalDraws > 0 && planeCount == 0) {
+		bpr = alignUp(bpr, MINISURF_ROW_ALIGN);
+	}
+	/*
 	 * A surface around its maker's memory gets a copy of that memory (`snapshot`, below) with four
 	 * rows to spare after it, and the GPU's side sizes its own copy of one the same way (BoardGPU.cpp
 	 * clientSurfaceBuffer): rows of the maker's bytesPerRow, which nothing above ties to the memory
@@ -813,27 +823,6 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 */
 	if (wrapped != NULL && bpr > MINISURF_MAX_BYTES_PER_ROW) {
 		s->release();
-		return NULL;
-	}
-	/*
-	 * ... and with Metal, whose device answers MINISURF_ROW_ALIGN for the rows of a surface's textures (the GPU reads
-	 * and writes linear pictures at no less), a picture of other rows can never be a texture. CoreImage wraps a bitmap
-	 * without asking (_CreateWrappedSurface: CoreGraphics rounds its rows to 32 bytes), is given no texture, and leaves
-	 * the last step of the drawing out without a word: Settings' icons of 22 to 40 points a side were blank, those whose
-	 * rows were 64's by luck were right. Refused here, it takes its other way: a surface of its own, copied out after.
-	 */
-	if (wrapped != NULL && metalDraws > 0 && planeCount == 0 && height > eh && bpr % MINISURF_ROW_ALIGN != 0) {
-		static unsigned int refused;
-
-		if (refused < 24) {
-			char who[MAXCOMLEN + 1] = "";
-
-			refused++;
-			proc_selfname(who, sizeof(who));
-			IOLog("MiniIOSurface: %s: a picture of %u x %u with rows of %u is not wrapped\n", who, width, height, bpr);
-		}
-		s->release();
-		*error = kIOReturnNotAligned;
 		return NULL;
 	}
 	if (planeCount == 0) {
