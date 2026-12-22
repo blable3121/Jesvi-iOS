@@ -2493,7 +2493,7 @@ static NBRenderPipeline *sweetRenderPipeline(MTLRenderPipelineDescriptor *d,MTLP
  const NBCost costBegan=logJournal?NBCost::now():NBCost{};
  NSArray *archiveObjects=[d.binaryArchives copy];   // kept by the compile (it may outlive this call)
  id vertexFunction=d.vertexFunction,fragmentFunction=d.fragmentFunction;   // and the functions
- if(gJournalOnly){journalRenderPipeline(d,pipelineBegan,nullptr,std::string());if(error)*error=nbError(@"written down, not made (MM_JOURNAL_ONLY)");return nil;}
+ if(gJournalOnly){journalRenderPipeline(d,pipelineBegan,nullptr,std::string());NBRenderPipeline *none=[NBRenderPipeline new];if(error)*error=nil;return none;}   // (CoreAnimation ends the process for a nil)
  std::string why;
  NmbRenderPipeline *handle=(NmbRenderPipeline *)gCompiler.sync([b,archives,archiveObjects,vertexFunction,fragmentFunction,options](std::string &err)->void * {
   (void)archiveObjects;(void)vertexFunction;(void)fragmentFunction;

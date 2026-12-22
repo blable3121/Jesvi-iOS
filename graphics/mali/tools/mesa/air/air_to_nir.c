@@ -7729,10 +7729,12 @@ interface_read:
             NIR_PASS(progress, c.nir, nir_lower_undef_to_zero, NULL);
             tidy = false;
          } else if (!progress && tidy && !c.nir->scratch_size) {
-            /* fold_scratch left it nothing to do: the tidying that pass ends with is worth having all the same (a
-             * twentieth of the instructions of a glass background), and costs little on what is left by now */
+            /* fold_scratch left it nothing to do. What that pass ends with is worth having all the same: the tidying (a
+             * twentieth of the instructions of a glass background), which costs little on what is left by now, and
+             * the undefined values as zero, so that a function's result does not hang on which way its scratch went. */
             tidy = false;
             bool more;
+            NIR_PASS(progress, c.nir, nir_lower_undef_to_zero, NULL);
             do {
                more = false;
                NIR_PASS(more, c.nir, nir_opt_constant_folding);

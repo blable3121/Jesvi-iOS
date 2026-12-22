@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #include <sys/sysctl.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <string.h>
@@ -33,7 +34,7 @@
  * what it says itself (launchd puts that into the kernel's log) */
 extern "C" void sm2_logs(const char *s)
 {
-	static int console, file;
+	static int console, file, most;
 	static _Atomic int said;
 	static dispatch_once_t once;
 	char line[700];
@@ -41,13 +42,15 @@ extern "C" void sm2_logs(const char *s)
 	dispatch_once(&once, ^{
 		console = strcmp(getprogname(), "backboardd") == 0 ? open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC) : STDERR_FILENO;
 		file = open(LOG, O_WRONLY | O_APPEND | O_CLOEXEC);
+		const char *journal = getenv("MM_JOURNAL"); /* (every pipeline of every process is asked for) */
+		most = journal && *journal == '1' ? INT_MAX : 60;
 	});
 	int n = snprintf(line, sizeof(line), "Mali[%d %s]: %s\n", getpid(), getprogname(), s);
 	if (n >= (int)sizeof(line)) {
 		n = (int)sizeof(line) - 1;
 		line[n - 1] = '\n';
 	}
-	if (console >= 0 && (console != STDERR_FILENO || said++ < 60))
+	if (console >= 0 && (console != STDERR_FILENO || said++ < most))
 		write(console, line, (size_t)n);
 	if (file >= 0)
 		write(file, line, (size_t)n);
