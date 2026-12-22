@@ -332,6 +332,9 @@ sysctlbyname(const char *name, void *oldp, size_t *oldlenp, const void *newp, si
 /* a directory with one record in it, ".", whose length is 0, handed out once when a scenario asks (a name a walk passes
  * over, so that nothing but the length can end it) */
 static int zero_record_armed;
+static int real_directories;
+long syscall(long number, ...);
+
 
 ssize_t
 t_getdirentries(int fd, void *buf, size_t size, off_t *position)
@@ -339,7 +342,28 @@ t_getdirentries(int fd, void *buf, size_t size, off_t *position)
 	struct dirent de;
 	size_t n = offsetof(struct dirent, d_name) + 8;
 
-	(void)fd;
+	if (real_directories) {
+		/* the host's directory, its records made Darwin's */
+		static char host[2048];
+		const long got = syscall(217 /* getdents64 on x86-64 */, fd, host, size / 2 < sizeof(host) ? size / 2 : sizeof(host));
+		size_t out = 0;
+
+		for (long at = 0; at < got;) {
+			unsigned short reclen;
+
+			memcpy(&reclen, host + at + 16, sizeof(reclen));
+			memset(&de, 0, sizeof(de));
+			de.d_ino = 1;
+			de.d_namlen = (uint16_t)strlen(host + at + 19);
+			de.d_reclen = (uint16_t)((offsetof(struct dirent, d_name) + de.d_namlen + 1 + 7) & ~7u);
+			strcpy(de.d_name, host + at + 19);
+			memcpy((char *)buf + out, &de, de.d_reclen);
+			out += de.d_reclen;
+			at += reclen;
+		}
+		*position += (off_t)out;
+		return (ssize_t)out;
+	}
 	if (!zero_record_armed || size < n) {
 		return 0;
 	}
@@ -1145,6 +1169,41 @@ scenario_services_off(void)
 	CHECK(strcmp(file_text(in_root(SERVICES_OFF_FILE)), launchds) == 0, "launchd's own is left");
 }
 
+/* The icons of an older driver are removed once, all of them; those drawn since stay. */
+static void
+scenario_icons(void)
+{
+	static const char *const dirs[] = { "/private", "/private/var", "/private/var/db", "/private/var/containers",
+		                            "/private/var/containers/Shared", "/private/var/containers/Shared/SystemGroup",
+		                            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache",
+		                            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library",
+		                            ICONS_CACHES, ICONS_CACHES "/store" };
+	char file[600];
+	struct host_statx x;
+	unsigned left = 0;
+
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		mkdir(in_root(dirs[i]), 0755);
+	}
+	forget_calls();
+	for (unsigned i = 0; i < 300; i++) {
+		snprintf(file, sizeof(file), ICONS_CACHES "/store/%u-an-icon-with-a-long-name.isdata", i);
+		put_file(in_root(file), "x");
+	}
+	real_directories = 1;
+	icons_of_this_driver();
+	for (unsigned i = 0; i < 300; i++) {
+		snprintf(file, sizeof(file), ICONS_CACHES "/store/%u-an-icon-with-a-long-name.isdata", i);
+		left += host_statx(in_root(file), 0, &x) == 0;
+	}
+	CHECK(left == 0, "%u old icons left", left);
+	CHECK(strcmp(file_text(in_root(ICONS_KEPT)), ICONS_DRAWN "\n") == 0, "noted: %s", file_text(in_root(ICONS_KEPT)));
+	put_file(in_root(ICONS_CACHES "/store/new"), "x");
+	icons_of_this_driver();
+	CHECK(host_statx(in_root(ICONS_CACHES "/store/new"), 0, &x) == 0, "a new icon stays");
+	real_directories = 0;
+}
+
 int
 main(void)
 {
@@ -1164,6 +1223,7 @@ main(void)
 
 	scenario_preferences();
 	scenario_services_off();
+	scenario_icons();
 	scenario_long_line();
 	scenario_long_list();
 	scenario_numbers();
