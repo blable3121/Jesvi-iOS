@@ -1145,7 +1145,8 @@ replay_journal(NmbDevice *dev, char *text)
       }
       r->d.vertex_linked = (struct NmbLinkedFunctions){.functions = of_vertex, .function_count = nv};
       r->d.fragment_linked = (struct NmbLinkedFunctions){.functions = of_fragment, .function_count = nf};
-      NmbRenderPipeline *rp = vf ? mmd_render_pipeline_new(dev, &r->d) : NULL;
+      /* (a function that could not be made: its own refusal is the reason, not the pipeline's of having none) */
+      NmbRenderPipeline *rp = vf && (ff || !strcmp(r->f.name, "-")) ? mmd_render_pipeline_new(dev, &r->d) : NULL;
       for (unsigned i = 0; i < r->nr_linked; i++) /* the pipeline has their code */
          mmd_function_release(linked[i]);
       memset(&r->d.vertex_linked, 0, sizeof(r->d.vertex_linked));
