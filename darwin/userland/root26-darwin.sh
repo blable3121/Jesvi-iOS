@@ -283,6 +283,8 @@ if [ -f "$OBJ/MaliMetal" ]; then
 	mkdir -p "$T/lib/MaliMetal.bundle"
 	cp "$OBJ/MaliMetal" "$T/lib/MaliMetal.bundle/MaliMetal"
 	cp "$IOS_REPO/graphics/mali/plugin/Info.plist" "$T/lib/MaliMetal.bundle/Info.plist"
+	# GPU programs made ahead (graphics/mali/tools/ios27/metal2/pack-shaders.py): of Apple's shaders, so never in git
+	[ ! -f "${MALI_SHADERS:-}" ] || { cp "$MALI_SHADERS" "$T/lib/MaliMetal.bundle/shaders.pack"; echo "  its shaders made ahead: $(wc -c < "$MALI_SHADERS") bytes"; }
 	ln -sfn MaliMetal.bundle "$T/lib/HakiosMetal.bundle"
 	echo "  the Metal plug-in: lib/MaliMetal.bundle (HakiosMetal.bundle -> MaliMetal.bundle)"
 elif [ -f "$OBJ/ArcturusEngine" ]; then
