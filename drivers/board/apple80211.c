@@ -174,6 +174,24 @@ struct apple80211_assoc {
 	uint8_t rest[0x250 - 0x88];
 };
 
+/*
+ * The same of Darwin 27 (read out of _performAssociation() of its IO80211, it clears 656 bytes and fills these in
+ * at these places): the kinds of authentication are 32 bits wide there, so all behind them sits four bytes later. Read as
+ * the older one, "open system" (the lower kind, 1) was taken for a company's network and every join was refused.
+ */
+struct apple80211_assoc_27 {
+	uint32_t version;
+	uint16_t mode, unused_0;
+	uint32_t auth_lower, auth_upper;
+	uint32_t ssid_length;
+	uint8_t ssid[32];
+	uint8_t bssid[6], unused_1[2];
+	uint32_t key_version, key_length, key_cipher;
+	uint16_t key_flags, key_index;
+	uint8_t key[64];
+	uint8_t rest[0x290 - 0x8c];
+};
+
 #define CIPHER_PMK              6
 #define CIPHER_PASSPHRASE       10
 
@@ -227,6 +245,9 @@ struct apple80211_link_changed {
 
 _Static_assert(sizeof(struct apple80211_assoc) == 592 && offsetof(struct apple80211_assoc, key) == 0x48,
     "the association request as Darwin 16.5 has it");
+_Static_assert(sizeof(struct apple80211_assoc_27) == 656 && offsetof(struct apple80211_assoc_27, auth_upper) == 12 &&
+    offsetof(struct apple80211_assoc_27, key_length) == 64 && offsetof(struct apple80211_assoc_27, key) == 76,
+    "the association request as Darwin 27 has it");
 _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct apple80211_link_changed, reason) == 0x14,
     "the link event as Darwin 16.5 reads it");
 _Static_assert(sizeof(struct apple80211_channels) == 4824, "the channel list as Darwin 16.5 has it");
@@ -677,6 +698,41 @@ out:
 	return error;
 }
 
+/* what a join asks for, whichever Darwin asks: in the older one's form */
+static int
+copyin_join(const struct apple80211req *request, struct apple80211_assoc *asked)
+{
+	struct apple80211_assoc_27 *newer;
+	int error;
+
+	if (request->req_len < sizeof(*newer)) {
+		return request->req_len < offsetof(struct apple80211_assoc, rest) ? EINVAL :
+		       copyin(request->req_data, asked, offsetof(struct apple80211_assoc, rest));
+	}
+	if ((newer = kalloc_data(sizeof(*newer), Z_WAITOK | Z_ZERO)) == NULL) {
+		return ENOMEM;
+	}
+	if ((error = copyin(request->req_data, newer, offsetof(struct apple80211_assoc_27, rest))) == 0) {
+		asked->version = newer->version;
+		asked->mode = newer->mode;
+		asked->auth_lower = (uint16_t)newer->auth_lower;
+		/* (the kinds past the sixteenth bit, 0x10000 and 0x20000, are SAE's newer forms: its own bit stands for them) */
+		asked->auth_upper = (uint16_t)newer->auth_upper | (newer->auth_upper >> 16 ? 0x1000 : 0);
+		asked->ssid_length = newer->ssid_length;
+		memcpy(asked->ssid, newer->ssid, sizeof(asked->ssid));
+		memcpy(asked->bssid, newer->bssid, sizeof(asked->bssid));
+		asked->key_version = newer->key_version;
+		asked->key_length = newer->key_length;
+		asked->key_cipher = newer->key_cipher;
+		asked->key_flags = newer->key_flags;
+		asked->key_index = newer->key_index;
+		memcpy(asked->key, newer->key, sizeof(asked->key));
+	}
+	memset_s(newer, sizeof(*newer), 0, sizeof(*newer));
+	kfree_data(newer, sizeof(*newer));
+	return error;
+}
+
 static int
 set_join(const struct apple80211req *request, char *said, size_t said_size)
 {
@@ -684,17 +740,17 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	struct hakios_sta_join *what;
 	int error = 0, refused;
 
-	if (request->req_len < offsetof(struct apple80211_assoc, rest)) {
-		return EINVAL;
-	}
 	asked = kalloc_data(sizeof(*asked), Z_WAITOK | Z_ZERO);
 	what = kalloc_data(sizeof(*what), Z_WAITOK | Z_ZERO);
-	if (asked == NULL || what == NULL || (error = copyin(request->req_data, asked, offsetof(struct apple80211_assoc, rest))) != 0) {
+	if (asked == NULL || what == NULL || (error = copyin_join(request, asked)) != 0) {
 		error = asked == NULL || what == NULL ? ENOMEM : error;
 		goto out;
 	}
 	/* (lengths and kinds only: the name, the access point and the key stay out of the log) */
 	snprintf(said, said_size, " (a join: a name of %u bytes, %s access point, authentication %#x/%#x, a key of %u bytes of kind %u)",
+	    asked->ssid_length, asked->bssid[0] | asked->bssid[1] | asked->bssid[2] | asked->bssid[3] | asked->bssid[4] |
+	    asked->bssid[5] ? "a given" : "any", asked->auth_lower, asked->auth_upper, asked->key_length, asked->key_cipher);
+	hakios_say("apple80211: a join: a name of %u bytes, %s access point, authentication %#x/%#x, a key of %u bytes of kind %u\n",
 	    asked->ssid_length, asked->bssid[0] | asked->bssid[1] | asked->bssid[2] | asked->bssid[3] | asked->bssid[4] |
 	    asked->bssid[5] ? "a given" : "any", asked->auth_lower, asked->auth_upper, asked->key_length, asked->key_cipher);
 	/*

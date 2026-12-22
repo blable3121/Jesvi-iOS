@@ -254,6 +254,41 @@ short_buffer(void)
 	CHECK(request(false, 15, NULL, 0, &answered) == 0 && answered.req_val == 1, "the mode, in the value: %d", answered.req_val);
 }
 
+/* a join as Darwin 27 asks for it: the kinds of authentication 32 bits wide, and what follows four bytes later */
+static void
+join_of_27(void)
+{
+	struct apple80211_assoc_27 assoc;
+
+	memset(&assoc, 0, sizeof(assoc));
+	assoc.version = 1;
+	assoc.mode = 2;
+	assoc.auth_lower = 1;                   /* (open system: where the older one has the upper kind) */
+	assoc.auth_upper = 8;
+	assoc.ssid_length = 4;
+	memcpy(assoc.ssid, "home", 4);
+	assoc.bssid[5] = 7;
+	assoc.key_version = 1;
+	assoc.key_cipher = CIPHER_PASSPHRASE;
+	assoc.key_length = 10;
+	memcpy(assoc.key, "secretpass", 10);
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0, "asked: %s", printed);
+	CHECK(joins == 1 && asked_join.security == HAKIOS_STA_WPA2_PSK && asked_join.passphrase_length == 10 &&
+	    memcmp(asked_join.passphrase, "secretpass", 10) == 0, "WPA2 with the passphrase");
+	CHECK(asked_join.ssid_length == 4 && memcmp(asked_join.ssid, "home", 4) == 0 && asked_join.bssid[5] == 7, "its name and access point");
+	CHECK(!printed_has("secretpass") && !printed_has("home"), "neither the name nor the key in the log: %s", printed);
+	assoc.auth_upper = 0x1000;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && strstr(log_text, "SAE) IS REFUSED") != NULL, "WPA3 alone");
+	assoc.auth_upper = 0x20000;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL, "and its newer form");
+	assoc.auth_upper = 1;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && strstr(log_text, "enterprise network") != NULL, "a company's");
+	assoc.auth_upper = 0;
+	assoc.key_length = 0;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_OPEN, "an open one");
+	CHECK(joins == 2, "%u", joins);
+}
+
 /* a join: the name, and the passphrase as typed; lengths that do not fit refused; nothing of either in the log */
 static void
 join(void)
@@ -729,7 +764,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "scan_results", scan_results }, { "radio_says_too_much", radio_says_too_much }, { "caller_room", caller_room },
-		{ "short_buffer", short_buffer }, { "join", join }, { "scan_request", scan_request }, { "channels_by_number", channels_by_number },
+		{ "short_buffer", short_buffer }, { "join", join }, { "join_of_27", join_of_27 }, { "scan_request", scan_request }, { "channels_by_number", channels_by_number },
 		{ "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "channels_marked", channels_marked }, { "rssi_bounds", rssi_bounds }, { "link_changes", link_changes }, { "the_most_rates", the_most_rates },
 		{ "sets_by_root_alone", sets_by_root_alone }, { "scan_asked_while_read", scan_asked_while_read },
