@@ -894,6 +894,14 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_stop_poll_init);
 static thread_call_t hv_wdt_call;
 static uint32_t hv_wdt_enabled;
 
+/*
+ * boot-arg exynos_wdt=ADDRESS: the same for an Exynos' own watchdog, which the loader wound up (its samsung.c): WTCNT
+ * counts down from what WTDAT says. Given only to a kernel that no loader watches from another core.
+ */
+#define EXYNOS_WTDAT            0x04
+#define EXYNOS_WTCNT            0x08
+static volatile uint32_t *exynos_wdt;
+
 #define MEMORY_REPORT_BEATS     6               /* a line about memory every so many heartbeats */
 
 extern unsigned int memorystatus_available_pages;
@@ -989,6 +997,9 @@ memory_short(void)
 static void
 hv_wdt_feed(void)
 {
+	if (exynos_wdt != NULL) {
+		exynos_wdt[EXYNOS_WTCNT / 4] = exynos_wdt[EXYNOS_WTDAT / 4];
+	}
 	if (hv_wdt_enabled) {
 		register uint64_t x0 __asm__("x0") = VIRT_WDT_PET;
 		register uint64_t x1 __asm__("x1") = 0;
@@ -1044,7 +1055,12 @@ __startup_func
 static void
 hv_wdt_pet_init(void)
 {
+	uint64_t exynos = 0;
+
 	PE_parse_boot_argn("hv_wdt_pet", &hv_wdt_enabled, sizeof(hv_wdt_enabled));
+	if (PE_parse_boot_argn("exynos_wdt", &exynos, sizeof(exynos)) && exynos != 0) {
+		exynos_wdt = (volatile uint32_t *)ml_io_map(exynos, PAGE_SIZE);
+	}
 	hv_wdt_call = thread_call_allocate(hv_wdt_pet, NULL);
 	hv_wdt_pet(NULL, NULL);
 }

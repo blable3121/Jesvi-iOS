@@ -396,8 +396,14 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			ba->commandLine[n++] = *c;
 		}
 	}
-	if (wdt_armed && PLAT->exynos_watchdog == 0) {          /* (an Exynos' is fed by this core, as long as it watches the kernel) */
-		for (const char *c = "hv_wdt_pet=1 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
+	/* (an Exynos' is fed from here as long as this core watches the kernel, and by the kernel when it has this core) */
+	if (wdt_armed && (PLAT->exynos_watchdog == 0 || kernel_mpidr == this_mpidr)) {
+		static char feeds[] = "exynos_wdt=0x00000000 ";
+
+		for (unsigned i = 0; PLAT->exynos_watchdog != 0 && i < 8; i++) {
+			feeds[13 + i] = "0123456789abcdef"[(PLAT->exynos_watchdog >> (28 - 4 * i)) & 0xf];
+		}
+		for (const char *c = PLAT->exynos_watchdog != 0 ? feeds : "hv_wdt_pet=1 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 			ba->commandLine[n++] = *c;
 		}
 	}
@@ -772,7 +778,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
-	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
+	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet or exynos_wdt, see loader_return.c in XNU). */
 	wdt_set_ms(60000);
 
 	/* --- hand off (UEFI is left resident, see loader_save_ctx) ------------ */

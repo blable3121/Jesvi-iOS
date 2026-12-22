@@ -635,6 +635,7 @@ beside the code, so the file named in each heading has the full explanation.
 | --- | --- |
 | `bootcpu` | With a core of its own (bootcpu=) the kernel does not go back into the loader's code on this processor: the stub leaves the log where the loader's core finds it and has the firmware switch this one off. |
 | `hv_wdt_pet` | hv_wdt_pet=1: the loader has armed the Qualcomm hypervisor's virtual watchdog (it resets the phone when a kernel hangs, so that test runs need nobody at the device). |
+| `exynos_wdt` | exynos_wdt=ADDRESS: the loader has wound up this Exynos' own watchdog, and the kernel feeds it. The loader adds it by itself. |
 | `keep_words` | keep_words="a,b": any line containing one of them (e.g. the wallpaper's: keep_words=oster,allpaper) |
 | `loader_return_after` | loader_return_after=<seconds>: hand control back to the loader after that long, whatever the kernel is doing. |
 | `return_cpu` | For trying the ways out when there is more than one processor: boot-arg return_cpu=<n> has that processor make the timed return, from an interrupt handler -- any but the boot processor has to hand it over (psci_smp_stop_others()) --, and return_panic=1 makes a panic of it. |

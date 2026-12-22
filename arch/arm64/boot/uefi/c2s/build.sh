@@ -2,7 +2,8 @@
 # build.sh MU [OUT]: the Note20 Ultra's UEFI, in a clone of Mu-Silicium (MU, at the commit below, submodules there):
 #   git clone https://github.com/Project-Silicium/Mu-Silicium MU; git -C MU checkout cc64daf0; git -C MU submodule update --init --depth 1
 # c2sPkg and what HakiOS adds go in, and OUT (firmware/c2s/uefi) gets SILICIUM_UEFI.fd and BootShim.bin. The third file
-# of that directory, device-tree.dtb, is not needed to build: mkboot.py takes the phone's own (its README says where from).
+# of that directory, device-tree.dtb, is not needed to build: `mkboot.py --samsung-table BOOT.img OUT` takes it out of a
+# boot image of the phone's own.
 #
 # Needs clang, lld, llvm, nasm, mono, gcc-aarch64-linux-gnu and Mu-Silicium's Python packages (pip-requirements.txt).
 set -euo pipefail
@@ -23,8 +24,9 @@ cp -r "$HERE/c2sPkg" Platforms/Samsung/c2sPkg
 cp "$HERE/c2s.toml" Resources/Configs/c2s.toml
 # build_uefi.py packs an image of its own at the end, which nothing here uses: it wants a device tree for that
 [ -f Resources/DTBs/c2s.dtb ] || cp Resources/DTBs/c1s.dtb Resources/DTBs/c2s.dtb
-# (its own BootShim is built without PAYLOAD_BASE unless make finds it in the environment)
-export PAYLOAD_BASE CLANGPDB_AARCH64_PREFIX=${CLANGPDB_AARCH64_PREFIX:-aarch64-linux-gnu-}
+# what the shim does beyond Mu-Silicium's own: the payload put in its place, and the phone back in recovery if this hangs
+export SHIM_DEFINES="-DPAYLOAD_BASE=$PAYLOAD_BASE -DEXYNOS_PMU=0x15860000 -DEXYNOS_WATCHDOG=0x10050000 -DEXYNOS_CMU_PERIS=0x10020000"
+export CLANGPDB_AARCH64_PREFIX=${CLANGPDB_AARCH64_PREFIX:-aarch64-linux-gnu-}
 python3 build_uefi.py -d c2s -r "${RELEASE:-RELEASE}"
 cp "Build/c2sPkg/${RELEASE:-RELEASE}_CLANGPDB/FV/SILICIUM_UEFI.fd" BootShim/BootShim.bin "$OUT/"
 ls -l "$OUT"
