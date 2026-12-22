@@ -47,7 +47,7 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/m
 #define SPEEDS                  0xbc00u                 /* the table of clocks, from the "dvfs" plug-in's base on */
 #define SPEEDS_ENTRY            24u                     /* one clock's: how many speeds in its second byte, where they are at +20 */
 
-#define CHANNEL_CLOCKS          5u
+#define CHANNEL_CLOCKS          0u
 #define CHANNEL_HEAT            9u
 #define ASK_SET                 0u
 #define ASK_GET                 1u
