@@ -675,10 +675,10 @@ waits_thread(__unused void *arg, __unused wait_result_t wr)
  * Boot-arg fb_slow=MS (drivers/iokit/MiniIOMobileFramebuffer.cpp): where the window server's thread is at every
  * millisecond of a frame, said when the frame took longer: "sf: FRAME MS ms" and a line for each look -- "sf: +MS ms KIND
  * CPU: PC LR ...", KIND u in its own code, k in the kernel (the kernel's PC and its caller's first, then the stack it came
- * from), w asleep, r with no core to run on.
+ * from), w asleep, r with no core to run on (these two: where in the kernel first).
  */
 #define SLOW_LOOKS      160
-#define SLOW_FRAMES     24
+#define SLOW_FRAMES     32
 struct slow_look {
 	uint64_t at;
 	uint32_t frames;
@@ -732,6 +732,37 @@ slow_look_here(void *arg)
 		}
 	}
 	os_atomic_store(&look->kind, kind, release);
+}
+
+/* where in the kernel a thread that does not run went to sleep: up to SLOW_KERNEL frames, its own stack's */
+#define SLOW_KERNEL     6
+static unsigned
+slow_kernel_stack(thread_t thread, uint64_t *stack)
+{
+	const vm_offset_t top = (vm_offset_t)VM_KERNEL_STRIP_PTR(thread->machine.kstackptr), low = thread->kernel_stack;
+	struct arm_kernel_saved_state saved;
+	unsigned count = 0;
+	vm_offset_t fp;
+
+	if (low == 0 || top == 0 || ml_nofault_copy(top, (vm_offset_t)&saved, sizeof(saved)) != sizeof(saved)) {
+		stack[0] = (uint64_t)(uintptr_t)VM_KERNEL_STRIP_PTR(thread->continuation);
+		return stack[0] != 0;
+	}
+	stack[count++] = (uint64_t)VM_KERNEL_STRIP_PTR(saved.lr);
+	fp = (vm_offset_t)saved.fp;
+	while (count < SLOW_KERNEL && fp >= low && fp < top && (fp & 7) == 0) {
+		uint64_t frame[2];
+
+		if (ml_nofault_copy(fp, (vm_offset_t)frame, sizeof(frame)) != sizeof(frame)) {
+			break;
+		}
+		stack[count++] = (uint64_t)VM_KERNEL_STRIP_PTR(frame[1]);
+		if (frame[0] <= fp) {
+			break;
+		}
+		fp = (vm_offset_t)frame[0];
+	}
+	return count;
 }
 
 static void
@@ -807,7 +838,8 @@ slow_watch(__unused void *arg, __unused wait_result_t wr)
 			}
 		} else if (on < 0) {
 			look->kind = (state & TH_WAIT) && !(state & TH_RUN) ? 'w' : 'r';
-			look->frames = waits_stack(thread, look->stack);
+			look->frames = slow_kernel_stack(thread, look->stack);
+			look->frames += waits_stack(thread, look->stack + look->frames);
 		}
 		if (os_atomic_load(&slow_thread, acquire) == thread && look->kind != '?') {
 			slow_count++;
