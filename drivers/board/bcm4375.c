@@ -300,6 +300,49 @@ tcm_put(uint32_t address, const uint8_t *from, size_t length)
 	}
 }
 
+/* ---- TRIAL: which reads of the chip's memory come back wrong ---- */
+#include <kern/processor.h>
+extern processor_t thread_bind(processor_t processor);
+static uint32_t known_word;
+#define KNOWN_AT (RAM_BASE + 4)
+
+static unsigned
+bad_reads(unsigned width, unsigned count, uint64_t *slowest)
+{
+	unsigned bad = 0;
+
+	for (unsigned i = 0; i < count; i++) {
+		uint64_t began = mach_absolute_time(), took;
+		uint32_t is, want = width == 4 ? known_word : width == 2 ? known_word & 0xffff : known_word & 0xff;
+
+		is = width == 4 ? tcm_read(KNOWN_AT) : width == 2 ? tcm_read_index(KNOWN_AT) : *(volatile uint8_t *)(tcm + KNOWN_AT);
+		took = mach_absolute_time() - began;
+		bad += is != want;
+		if (took > *slowest) {
+			*slowest = took;
+		}
+	}
+	return bad;
+}
+
+static void
+reads_check(const char *when)
+{
+	static char line[240];
+	size_t used = 0;
+	uint64_t slowest = 0;
+
+	for (int cpu = 0; cpu < 7; cpu++) {
+		(void)thread_bind(cpu_to_processor(cpu));
+		thread_block(THREAD_CONTINUE_NULL);
+		used += (size_t)snprintf(line + used, sizeof(line) - used, " %d: %u %u %u", cpu_number(), bad_reads(4, 1000, &slowest),
+		    bad_reads(2, 1000, &slowest), bad_reads(1, 1000, &slowest));
+	}
+	(void)thread_bind(PROCESSOR_NULL);
+	thread_block(THREAD_CONTINUE_NULL);
+	hakios_say("bcm4375: check %s: bad of 1000:%s; slowest %llu ticks\n", when, line, slowest);
+}
+
 /* ---- finding out what is there ---- */
 
 /* The device's memory given its places; true: both windows are as big as they are thought to be. */
@@ -566,6 +609,8 @@ firmware_start(const char *settings_name)
 	tcm_write(0, first);
 	hakios_say("bcm4375: it is there after %u ms, with %lu bytes of settings (%s); started\n", ((uint32_t)now_us() - begun) / 1000,
 	    (unsigned long)packed, settings_name);
+	memcpy(&known_word, code + 4, 4);
+	reads_check("before the ARM runs");
 	(void)bus_stays_on();
 	arm_reset(CONTROL_HALT, 0);
 	for (unsigned i = 0; i < 500; i++) {
@@ -1294,6 +1339,7 @@ chip_start(void)
 		return false;
 	}
 	hakios_say("bcm4375: the bus: %#x\n", rd(registers + POWER));
+	reads_check("the firmware runs");
 	running = true;
 	wr(registers + MAILBOX_MASK, 0);
 	if (!exynos_pcie_interrupt(rang, NULL)) {
@@ -1319,9 +1365,24 @@ chip_start(void)
 
 		receive_buffers_post(&one, 1);
 	}
+	reads_check("buffers posted");
 	if (bcm4375_get("ver", version, sizeof(version)) != 0) {
+		for (unsigned what = 0; what < 8; what++) {
+			static char name[32];
+
+			snprintf(name, sizeof(name), "after change %u", what);
+			exynos_pcie_try(what);
+			reads_check(name);
+		}
+		(void)bus_stays_on();
+		for (unsigned i = 0; i < RINGS; i++) {
+			tcm_write_index(i < FROM_CONTROL ? rings[i].write_at : rings[i].read_at, i < FROM_CONTROL ? rings[i].write : rings[i].read);
+		}
+		wr(registers + BELL_REQUESTS, 1);
+		hakios_say("bcm4375: once more: %d\n", bcm4375_get("ver", version, sizeof(version)));
 		return false;
 	}
+	reads_check("it answers");
 	version[sizeof(version) - 1] = 0;
 	for (char *p = version; *p != 0; p++) {
 		if (*p == '\n') {

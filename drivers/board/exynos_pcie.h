@@ -28,6 +28,7 @@ uint32_t exynos_pcie_config(unsigned reg);
 void     exynos_pcie_config_set(unsigned reg, uint32_t value);
 /* memory the device may read and write (it may touch none before): whole pieces of 64 KB */
 bool     exynos_pcie_memory(uint64_t physical, uint64_t size, bool open);
+void     exynos_pcie_try(unsigned what);
 void     exynos_pcie_errors(void);                      /* what each end has noted against the other, to the log */
 bool     exynos_pcie_interrupt(void (*function)(void *context), void *context);
 
