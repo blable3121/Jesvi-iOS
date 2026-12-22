@@ -5,7 +5,7 @@ name: kernel
 
 on:
   push:
-    branches: [ios27-c2s]
+    branches: [ios27-c2s, ios27-c2s-try]
     paths-ignore: ['**.md']
   workflow_dispatch:
 
