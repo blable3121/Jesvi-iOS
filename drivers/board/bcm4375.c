@@ -996,6 +996,11 @@ bcm4375_command(uint32_t command, void *buffer, size_t length)
 		hakios_say("bcm4375: NO ANSWER to request %u (%.30s); trap %#x, %u bells\n", command,
 		    command >= WLC_GET_VAR && command <= WLC_SET_VAR ? (const char *)buffer : "", tcm_read(shared + SHARED_FLAGS) & 0x400,
 		    bell_count);
+		exynos_pcie_errors();
+		for (unsigned i = 0; i < RINGS; i++) {
+			hakios_say("bcm4375: ring %u at %#llx: %u written, %u read; the chip says %u, %u\n", i, rings[i].physical, rings[i].write,
+			    rings[i].read, tcm_read_index(rings[i].write_at), tcm_read_index(rings[i].read_at));
+		}
 		error = ETIMEDOUT;
 	} else {
 		refusal = answered.status;

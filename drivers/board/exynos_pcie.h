@@ -26,6 +26,7 @@ void     exynos_pcie_stop(void);
 bool     exynos_pcie_up(void);
 uint32_t exynos_pcie_config(unsigned reg);
 void     exynos_pcie_config_set(unsigned reg, uint32_t value);
+void     exynos_pcie_errors(void);                      /* what each end has noted against the other, to the log */
 bool     exynos_pcie_interrupt(void (*function)(void *context), void *context);
 
 #endif /* HAKIOS_EXYNOS_PCIE_H */

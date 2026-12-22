@@ -409,3 +409,29 @@ exynos_pcie_interrupt(void (*function)(void *context), void *context)
 	wr(elbi + PULSE_ENABLE, PULSE_LINES | PULSE_LINK_DOWN);
 	return !first || gic_v3_spi_attach(INTID, false, port_interrupt, NULL) == KERN_SUCCESS;
 }
+
+/*
+ * What either end of the link has against the other: the errors each has noted (the port's own of the reads it did for the
+ * device, the device's of what came back), and the first words of the packet that was the first of them.
+ */
+void
+exynos_pcie_errors(void)
+{
+	uint32_t at = exynos_pcie_config(0x34) & 0xff, word;
+
+	hakios_say("pcie: the port: command %#x, behind it %#x, link %#x; its errors %#x, %#x, %#x; packet %08x %08x %08x %08x; "
+	    "capability %#x, debug %#x %#x\n", rd(dbi + 0x04), rd(dbi + 0x1c), rd(dbi + 0x80), rd(dbi + 0x78), rd(dbi + 0x104),
+	    rd(dbi + 0x110), rd(dbi + 0x11c), rd(dbi + 0x120), rd(dbi + 0x124), rd(dbi + 0x128), rd(dbi + 0x100), rd(dbi + 0x728),
+	    rd(dbi + 0x72c));
+	for (unsigned i = 0; i < 16 && at != 0; i++) {
+		word = exynos_pcie_config(at);
+		if ((word & 0xff) == 0x10) {
+			break;
+		}
+		at = word >> 8 & 0xff;
+	}
+	hakios_say("pcie: the device: command %#x, capability at %#x: control and errors %#x, link %#x; %#x, %#x; packet %08x %08x "
+	    "%08x %08x\n", exynos_pcie_config(0x04), at, exynos_pcie_config(at + 8), exynos_pcie_config(at + 0x10),
+	    exynos_pcie_config(0x104), exynos_pcie_config(0x110), exynos_pcie_config(0x11c), exynos_pcie_config(0x120),
+	    exynos_pcie_config(0x124), exynos_pcie_config(0x128));
+}
