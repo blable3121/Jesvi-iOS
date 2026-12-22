@@ -44,8 +44,12 @@ looks(unsigned n)
 }
 
 int
-main(void)
+main(int argc, char **argv __unused)
 {
+	if (argc < 2) {
+		printf("the_keys\n");
+		return 0;
+	}
 	pins = PINCTRL_ALIVE;
 	gpa2 &= ~(1u << 4);                     /* power held as it starts */
 	looks(50);
