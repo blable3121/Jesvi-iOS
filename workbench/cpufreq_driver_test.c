@@ -95,6 +95,7 @@ static unsigned load_meters, memory_votes, benchmarks;
 static bool vote_with_cpufreq;
 void hakios_cpuload_start(void) { load_meters++; }
 void hakios_cputop_start(void) {}
+bool hakios_placement_init(void) { return false; }      /* (board/placement.c has its own test) */
 void hakios_exynos_clock_hint(void) {}
 int cpu_number(void) { return (int)fake_core; }
 void hakios_ddr_init(bool with_cpufreq) { memory_votes++; vote_with_cpufreq = with_cpufreq; }

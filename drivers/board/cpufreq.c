@@ -453,6 +453,7 @@ static struct {
 	uint32_t looks, unparked, parks;        /* since the last line in the log */
 } park_stat;
 static bool park_wanted;
+extern bool hakios_placement_init(void);
 
 /*
  * The speed of each group of cores by its load (boot-arg cpu_gov=0: every group at its top row all along, as
@@ -757,7 +758,7 @@ park_start(void)
 	thread_t thread;
 
 	PE_parse_boot_argn("park_small", &on, sizeof(on));
-	park_wanted = on != 0;
+	park_wanted = !hakios_placement_init() && on != 0;      /* (board/placement.c: better, where the scheduler can) */
 	if ((park_wanted || gov_on) && kernel_thread_start(park_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios park");
 		thread_deallocate(thread);
