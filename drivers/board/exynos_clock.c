@@ -31,8 +31,8 @@
 #include "time.h"
 
 extern void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred, uint64_t avoided);
-extern processor_t thread_bind(processor_t processor);                  /* osfmk/kern/sched_prim.h, for its own */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
+extern uint8_t cluster_id_to_pset_id[];                                 /* osfmk/kern/processor.h, for its own */
 
 #define MAILBOX                 0x15900000ull
 #define APM_INTERRUPT           0x08u                   /* (its channels' bits from 16 on) */
@@ -436,6 +436,7 @@ prefer_big(const ml_topology_info_t *topology)
  * 1, 3, 6 and 32 MB: the caches one after the other, then the memory.
  */
 #define MEASURED_BYTES          (32u << 20)
+extern processor_t thread_bind(processor_t processor);                  /* osfmk/kern/sched_prim.h, for its own */
 static void
 memory_measure(const char *when, uint32_t core)
 {

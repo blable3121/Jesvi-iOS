@@ -94,6 +94,9 @@ vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; 
 static unsigned load_meters, memory_votes, benchmarks;
 static bool vote_with_cpufreq;
 void hakios_cpuload_start(void) { load_meters++; }
+void hakios_cputop_start(void) {}
+void hakios_exynos_clock_hint(void) {}
+int cpu_number(void) { return (int)fake_core; }
 void hakios_ddr_init(bool with_cpufreq) { memory_votes++; vote_with_cpufreq = with_cpufreq; }
 void hakios_membench(void) { benchmarks++; }
 void hakios_cpufreq_init(void);
