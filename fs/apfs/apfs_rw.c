@@ -45,6 +45,7 @@
 #include <kern/assert.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
+#include <kern/startup.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <libkern/OSAtomic.h>
@@ -121,6 +122,7 @@ struct apfs_rwmount {
 	uint64_t             rm_t_dread, rm_n_dread, rm_t_dwrite, rm_n_dwrite, rm_t_flush, rm_n_flush;
 	uint64_t             rm_t_make, rm_n_make, rm_t_vcreate, rm_n_vcreate, rm_t_remove, rm_n_remove;
 	uint64_t             rm_t_map, rm_n_map, rm_t_wmeta, rm_n_wmeta, rm_t_cwrite, rm_t_push, rm_n_push, rm_t_purge;
+	uint64_t             rm_push_most_us, rm_push_most_id, rm_push_most_io;      /* the file that took longest in this push */
 	uint64_t             rm_n_pushed, rm_n_unmarked;     /* files pushed before commits; dirty pages of files not marked */
 	uint64_t             rm_t_lock, rm_n_lock, rm_t_strategy, rm_n_strategy, rm_t_slock, rm_n_slock;
 	/* how long the lock is held, by where it was taken (under the lock) */
@@ -413,6 +415,9 @@ rw_changed(struct apfs_rwmount *rm, int error, const char *what)
 enum rw_push { PUSH_NONE, PUSH_WRITTEN, PUSH_ALL };        /* which files' pages go to the device before a commit */
 static int rw_commit(struct apfs_rwmount *rm, enum rw_push push);
 static int rw_push_cb(vnode_t vp, void *arg);
+static int rw_vget(struct apfs_rwmount *rm, uint64_t id, vnode_t dvp, struct componentname *cnp, vnode_t *vpp);
+/* boot-arg apfs_rw_say=1: a line for every commit by age: what was pushed before it, and the file that took longest */
+static TUNABLE(uint32_t, apfs_rw_say, "apfs_rw_say", 0);
 
 /*
  * May an operation change the volume now, with BLOCKS of data besides? Called with the lock held exclusive, returns
@@ -462,7 +467,29 @@ rw_commit(struct apfs_rwmount *rm, enum rw_push push)
 	int error;
 
 	if (push != PUSH_NONE) {
+		const uint64_t began = mach_absolute_time(), files = rm->rm_n_pushed, io = rm->rm_n_strategy;
+
+		rm->rm_push_most_us = 0;
 		(void)vnode_iterate(rm->rm_mp, 0, rw_push_cb, push == PUSH_ALL ? rm : NULL);
+		if (apfs_rw_say != 0) {
+			char name[64] = "?";
+			vnode_t vp;
+
+			if (rm->rm_push_most_us != 0 && rw_vget(rm, rm->rm_push_most_id, NULLVP, NULL, &vp) == 0) {
+				const char *n = vnode_getname(vp);
+
+				strlcpy(name, n != NULL ? n : "?", sizeof(name));
+				if (n != NULL) {
+					vnode_putname(n);
+				}
+				vnode_put(vp);
+			}
+			printf("apfs-rw: before commit %llu: %llu files pushed in %llu ms, %llu requests; longest %llu ms, %llu requests: %s "
+			    "(inode %llu); device writes so far %llu in %llu ms, commits %llu ms, fsyncs %llu\n", rm->rm_commits,
+			    rm->rm_n_pushed - files, rw_us(began) / 1000, rm->rm_n_strategy - io, rm->rm_push_most_us / 1000,
+			    rm->rm_push_most_io, name, rm->rm_push_most_id, rm->rm_n_dwrite, rm->rm_t_dwrite / 1000, rm->rm_commit_us / 1000,
+			    rm->rm_fsyncs);
+		}
 	}
 	lck_mtx_lock(&rm->rm_cmtx);
 	rw_lock(rm);
@@ -534,6 +561,8 @@ rw_push_cb(vnode_t vp, void *all)
 	    (all == NULL && !node->n_written && !ubc_is_mapped_writable(vp))) {
 		return VNODE_RETURNED;
 	}
+	const uint64_t began = mach_absolute_time(), io = node->n_mount->rm_n_strategy;
+
 	node->n_pushing = true;
 	os_atomic_store(&node->n_written, false, seq_cst);      /* (first: a write from here on sets it again) */
 	if (ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC) != 0) {
@@ -541,6 +570,11 @@ rw_push_cb(vnode_t vp, void *all)
 	}
 	node->n_pushing = false;
 	node->n_mount->rm_n_pushed++;
+	if (rw_us(began) > node->n_mount->rm_push_most_us) {
+		node->n_mount->rm_push_most_us = rw_us(began);
+		node->n_mount->rm_push_most_id = node->n_id;
+		node->n_mount->rm_push_most_io = node->n_mount->rm_n_strategy - io;
+	}
 	return VNODE_RETURNED;
 }
 
