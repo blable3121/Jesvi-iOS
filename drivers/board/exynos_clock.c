@@ -30,6 +30,7 @@
 #include "mmio.h"
 #include "time.h"
 
+extern processor_t thread_bind(processor_t processor);                  /* osfmk/kern/sched_prim.h, for its own */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
 
 #define MAILBOX                 0x15900000ull
