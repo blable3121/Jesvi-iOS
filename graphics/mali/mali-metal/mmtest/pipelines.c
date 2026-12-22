@@ -331,6 +331,7 @@ struct library {
 static struct library *libs;
 static unsigned nr_libs;
 static unsigned long resolved_elsewhere; /* functions made from a library other than the first */
+static unsigned long twins; /* pipelines made once more of another library's functions of the same names */
 
 static int
 cmp_name(const void *a, const void *b)
@@ -437,6 +438,29 @@ open_libraries(NmbDevice *dev, const char *arg)
    return true;
 }
 
+/* One name stands in several libraries at times (uber_fragment is PencilKit's and RenderBox's), and the journal does
+ * not say whose it was: the pipelines are made of every library's that has it, one library at a time (`from`). */
+static const struct library *from;
+
+static const char *
+library_name_of(const struct fn_spec *fs, char *own, size_t size)
+{
+   snprintf(own, size, "%s", fs->name);
+   char *as = strstr(own, "->");
+   if (as) {
+      *as = 0;
+      return own;
+   }
+   return base_name(fs->name);
+}
+
+static bool
+from_has(const struct library *l, const struct fn_spec *fs)
+{
+   char own[sizeof(fs->name)];
+   return !strcmp(fs->name, "-") || library_has(l, library_name_of(fs, own, sizeof(own)));
+}
+
 static NmbFunction *
 make_function(const struct fn_spec *fs)
 {
@@ -452,6 +476,10 @@ make_function(const struct fn_spec *fs)
    }
    const char *name = as ? own : base_name(fs->name);
    NmbLibrary *lib = libs[0].lib; /* none has it: the first library's refusal says so */
+   if (from && library_has(from, name)) {
+      resolved_elsewhere += from != libs;
+      return mmd_function_new_with_descriptor(from->lib, name, as, 0, fs->c, fs->count, fs->count != 0);
+   }
    for (unsigned i = 0; i < nr_libs; i++) {
       if (library_has(&libs[i], name)) {
          lib = libs[i].lib;
@@ -1069,8 +1097,29 @@ replay_kernel(NmbDevice *dev, char *line)
       free(seg);
       return;
    }
-   NmbFunction *fn = make_function(fs);
-   NmbComputePipeline *cp = fn ? mmd_compute_pipeline_new(dev, fn) : NULL;
+   NmbFunction *fn = NULL;
+   NmbComputePipeline *cp = NULL;
+   for (unsigned i = 0; i < nr_libs; i++) {
+      if (!from_has(&libs[i], fs))
+         continue;
+      from = &libs[i];
+      NmbFunction *f = make_function(fs);
+      NmbComputePipeline *p = f ? mmd_compute_pipeline_new(dev, f) : NULL;
+      if (p) {
+         twins += cp != NULL;
+         mmd_compute_pipeline_release(cp);
+         mmd_function_release(fn);
+         cp = p;
+         fn = f;
+      } else {
+         mmd_function_release(f);
+      }
+   }
+   from = NULL;
+   if (!cp)
+      fn = make_function(fs); /* the reason, said again */
+   if (fn && !cp)
+      cp = mmd_compute_pipeline_new(dev, fn);
    if (cp) {
       kj.made++;
    } else {
@@ -1085,6 +1134,35 @@ replay_kernel(NmbDevice *dev, char *line)
    mmd_function_release(fn);
    free(fs);
    free(seg);
+}
+
+static NmbRenderPipeline *
+make_render(NmbDevice *dev, struct r_line *r, NmbFunction **vertex, NmbFunction **fragment)
+{
+   NmbFunction *vf = make_function(&r->v);
+   NmbFunction *ff = vf || !strcmp(r->v.name, "-") ? make_function(&r->f) : NULL;
+   r->d.vertex = vf;
+   r->d.fragment = ff;
+   NmbFunction *linked[4], *of_vertex[4], *of_fragment[4];
+   uint32_t nv = 0, nf = 0;
+   for (unsigned i = 0; i < r->nr_linked; i++) {
+      linked[i] = make_function(&r->linked[i]);
+      if (linked[i] && r->vertex_linked[i])
+         of_vertex[nv++] = linked[i];
+      else if (linked[i])
+         of_fragment[nf++] = linked[i];
+   }
+   r->d.vertex_linked = (struct NmbLinkedFunctions){.functions = of_vertex, .function_count = nv};
+   r->d.fragment_linked = (struct NmbLinkedFunctions){.functions = of_fragment, .function_count = nf};
+   /* (a function that could not be made: its own refusal is the reason, not the pipeline's of having none) */
+   NmbRenderPipeline *rp = vf && (ff || !strcmp(r->f.name, "-")) ? mmd_render_pipeline_new(dev, &r->d) : NULL;
+   for (unsigned i = 0; i < r->nr_linked; i++) /* the pipeline has their code */
+      mmd_function_release(linked[i]);
+   memset(&r->d.vertex_linked, 0, sizeof(r->d.vertex_linked));
+   memset(&r->d.fragment_linked, 0, sizeof(r->d.fragment_linked));
+   *vertex = vf;
+   *fragment = ff;
+   return rp;
 }
 
 /* ---- the two modes -------------------------------------------------------------------------------------------- */
@@ -1130,27 +1208,34 @@ replay_journal(NmbDevice *dev, char *text)
       }
       journal_ok += r->journal_ok;
       const double t0 = now_ms();
-      NmbFunction *vf = make_function(&r->v);
-      NmbFunction *ff = vf || !strcmp(r->v.name, "-") ? make_function(&r->f) : NULL;
-      r->d.vertex = vf;
-      r->d.fragment = ff;
-      NmbFunction *linked[4], *of_vertex[4], *of_fragment[4];
-      uint32_t nv = 0, nf = 0;
-      for (unsigned i = 0; i < r->nr_linked; i++) {
-         linked[i] = make_function(&r->linked[i]);
-         if (linked[i] && r->vertex_linked[i])
-            of_vertex[nv++] = linked[i];
-         else if (linked[i])
-            of_fragment[nf++] = linked[i];
+      NmbFunction *vf = NULL, *ff = NULL;
+      NmbRenderPipeline *rp = NULL;
+      for (unsigned i = 0; i < nr_libs; i++) {
+         if (!from_has(&libs[i], &r->v) || !from_has(&libs[i], &r->f))
+            continue;
+         from = &libs[i];
+         NmbFunction *v, *f;
+         NmbRenderPipeline *p = make_render(dev, r, &v, &f);
+         if (p) {
+            twins += rp != NULL;
+            mmd_render_pipeline_release(rp);
+            mmd_function_release(vf);
+            mmd_function_release(ff);
+            rp = p;
+            vf = v;
+            ff = f;
+         } else {
+            mmd_function_release(v);
+            mmd_function_release(f);
+         }
       }
-      r->d.vertex_linked = (struct NmbLinkedFunctions){.functions = of_vertex, .function_count = nv};
-      r->d.fragment_linked = (struct NmbLinkedFunctions){.functions = of_fragment, .function_count = nf};
-      /* (a function that could not be made: its own refusal is the reason, not the pipeline's of having none) */
-      NmbRenderPipeline *rp = vf && (ff || !strcmp(r->f.name, "-")) ? mmd_render_pipeline_new(dev, &r->d) : NULL;
-      for (unsigned i = 0; i < r->nr_linked; i++) /* the pipeline has their code */
-         mmd_function_release(linked[i]);
-      memset(&r->d.vertex_linked, 0, sizeof(r->d.vertex_linked));
-      memset(&r->d.fragment_linked, 0, sizeof(r->d.fragment_linked));
+      from = NULL;
+      if (!rp) /* no library has both, or each refused: one from here, one from there, and the reason */
+         rp = make_render(dev, r, &vf, &ff);
+      else {
+         r->d.vertex = vf;
+         r->d.fragment = ff;
+      }
       const double ms = now_ms() - t0;
       total += ms;
       longest = ms > longest ? ms : longest;
@@ -1203,7 +1288,8 @@ replay_journal(NmbDevice *dev, char *text)
       free(kj.seen[i]);
    free(kj.seen);
    if (nr_libs > 1)
-      printf("mm-pipelines: %lu functions made from a library after the first\n", resolved_elsewhere);
+      printf("mm-pipelines: %lu functions made from a library after the first, %lu pipelines of another library's twins\n",
+             resolved_elsewhere, twins);
    printf("mm-pipelines: the journal's own outcome: %u of %u made on the phone; mali-metal agrees on %u of %u\n",
           journal_ok, unique - bad, agree, unique - bad);
    if (unique > bad)
