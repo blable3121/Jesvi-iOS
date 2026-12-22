@@ -6,6 +6,7 @@ name: kernel
 on:
   push:
     branches: [ios27-c2s]
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 permissions:
@@ -67,7 +68,6 @@ jobs:
       fail-fast: false
       matrix:
         gic: [3, 2]
-        test: [boot, smp]
     env:
       QEMU_GIC: ${{ matrix.gic }}
     steps:
@@ -86,9 +86,11 @@ jobs:
           grep -n gic- arch/arm64/boot/dts/qemu-virt/soc.dtsi
       - name: The loader
         run: arch/arm64/boot/build.sh
-      - name: Boot
-        run: |
-          workbench/qemu_${{ matrix.test }}_test.sh "$PWD/mach.development.bcm2837"
+      - name: Boot on two processors
+        run: workbench/qemu_boot_test.sh "$PWD/mach.development.bcm2837"
+      - name: Boot on four, and on one
+        if: always()
+        run: workbench/qemu_smp_test.sh "$PWD/mach.development.bcm2837"
       - name: The serial log of a plain boot
         if: failure()
         run: |
