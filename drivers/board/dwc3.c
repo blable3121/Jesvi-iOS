@@ -855,6 +855,7 @@ hakios_usb_init(void)
 		recovery_after = MAX(recovery_after, 30);
 	}
 	if (kernel_thread_start(usb_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios usb");
 		thread_deallocate(thread);
 	}
 }

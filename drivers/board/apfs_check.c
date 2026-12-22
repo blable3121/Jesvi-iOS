@@ -979,6 +979,7 @@ par_walk(struct census *cs, uint32_t n)
 		thread_t th;
 
 		if (kernel_thread_start(par_walker, w[i], &th) == KERN_SUCCESS) {
+			thread_set_thread_name(th, "hakios par_walker");
 			thread_deallocate(th);
 		} else {
 			lck_mtx_lock(&par_lock);

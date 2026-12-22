@@ -852,6 +852,7 @@ hakios_ft5x06_init(void)
 	}
 	__atomic_store_n(&started, true, __ATOMIC_SEQ_CST);
 	if (kernel_thread_start(ft5x06_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios ft5x06");
 		thread_deallocate(thread);
 	} else {
 		__atomic_store_n(&started, false, __ATOMIC_SEQ_CST);

@@ -1035,6 +1035,7 @@ hakios_haptic_init(void)
 		settle_frames = UINT32_MAX;
 	}
 	if (kernel_thread_start(haptic_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios haptic");
 		thread_deallocate(thread);
 	}
 }

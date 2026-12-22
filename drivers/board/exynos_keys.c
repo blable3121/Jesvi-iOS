@@ -98,6 +98,7 @@ hakios_exynos_keys_init(void)
 	hakios_say("keys: power, volume down and volume up, looked at every %u ms (gpa0 %02x, gpa2 %02x)\n", LOOK_MS,
 	    rd(pins + GPA0 + LEVELS), rd(pins + GPA2 + LEVELS));
 	if (kernel_thread_start(keys_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios keys");
 		thread_deallocate(thread);
 	}
 }

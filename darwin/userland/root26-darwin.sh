@@ -358,7 +358,9 @@ done
 # (airplayd stays: it died as it started for want of its audio plug-in, AirPlayHalogen.driver, which the system
 # image now has (select-system.py AUDIO); without the job audiomxd looked its service up in a loop, a core and a
 # half of audiomxd and launchd busy for nothing whenever anything looked for AirPlay routes.)
-for job in com.apple.ScreenTimeAgent com.apple.PerfPowerServices; do
+# axassetsd (VoiceOver's voices and other downloads for accessibility) works on something it never finishes here: a core and
+# a half of a Note20's, for as long as it is up (cputop=5), and with that heat the GPU at half its speed.
+for job in com.apple.ScreenTimeAgent com.apple.PerfPowerServices com.apple.accessibility.axassetsd; do
 	rm -f "$J/$job.plist" && echo "  no job $job"
 done
 # The last migration: the first generation's var/ says 20F66 (16.5), so iOS 26 took itself for just updated

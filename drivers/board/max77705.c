@@ -159,6 +159,7 @@ hakios_max77705_init(void)
 		return;
 	}
 	if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios battery");
 		thread_deallocate(thread);
 	}
 }

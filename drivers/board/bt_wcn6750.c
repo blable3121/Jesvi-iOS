@@ -1536,6 +1536,7 @@ hakios_bt_wcn6750_init(void)
 	}
 	bt_state = 1;
 	if (kernel_thread_start(bt_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios bt");
 		thread_deallocate(thread);
 	} else {
 		bt_state = -1;

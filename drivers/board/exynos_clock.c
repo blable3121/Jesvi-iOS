@@ -457,6 +457,7 @@ hakios_exynos_clock_init(void)
 	}
 	governing = true;
 	if (kernel_thread_start(clock_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios clock");
 		thread_deallocate(thread);
 	}
 }

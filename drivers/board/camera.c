@@ -4406,6 +4406,7 @@ hakios_camera_init(void)
 		}
 	}
 	if (kernel_thread_start(camera_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios camera");
 		thread_deallocate(thread);
 	}
 }

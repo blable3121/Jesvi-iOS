@@ -141,6 +141,7 @@ bench_all(void *arg __unused, wait_result_t wr __unused)
 		thread_t thread;
 
 		if (kernel_thread_start(bench_thread, (void *)i, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "hakios bench");
 			thread_deallocate(thread);
 		} else {
 			os_atomic_inc(&bench.ready, relaxed);
@@ -216,6 +217,7 @@ hakios_cpuload_start(void)
 		return;
 	}
 	if (kernel_thread_start(load_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios load");
 		thread_deallocate(thread);
 	}
 }
@@ -233,6 +235,7 @@ hakios_membench(void)
 		thread_t thread;
 
 		if (kernel_thread_start(bench_all, NULL, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "hakios bench_all");
 			thread_deallocate(thread);
 		}
 	}

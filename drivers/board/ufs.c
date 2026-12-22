@@ -1118,6 +1118,7 @@ ufs_workers_start(void)
 		thread_t thread;
 
 		if (kernel_thread_start(ufs_worker, NULL, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "hakios ufs_worker");
 			thread_deallocate(thread);
 			started++;
 		}
@@ -1879,6 +1880,7 @@ ufs_native_bench(void)
 				thread_t th;
 
 				if (kernel_thread_start(ufs_nb_thread, &nb, &th) == KERN_SUCCESS) {
+					thread_set_thread_name(th, "hakios ufs_nb");
 					thread_deallocate(th);
 				} else {
 					lck_mtx_lock(&ufs_lock);
@@ -2002,6 +2004,7 @@ ufs_watch_start(void)
 		return;
 	}
 	if (kernel_thread_start(ufs_watch_loader, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios ufs_watch_loader");
 		thread_deallocate(thread);
 		printf("ufs: the loader's loop is watched (%llu passes so far)\n", ufs_watch->beats);
 	}
@@ -2229,6 +2232,7 @@ hakios_ufs_init(void)
 		thread_t thread;
 
 		if (kernel_thread_start(ufs_check, NULL, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "hakios ufs_check");
 			thread_deallocate(thread);
 		}
 	}

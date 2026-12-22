@@ -1563,6 +1563,7 @@ hakios_goodix_init(void)
 	max_y = focaltech_max_y = WIRED->max_y;
 	PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
 	if (kernel_thread_start(goodix_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios goodix");
 		thread_deallocate(thread);
 	}
 }

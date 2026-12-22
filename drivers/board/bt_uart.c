@@ -971,6 +971,7 @@ hakios_bt_uart_init(void)
 		return;
 	}
 	if (kernel_thread_start(bt_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios bt");
 		thread_deallocate(thread);
 	}
 }

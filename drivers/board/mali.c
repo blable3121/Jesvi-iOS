@@ -1210,9 +1210,11 @@ hakios_mali_init(void)
 	PE_parse_boot_argn("mali_idle_ms", &idle_ms, sizeof(idle_ms));
 	PE_parse_boot_argn("mali_job_ms", &job_ms, sizeof(job_ms));
 	if (kernel_thread_start(mali_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios mali");
 		thread_deallocate(thread);
 	}
 	if (kernel_thread_start(panel_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios panel");
 		thread_deallocate(thread);
 	}
 }

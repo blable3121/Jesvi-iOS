@@ -421,6 +421,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 		    address[1], address[2], address[3], address[4], address[5], n->up ? "up" : "down");
 	}
 	if (kernel_thread_start(net_thread, n, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios net");
 		thread_deallocate(thread);
 	} else {
 		/* (the interface stays, as Darwin has it; but nothing will ever be received on it: said, and its link down) */

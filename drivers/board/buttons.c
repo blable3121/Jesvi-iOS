@@ -626,6 +626,7 @@ hakios_buttons_init(void)
 		return;
 	}
 	if (kernel_thread_start(buttons_thread, (void *)(uintptr_t)steps, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios buttons");
 		thread_deallocate(thread);
 	}
 }

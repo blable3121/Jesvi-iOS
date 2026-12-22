@@ -1182,6 +1182,7 @@ hakios_speaker_init(void)
 		return;
 	}
 	if (kernel_thread_start(probe_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios probe");
 		thread_deallocate(thread);
 	}
 }

@@ -803,6 +803,7 @@ hakios_torch_init(void)
 	alarm.id = hakios_board()->torch.temp_alarm;
 	level = level > 3 ? 3 : level;
 	if (kernel_thread_start(torch_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios torch");
 		thread_deallocate(thread);
 	}
 }

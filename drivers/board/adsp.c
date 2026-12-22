@@ -2928,6 +2928,7 @@ battmgr_start(void)
 	 */
 	battmgr.wanted = true;
 	if (kernel_thread_start(battmgr_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios battmgr");
 		thread_deallocate(thread);
 	}
 }

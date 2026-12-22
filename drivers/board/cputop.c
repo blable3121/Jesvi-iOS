@@ -205,6 +205,7 @@ hakios_cputop_start(void)
 	/* at most an hour: in milliseconds (the wait's unit) more than 49 days would not fit in 32 bits */
 	cputop_seconds = cputop_seconds > CPUTOP_MAX_SECONDS ? CPUTOP_MAX_SECONDS : cputop_seconds;
 	if (kernel_thread_start(cputop_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios cputop");
 		thread_deallocate(thread);
 	}
 }

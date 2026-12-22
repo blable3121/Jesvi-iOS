@@ -759,6 +759,7 @@ park_start(void)
 	PE_parse_boot_argn("park_small", &on, sizeof(on));
 	park_wanted = on != 0;
 	if ((park_wanted || gov_on) && kernel_thread_start(park_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios park");
 		thread_deallocate(thread);
 	}
 }

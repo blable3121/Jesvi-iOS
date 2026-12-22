@@ -485,5 +485,8 @@ hakios_battery_init(void)
 		return;
 	}
 	printf("battery: Qualcomm UEFI cache at pa %#llx; polling every 5 seconds\n", shared_pa);
-	if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+	if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios battery");
+		thread_deallocate(thread);
+	}
 }

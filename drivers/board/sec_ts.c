@@ -557,6 +557,7 @@ hakios_sec_ts_init(void)
 	PE_parse_boot_argn("touch_scan", &scan, sizeof(scan));
 	started = true;
 	if (kernel_thread_start(sec_ts_thread, on == -1 ? &wake : NULL, &thread) == KERN_SUCCESS) {
+		thread_set_thread_name(thread, "hakios sec_ts");
 		thread_deallocate(thread);
 	} else {
 		started = false;

@@ -1835,6 +1835,7 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 			hc_say("ufs: native: not used: no poller thread\n");
 			return false;
 		}
+		thread_set_thread_name(th, "hakios hc_poller");
 		thread_deallocate(th);
 	}
 	hc_nslots = slots;
