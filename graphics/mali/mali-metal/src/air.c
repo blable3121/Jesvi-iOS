@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "mm_private.h"
@@ -818,6 +819,23 @@ mm_cache_store(struct mm_device *dev, const blake3_hash key, const struct pan_sh
 
 /* ---- compiling ------------------------------------------------------------------------------------------- */
 
+static uint64_t
+mm_now_ms(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return ts.tv_sec * 1000ull + ts.tv_nsec / 1000000;
+}
+
+/* A function the cache did not have, and what its compile took: a program waits for it, a frame may */
+static void
+mm_built(const char *entry, uint64_t began)
+{
+   const uint64_t ms = mm_now_ms() - began;
+   if (ms >= 5)
+      mm_log("mali-metal: built %s in %llu ms", entry, (unsigned long long)ms);
+}
+
 static bool
 lower_viewport(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
@@ -1362,6 +1380,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
    if (!hit) {
       if (mm_cache_only_miss(fn))
          goto fail;
+      const uint64_t began = mm_now_ms();
       void *ctx = ralloc_context(NULL);
       const char *err = NULL;
       /* fold_through_scratch: Bifrost's postprocess turns scratch back into values anyway; doing it inside the
@@ -1525,6 +1544,7 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
       ralloc_free(ctx);
       mm_cache_store(dev, key, &out->info, &layout, &binary);
       dev->air_compiles++;
+      mm_built(fn->entry, began);
       goto compiled;
    fail_ctx:
       ralloc_free(ctx);
@@ -1649,6 +1669,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
    if (!mm_cache_load(dev, key, &out->cs.info, &layout, &binary)) {
       if (mm_cache_only_miss(fn))
          goto fail;
+      const uint64_t began = mm_now_ms();
       void *ctx = ralloc_context(NULL);
       const char *err = NULL;
       /* fold_through_scratch: Bifrost's postprocess turns scratch back into values anyway; doing it inside the
@@ -1735,6 +1756,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
       ralloc_free(ctx);
       mm_cache_store(dev, key, &out->cs.info, &layout, &binary);
       dev->air_compiles++;
+      mm_built(fn->entry, began);
       goto compiled;
    fail_ctx:
       ralloc_free(ctx);

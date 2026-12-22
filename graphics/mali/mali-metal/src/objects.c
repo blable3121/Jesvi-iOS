@@ -4021,12 +4021,20 @@ mmd_texture_get_bytes(const NmbTexture *t, void *bytes, uint64_t bytes_per_row, 
  * Anisotropy is a ceiling Metal lets a device lower: this G72 (r0p1) is below the revision Mesa's model gives
  * anisotropic filtering (min_rev_anisotropic r0p3), so it samples isotropically, as Panfrost does there.
  * lodAverage is a quality hint for the quad's LOD; it is not honoured. */
+/* Bicubic (2) is a filter Apple's GPUs have and this one has not: linear, the nearest it does. RenderBox makes such a
+ * sampler with its device and ends the program without one -- iconservicesagent, at every icon it was asked for. */
+static uint32_t
+mo_filter(uint64_t filter)
+{
+   return filter == 2 ? 1 : (uint32_t)filter;
+}
+
 NmbSampler *
 mmd_sampler_new(NmbDevice *d, const struct NmbSamplerDescriptor *desc)
 {
    struct mmt_sampler_desc packed;
-   if (!desc || desc->min_filter > 1 || desc->mag_filter > 1 || desc->mip_filter > 2 || desc->compare > 7 ||
-       !mmt_sampler_translate((uint32_t)desc->min_filter, (uint32_t)desc->mag_filter, (uint32_t)desc->mip_filter,
+   if (!desc || desc->min_filter > 2 || desc->mag_filter > 2 || desc->mip_filter > 2 || desc->compare > 7 ||
+       !mmt_sampler_translate(mo_filter(desc->min_filter), mo_filter(desc->mag_filter), (uint32_t)desc->mip_filter,
                               (uint32_t)desc->s_address, (uint32_t)desc->t_address, (uint32_t)desc->r_address,
                               (uint32_t)desc->compare, desc->lod_min, desc->lod_max, 0.0f, 1,
                               (uint32_t)desc->border_color, desc->normalized != 0, &packed)) {
@@ -4269,7 +4277,7 @@ mo_samplers_make(NmbDevice *d, const char *call, const struct mm_air_function *f
          continue;
       struct mmt_sampler_desc packed;
       const struct mm_own_sampler *o = &st[i];
-      if (!mmt_sampler_translate(o->min_filter, o->mag_filter, o->mip_filter, o->address[0], o->address[1],
+      if (!mmt_sampler_translate(mo_filter(o->min_filter), mo_filter(o->mag_filter), o->mip_filter, o->address[0], o->address[1],
                                  o->address[2], o->compare, o->lod_min, o->lod_max, 0.0f, o->max_anisotropy,
                                  o->border_color, o->normalized, &packed) ||
           !(out->own[i] = mm_sampler_new_packed(d->dev, packed.opaque))) {

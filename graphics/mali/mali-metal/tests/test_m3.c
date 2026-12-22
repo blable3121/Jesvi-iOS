@@ -320,7 +320,7 @@ test_samplers(void)
    mm_set_refusal_hook(m3_on_refusal);
    const struct NmbSamplerDescriptor bad = {.min_filter = 2, .mag_filter = 1, .normalized = 1};
    CHECK(!mmd_sampler_new(dev, &bad) && m3_refusal.calls == 1 && !strcmp(m3_refusal.call, "sampler_new"),
-         "a min filter of 2 refuses by name: %s", mmd_last_error());
+         "a min filter of 3 refuses by name: %s", mmd_last_error());
    mm_set_refusal_hook(NULL);
    mmd_device_release(dev);
 }
