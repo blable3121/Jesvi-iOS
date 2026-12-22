@@ -18,7 +18,7 @@
  * The age is apfs.kext's (iOS 27.2, apfs_transaction_flusher): for a container on media that can go at any moment
  * (its IOMedia Removable or Ejectable) it wakes every second and flushes a transaction open longer than one; on an
  * iPhone's own flash it waits up to ten seconds for a reason. A run here can end as suddenly as a card pulled out
- * (a panic, the watchdog): the first rule, so that what was done a second ago is on the flash.
+ * (a panic, the watchdog): the first rule, so that what was done some seconds ago is on the flash.
  *
  * File contents. Through the page cache: read(2) and write(2) are cluster_read and cluster_write, page-ins and
  * page-outs cluster_pagein and cluster_pageout, and all of them ask VNOP_BLOCKMAP where a file's bytes are. Blocks

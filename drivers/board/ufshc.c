@@ -51,6 +51,7 @@
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <os/atomic_private.h>
 #include <libkern/libkern.h>
@@ -192,6 +193,7 @@ static uint32_t hc_is_in, hc_cnr_in;            /* IS and UTRLCNR when this kern
 static uint64_t hc_requests, hc_errors, hc_bytes, hc_wait_us, hc_refused, hc_most_in_flight, hc_proofs;
 static uint64_t hc_switch_in_count, hc_switch_out_count;
 static uint32_t hc_in_flight;
+static bool hc_irq;                             /* the controller's interrupt is this driver's */
 /* where the time goes: doorbell reads while waiting, waits for a free slot, taking hc_lock, how many in flight */
 static uint64_t hc_cleared_by_hand;             /* (Exynos) times finished slots' doorbell bits had to be cleared */
 static uint64_t hc_polls, hc_slot_waits, hc_slot_wait_ticks, hc_lock_ticks, hc_flight_hist[6];
@@ -736,7 +738,6 @@ static bool hc_poller_asleep;
 static uint32_t hc_spin_us = 40;                /* boot-arg ufs_native_spin */
 static uint64_t hc_sleeps, hc_poller_polls, hc_poller_rounds;
 
-static bool hc_irq;                             /* the controller's interrupt is this driver's */
 static uint32_t hc_ie_in;                       /* IE when this kernel's list went in */
 static uint32_t hc_asleep;                      /* slots whose waiters sleep for the interrupt (hc_irq_lock) */
 static uint64_t hc_interrupts, hc_missed;       /* interrupts; slots found done by the look every HC_LOOK_MS instead */

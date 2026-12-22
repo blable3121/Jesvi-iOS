@@ -82,7 +82,7 @@ static vm_offset_t sram, mailbox;
 static LCK_GRP_DECLARE(clock_group, "exynos_clock");
 static LCK_MTX_DECLARE(asking, &clock_group);
 static uint32_t number[16];
-static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat */
+static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat (allowed()) */
 static bool governing;
 static uint64_t moved_at;
 
@@ -271,11 +271,22 @@ speeds_of(struct clock *c, uint32_t table, uint32_t percent)
 	}
 }
 
+/*
+ * What the heat leaves a clock, in percent. The processors give way first: the GPU, which draws every frame of glass, keeps
+ * all of its speed until they are at 70, and is 30 above them from there on. (Cut alike, a warm phone's GPU ran at 377 MHz
+ * of 800 and a frame took it 16 ms, while the processors had time over.)
+ */
+static uint32_t
+allowed(const struct clock *c)
+{
+	return c->id == GPU ? MIN(limit + 30, 100u) : limit;
+}
+
 /* the slowest speed that is at least KHZ, within what the heat leaves */
 static uint32_t
 speed_for(const struct clock *c, uint32_t khz)
 {
-	const uint32_t most = c->khz[c->speeds - 1] / 100 * limit;
+	const uint32_t most = c->khz[c->speeds - 1] / 100 * allowed(c);
 	uint32_t chosen = c->khz[0];
 
 	for (uint32_t i = 1; i < c->speeds && chosen < khz && c->khz[i] <= most; i++) {
@@ -295,7 +306,7 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 	uint32_t want = busy >= 85 ? c->khz[c->speeds - 1] : c->now / 80 * busy;
 
 	want = speed_for(c, moving ? MAX(want, c->load_floor_khz) : want);
-	if (want < c->now && c->now <= c->khz[c->speeds - 1] / 100 * limit) {
+	if (want < c->now && c->now <= c->khz[c->speeds - 1] / 100 * allowed(c)) {
 		c->lower_most = MAX(c->lower_most, want);
 		if (++c->lower_looks < LOWER_LOOKS) {
 			return;
