@@ -1210,6 +1210,7 @@ replay_journal(NmbDevice *dev, char *text)
       const double t0 = now_ms();
       NmbFunction *vf = NULL, *ff = NULL;
       NmbRenderPipeline *rp = NULL;
+      char last_why[512] = "";
       for (unsigned i = 0; i < nr_libs; i++) {
          if (!from_has(&libs[i], &r->v) || !from_has(&libs[i], &r->f))
             continue;
@@ -1225,6 +1226,7 @@ replay_journal(NmbDevice *dev, char *text)
             vf = v;
             ff = f;
          } else {
+            snprintf(last_why, sizeof(last_why), "%s", mmd_last_error());
             mmd_function_release(v);
             mmd_function_release(f);
          }
@@ -1264,6 +1266,8 @@ replay_journal(NmbDevice *dev, char *text)
             failed++;
          agree += r->journal_ok == 0;
          count_reason(why, example);
+         if (*last_why && strcmp(last_why, why)) /* another library's twin has another reason */
+            count_reason(last_why, example);
       }
       mmd_render_pipeline_release(rp);
       mmd_function_release(vf);
