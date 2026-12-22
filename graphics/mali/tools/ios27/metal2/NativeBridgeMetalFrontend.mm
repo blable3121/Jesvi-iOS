@@ -277,6 +277,12 @@ static std::vector<NativeSurfaceEntry> gNativeSurfaceCache;
 static size_t gNativeSurfaceCacheBytes=0;
 static std::mutex gSurfaceImportLock;
 #include "SurfaceImportSweep.h"   // SWEET_MTL2_SURFACE_SWEEP=1: the cache lets go of imports nothing else holds
+// Whether the kernel keeps this surface right between the CPU's caches and the GPU, whoever wrote it, by its seed (HakiosMali). Not
+// one over a program's own memory (pixel format 0, any alignment), which is written with no lock: that is imported as plain memory.
+static bool gKernelSurfaces;
+static bool surfaceByKernel(IOSurfaceRef surface) {
+ return gKernelSurfaces && IOSurfaceGetPixelFormat(surface)!=0 && (reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(surface))&0x3fff)==0;
+}
 static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
  struct Key {uint64_t identity,address,bytes;};
  const Key value={IOSurfaceGetID(surface),(uintptr_t)base,bytes};
@@ -293,7 +299,7 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
     gNativeSurfaceCache.erase(gNativeSurfaceCache.begin()+(ptrdiff_t)i);
     if(IOSurfaceGetBaseAddress(surface)==base && IOSurfaceGetAllocSize(surface)>=bytes) {
      const uint32_t seed=IOSurfaceGetSeed(surface);
-     if(hit.bytes>=(1u<<20) && (hit.seed!=seed || IOSurfaceGetPixelFormat(surface)==0 || (hit.address&0x3fff)!=0)) {
+     if(hit.bytes>=(1u<<20) && !surfaceByKernel(surface) && (hit.seed!=seed || IOSurfaceGetPixelFormat(surface)==0 || (hit.address&0x3fff)!=0)) {
       hit.seed=seed;
       const size_t page=(size_t)getpagesize();
       const uintptr_t lo=hit.address&~(page-1);
@@ -313,7 +319,8 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
   NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
   if(buffer)return buffer;
  }
- NmbBuffer *handle=nmb_buffer_new_no_copy(gDevice,base,bytes,MTLResourceStorageModeShared);
+ NmbBuffer *handle=surfaceByKernel(surface)?nmb_buffer_new_surface(gDevice,IOSurfaceGetID(surface),IOSurfaceGetBaseAddress(surface),base,bytes):
+                                           nmb_buffer_new_no_copy(gDevice,base,bytes,MTLResourceStorageModeShared);
  if(!handle){NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;
  buffer.surfaceOwner=(IOSurfaceRef)CFRetain(surface);gSurfaceImportsLive++;gSurfaceImportBytes+=(long)nmb_buffer_length(handle);
@@ -639,7 +646,7 @@ static void flushSurfaces(NSMutableSet *surfaces,bool finish=false) {
   IOSurfaceRef surface=[item isKindOfClass:[NBTexture class]]?[(NBTexture *)item surface]:
                        ([item isKindOfClass:[NBBuffer class]]?[(NBBuffer *)item surfaceOwner]:nullptr);
   if(!surface)continue;
-  if(native && IOSurfaceGetAllocSize(surface)<(1u<<20))continue;   // mali-metal cleans these at every pass
+  if(native && (surfaceByKernel(surface) || IOSurfaceGetAllocSize(surface)<(1u<<20)))continue;   // the kernel, or mali-metal at every pass
   if(seen) {
    // one decision per surface per phase: several textures/views of one surface must not count as several GPU writes
    NSValue *key=[NSValue valueWithPointer:surface];
@@ -3248,6 +3255,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  gMissing=missing;gInFlight=[NSMutableSet set];
  gDevice=nmd_device_open(loader,cache);
  if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
+ gKernelSurfaces=nmb_device_kernel_surfaces(gDevice);
  const char *logPipelines=getenv("HOT_MTL2_LOG_PIPELINES");
  if(!logPipelines)logPipelines=getenv("SWEET_MTL2_LOG_PIPELINES");
  if(cache && logPipelines && !strcmp(logPipelines,"1")){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();}

@@ -227,6 +227,7 @@ printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
 # its stages in a directory of its own inside it, HM_CACHE_DIR/UID, 0700 (hm_shared_cache_parent)
 printf 'd\t1777\t0\t0\t/private/var/db/arcturus-engine-cache\n' >> "$T/etc/var.skel"
 printf 'd\t1777\t0\t0\t/private/var/db/hakios-metal-cache\n' >> "$T/etc/var.skel"
+printf 'd\t1777\t0\t0\t/private/var/db/mali-metal-cache\n' >> "$T/etc/var.skel"	# (MaliMetal.mm: CACHES)
 # the libraries the kernel inserts (kern.exec_inject, set by init): LIBRARY NAME..., one line each; @apps is
 # every application (below)
 # (libhakios-mad: mobileactivationd answers "Activated" (components/apple-id/src/inject_mad.c), so neither SpringBoard
@@ -277,7 +278,14 @@ cp "$RN/../components/audio/audio_plugin.plist" "$T/lib/HakiosAudio.driver/Info.
 # Arcturus Engine plug-in (darwin/userland/arcturus.sh): installed as /hakios/lib/ArcturusEngine.bundle, with
 # HakiosMetal.bundle symlinked to it so flashed system images (/System/Library/Extensions/HakiosMetal.bundle)
 # resolve directly to ArcturusEngine.
-if [ -f "$OBJ/ArcturusEngine" ]; then
+# A phone with a Mali-G77 has MaliMetal there instead (darwin/userland/mali.sh).
+if [ -f "$OBJ/MaliMetal" ]; then
+	mkdir -p "$T/lib/MaliMetal.bundle"
+	cp "$OBJ/MaliMetal" "$T/lib/MaliMetal.bundle/MaliMetal"
+	cp "$IOS_REPO/graphics/mali/plugin/Info.plist" "$T/lib/MaliMetal.bundle/Info.plist"
+	ln -sfn MaliMetal.bundle "$T/lib/HakiosMetal.bundle"
+	echo "  the Metal plug-in: lib/MaliMetal.bundle (HakiosMetal.bundle -> MaliMetal.bundle)"
+elif [ -f "$OBJ/ArcturusEngine" ]; then
 	mkdir -p "$T/lib/ArcturusEngine.bundle"
 	cp "$OBJ/ArcturusEngine" "$T/lib/ArcturusEngine.bundle/ArcturusEngine"
 	cp "$IOS_REPO/graphics/arcturus/runtime/ArcturusEngine.plist" "$T/lib/ArcturusEngine.bundle/Info.plist"

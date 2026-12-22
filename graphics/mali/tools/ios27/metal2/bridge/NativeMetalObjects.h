@@ -69,6 +69,9 @@ NmbBuffer *nmb_buffer_new(NmbDevice *, uint64_t length, uint64_t options, const 
 /* Wraps page-aligned memory the caller keeps mapped until the buffer is released (an IOSurface's base, host pages). */
 NmbBuffer *nmb_buffer_new_no_copy(NmbDevice *, void *pointer, uint64_t length, uint64_t options);
 /* The same of an IOSurface, by its ID, which begins at surface_base: whole pages from the one that is in. */
+/* Whether nmb_buffer_new_surface leaves the caches to the kernel: what the CPU of any program wrote into such a surface under its lock the GPU
+   reads, and the other way round, with nothing for the caller to clean. */
+bool nmb_device_kernel_surfaces(const NmbDevice *device);
 NmbBuffer *nmb_buffer_new_surface(NmbDevice *, uint32_t surface, void *surface_base, void *pointer, uint64_t length);
 void nmb_buffer_release(NmbBuffer *);
 void *nmb_buffer_contents(const NmbBuffer *);

@@ -5,6 +5,8 @@
 
 #include "mali_metal.h"
 
+struct mm_gpu *(*mm_gpu_remote)(void);
+
 /* HakiOS's service, or where there is none Panfrost's requests (the Mali-G72's phones, under Scion). MM_NO_DRM: a
  * library for HakiOS alone, without the second. */
 struct mm_gpu *

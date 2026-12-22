@@ -302,6 +302,24 @@ remote_is_imported(void *impl, uint64_t gpu)
    return false; /* everything is sent, whoever owns it */
 }
 
+static void
+remote_close(void *impl)
+{
+   struct remote *r = impl;
+   close(r->wire);
+   for (unsigned i = 0; i < r->nr_bos; i++) {
+      if (!r->bos[i].gpu)
+         continue;
+      if (!r->bos[i].imported)
+         free(r->bos[i].cpu);
+      free(r->bos[i].sent);
+   }
+   free(r->bos);
+   mm_order_free(r->order);
+   pthread_mutex_destroy(&r->lock);
+   free(r);
+}
+
 static const struct mm_gpu_ops remote_ops = {
    .bo_new = remote_bo_new,
    .bo_import = remote_bo_import,
@@ -309,6 +327,7 @@ static const struct mm_gpu_ops remote_ops = {
    .submit = remote_submit,
    .wait = remote_wait,
    .is_imported = remote_is_imported,
+   .close = remote_close,
 };
 
 static const struct mm_gpu_ops together_ops = {
@@ -319,10 +338,11 @@ static const struct mm_gpu_ops together_ops = {
    .give = remote_give,
    .wait = remote_wait,
    .is_imported = remote_is_imported,
+   .close = remote_close,
 };
 
-struct mm_gpu *
-mm_remote_gpu_open(void)
+static struct mm_gpu *
+remote_open(void)
 {
    const char *together = getenv("MM_REMOTE_TOGETHER");
    const char *port = getenv("MM_REMOTE_PORT"), *runs = getenv("MM_REMOTE_RUNS");
@@ -350,20 +370,8 @@ mm_remote_gpu_open(void)
    return &r->gpu;
 }
 
-void
-mm_remote_gpu_close(struct mm_gpu *gpu)
+__attribute__((constructor)) static void
+here(void)
 {
-   struct remote *r = gpu->impl;
-   close(r->wire);
-   for (unsigned i = 0; i < r->nr_bos; i++) {
-      if (!r->bos[i].gpu)
-         continue;
-      if (!r->bos[i].imported)
-         free(r->bos[i].cpu);
-      free(r->bos[i].sent);
-   }
-   free(r->bos);
-   mm_order_free(r->order);
-   pthread_mutex_destroy(&r->lock);
-   free(r);
+   mm_gpu_remote = remote_open;
 }

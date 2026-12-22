@@ -82,7 +82,6 @@ struct mo_res_cache {
 
 struct NmbDevice {
    struct mm_fake_gpu *fake;
-   bool remote; /* a phone's GPU over a cable (remote/remote_gpu.c) */
    struct mm_gpu *gpu;
    struct mm_device *dev;
    /* nmb_device_work_stats: render and compute pipelines made (count, total and longest microseconds, failed) */
@@ -570,8 +569,6 @@ mo_gpu_close(NmbDevice *d)
 {
    if (d->fake)
       mm_fake_gpu_destroy(d->fake);
-   else if (d->remote)
-      mm_remote_gpu_close(d->gpu);
    else
       d->gpu->ops->close(d->gpu->impl);
 }
@@ -1033,7 +1030,7 @@ NmbDevice *
 mmd_device_open(const char *loader, const char *cache)
 {
    const bool fake = loader && strcmp(loader, "fake") == 0;
-   const bool remote = mm_remote_gpu_open && loader && strcmp(loader, "remote") == 0;
+   const bool remote = mm_gpu_remote && loader && strcmp(loader, "remote") == 0;
    if (!fake && !remote && loader && strcmp(loader, "hakios") != 0 && strcmp(loader, "panfrost") != 0 &&
        strcmp(loader, "starbite") != 0) {
       MMD_REFUSE("mali-metal: not supported: a GPU backend for \"%s\" (fake, hakios, panfrost or starbite)", loader);
@@ -1051,13 +1048,7 @@ mmd_device_open(const char *loader, const char *cache)
          return NULL;
       }
       d->gpu = &d->fake->gpu;
-   } else if (remote) {
-      d->remote = true;
-      if (!(d->gpu = mm_remote_gpu_open())) {
-         free(d);
-         return NULL;
-      }
-   } else if (!(d->gpu = mm_gpu_open())) {
+   } else if (!(d->gpu = remote ? mm_gpu_remote() : mm_gpu_open())) {
       free(d);
       return NULL;
    }
@@ -2196,6 +2187,12 @@ NmbBuffer *
 mmd_buffer_new_surface(NmbDevice *d, uint32_t surface, void *surface_base, void *pointer, uint64_t length)
 {
    return mo_buffer_import(d, surface, surface_base, pointer, length);
+}
+
+bool
+mmd_device_kernel_surfaces(const NmbDevice *d)
+{
+   return d->gpu->ops->bo_surface != NULL;
 }
 
 void

@@ -249,9 +249,8 @@ const struct mm_bo *mm_fake_gpu_find(const struct mm_fake_gpu *, uint64_t va, ui
 /* The CPU address of a GPU address inside a live buffer, or NULL. */
 void *mm_fake_gpu_cpu(const struct mm_fake_gpu *, uint64_t va, uint64_t size);
 
-/* A phone's GPU over a cable, in the test programs that link remote/remote_gpu.c */
-struct mm_gpu *mm_remote_gpu_open(void) __attribute__((weak));
-void mm_remote_gpu_close(struct mm_gpu *) __attribute__((weak));
+/* What opens the device "remote", a phone's GPU over a cable: NULL but in the test programs that link remote/remote_gpu.c */
+extern struct mm_gpu *(*mm_gpu_remote)(void);
 
 /* ---- objects the encoder reads ------------------------------------------------------------------------------- */
 

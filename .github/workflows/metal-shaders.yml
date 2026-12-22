@@ -1,0 +1,35 @@
+# The one thing of the Mali driver that takes a Mac: the front end's three small Metal shader files, compiled by Xcode's
+# metal into graphics/mali/plugin/shaders/*.metallib. It runs on the branch metal-shaders alone, which holds the sources
+# and this file, and leaves what it made there as a commit:
+#   graphics/mali/plugin/shaders/README.md says how to send it a changed source and take the result.
+name: metal shaders
+on:
+  push:
+    branches: [metal-shaders]
+
+permissions:
+  contents: write
+
+jobs:
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          set -e
+          xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+          mkdir -p graphics/mali/plugin/shaders
+          for f in graphics/mali/tools/ios27/metal2/*.metal; do
+            n=$(basename "$f" .metal)
+            xcrun -sdk iphoneos metal -mios-version-min=16.0 -c "$f" -o "/tmp/$n.air"
+            xcrun -sdk iphoneos metallib "/tmp/$n.air" -o "graphics/mali/plugin/shaders/$n.metallib"
+          done
+          ls -l graphics/mali/plugin/shaders
+      - name: Leave them on the branch
+        run: |
+          git add graphics/mali/plugin/shaders
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -m "graphics/mali: the front end's shaders, compiled [skip ci]" || exit 0
+          git push
