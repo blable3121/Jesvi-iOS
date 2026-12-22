@@ -1177,7 +1177,8 @@ scenario_icons(void)
 		                            "/private/var/containers/Shared", "/private/var/containers/Shared/SystemGroup",
 		                            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache",
 		                            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library",
-		                            ICONS_CACHES, ICONS_CACHES "/store" };
+		                            "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches",
+		                            ICONS_CACHES, ICONS_CACHES "/store", ICONS_CACHES "/store/under" };
 	char file[600];
 	struct host_statx x;
 	unsigned left = 0;
@@ -1190,8 +1191,12 @@ scenario_icons(void)
 		snprintf(file, sizeof(file), ICONS_CACHES "/store/%u-an-icon-with-a-long-name.isdata", i);
 		put_file(in_root(file), "x");
 	}
+	put_file(in_root(ICONS_CACHES "/store/under/store.index"), "x");
+	put_file(in_root(ICONS_CACHES "/loose"), "x");
 	real_directories = 1;
 	icons_of_this_driver();
+	CHECK(host_statx(in_root(ICONS_CACHES "/store/under/store.index"), 0, &x) != 0, "the index of icons that are gone stays");
+	CHECK(host_statx(in_root(ICONS_CACHES "/loose"), 0, &x) != 0, "a file beside the stores stays");
 	for (unsigned i = 0; i < 300; i++) {
 		snprintf(file, sizeof(file), ICONS_CACHES "/store/%u-an-icon-with-a-long-name.isdata", i);
 		left += host_statx(in_root(file), 0, &x) == 0;

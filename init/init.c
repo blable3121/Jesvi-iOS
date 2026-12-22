@@ -1549,20 +1549,19 @@ launchservices_for_this_image(void)
 }
 
 /*
- * The icons iOS has drawn (iconservicesagent's store, one file an icon), drawn again when they come from a Metal driver
+ * The icons iOS has drawn (iconservicesagent's store: com.apple.IconsCache/UUID/ of ICONS_CACHES, one file an icon and an index), drawn again when they come from a Metal driver
  * that drew some of them wrong: a finished icon is kept for good, right or wrong (Settings' Wi-Fi, Bluetooth and Battery
  * were plain squares long after the driver knew how to draw what is on them). ICONS_DRAWN goes up with such a repair.
  */
-#define ICONS_DRAWN     "1"             /* 1: RenderBox's generic program (uber_fragment) */
+#define ICONS_DRAWN     "2"             /* 1: RenderBox's generic program (uber_fragment); 2: its path_edges (no fragment function) */
 #define ICONS_KEPT      "/private/var/db/hakios-icons-drawn"
-#define ICONS_CACHES    "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches"
+#define ICONS_CACHES    "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache"
 
-/* The files right in DIR, removed; how many. The names are read again from the start as long as some went. */
+/* The files in DIR and in what is under it, removed; how many. The names are read again from the start as long as some went. */
 static unsigned
-empty_directory(const char *dir)
+empty_directory(const char *dir, unsigned deep)
 {
-	static char buf[4096];
-	char file[512];
+	char buf[2048], file[512];
 	unsigned removed = 0, before;
 
 	do {
@@ -1575,8 +1574,13 @@ empty_directory(const char *dir)
 			for (ssize_t at = 0; at < n && ((struct dirent *)(buf + at))->d_reclen != 0; at += ((struct dirent *)(buf + at))->d_reclen) {
 				const char *name = ((struct dirent *)(buf + at))->d_name;
 
-				if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && path_join(file, sizeof(file), dir, name)) {
-					removed += unlink(file) == 0;
+				if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || !path_join(file, sizeof(file), dir, name)) {
+					continue;
+				}
+				if (unlink(file) == 0) {
+					removed++;
+				} else if (deep > 0) {          /* (a directory: anything else has nothing in it) */
+					removed += empty_directory(file, deep - 1);
 				}
 			}
 		}
@@ -1590,32 +1594,13 @@ empty_directory(const char *dir)
 static void
 icons_of_this_driver(void)
 {
-	static char buf[4096];
-	char kept[32], dir[512];
-	unsigned removed = 0;
-	off_t position = 0;
-	ssize_t n;
+	char kept[32];
 	int fd;
 
 	if (first_line(ICONS_KEPT, kept, sizeof(kept)) && strcmp(kept, ICONS_DRAWN) == 0) {
 		return;
 	}
-	if ((fd = open(ICONS_CACHES, O_RDONLY | O_DIRECTORY, 0)) >= 0) {
-		while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
-			for (ssize_t at = 0; at < n && ((struct dirent *)(buf + at))->d_reclen != 0; at += ((struct dirent *)(buf + at))->d_reclen) {
-				const char *name = ((struct dirent *)(buf + at))->d_name;
-
-				if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && path_join(dir, sizeof(dir), ICONS_CACHES, name)) {
-					const unsigned files = empty_directory(dir);
-
-					printf("  icons drawn before: %s: %u files removed, to be drawn again\n", name, files);
-					removed += files;
-				}
-			}
-		}
-		close(fd);
-	}
-	printf("  icons drawn before: %u removed\n", removed);
+	printf("  icons drawn before: %u files removed, to be drawn again\n", empty_directory(ICONS_CACHES, 3));
 	if ((fd = open(ICONS_KEPT, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
 		(void)write(fd, ICONS_DRAWN "\n", sizeof(ICONS_DRAWN));
 		close(fd);
