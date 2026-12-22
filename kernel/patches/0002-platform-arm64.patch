@@ -253,7 +253,37 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
 diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
 --- a/osfmk/arm/commpage/commpage.c
 +++ b/osfmk/arm/commpage/commpage.c
-@@ -449,6 +449,22 @@ commpage_init_arm_optional_features_isar0(uint64_t *commpage_bits)
+@@ -72,6 +72,7 @@ static int commpage_cpus( void );
+ 
+ #if defined (__arm64__)
+ #include <arm64/proc_reg.h>
++#include <arm64/psci_smp.h>
+ #include <pexpert/arm64/apt_msg.h>
+ #endif
+ 
+@@ -391,6 +392,12 @@ _get_commpage_text_priv_address(void)
+ #if defined(__arm64__)
+ 
+ 
++/*
++ * What all of the phone's processors can do, not only the one the kernel starts on (osfmk/arm64/psci_smp.c):
++ * programs move between them.
++ */
++#define COMMON_ID_REGISTER(name) psci_smp_id_common(ARM64_ID_ ## name, __builtin_arm_rsr64("ID_AA64" #name "_EL1"))
++
+ /**
+  * Initializes all commpage entries and sysctls for EL0 visible features in ID_AA64ISAR0_EL1
+  */
+@@ -398,7 +405,7 @@ static void
+ commpage_init_arm_optional_features_isar0(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	uint64_t isar0 = __builtin_arm_rsr64("ID_AA64ISAR0_EL1");
++	uint64_t isar0 = COMMON_ID_REGISTER(ISAR0);
+ 
+ 	if ((isar0 & ID_AA64ISAR0_EL1_TS_MASK) >= ID_AA64ISAR0_EL1_TS_FLAGM_EN) {
+ 		gARM_FEAT_FlagM = 1;
+@@ -449,6 +456,22 @@ commpage_init_arm_optional_features_isar0(uint64_t *commpage_bits)
  	gARM_FEAT_AES = 1;
  	gARM_FEAT_SHA256 = 1;
  	bits |= kHasARMv8Crypto;
@@ -276,6 +306,69 @@ diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
  #endif /* __ARM_V8_CRYPTO_EXTENSIONS__ */
  
  	*commpage_bits |= bits;
+@@ -461,7 +484,7 @@ static void
+ commpage_init_arm_optional_features_isar1(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	uint64_t isar1 = __builtin_arm_rsr64("ID_AA64ISAR1_EL1");
++	uint64_t isar1 = COMMON_ID_REGISTER(ISAR1);
+ 	uint64_t sctlr = __builtin_arm_rsr64("SCTLR_EL1");
+ 
+ 	if ((isar1 & ID_AA64ISAR1_EL1_SPECRES_MASK) >= ID_AA64ISAR1_EL1_SPECRES_EN &&
+@@ -542,7 +565,7 @@ commpage_init_arm_optional_features_isar1(uint64_t *commpage_bits)
+ static void
+ commpage_init_arm_optional_features_isar2(void)
+ {
+-	uint64_t isar2 = __builtin_arm_rsr64("ID_AA64ISAR2_EL1");
++	uint64_t isar2 = COMMON_ID_REGISTER(ISAR2);
+ 
+ 	if ((isar2 & ID_AA64ISAR2_EL1_WFxT_MASK) >= ID_AA64ISAR2_EL1_WFxT_EN) {
+ 		gARM_FEAT_WFxT = 1;
+@@ -566,7 +589,7 @@ static void
+ commpage_init_arm_optional_features_mmfr0(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	uint64_t mmfr0 = __builtin_arm_rsr64("ID_AA64MMFR0_EL1");
++	uint64_t mmfr0 = COMMON_ID_REGISTER(MMFR0);
+ 
+ 	if ((mmfr0 & ID_AA64MMFR0_EL1_ECV_MASK) >= ID_AA64MMFR0_EL1_ECV_EN) {
+ 		gARM_FEAT_ECV = 1;
+@@ -582,7 +605,7 @@ static void
+ commpage_init_arm_optional_features_mmfr2(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	uint64_t mmfr2 = __builtin_arm_rsr64("ID_AA64MMFR2_EL1");
++	uint64_t mmfr2 = COMMON_ID_REGISTER(MMFR2);
+ 
+ 	if ((mmfr2 & ID_AA64MMFR2_EL1_AT_MASK) >= ID_AA64MMFR2_EL1_AT_LSE2_EN) {
+ 		gARM_FEAT_LSE2 = 1;
+@@ -599,7 +622,7 @@ static void
+ commpage_init_arm_optional_features_pfr0(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	uint64_t pfr0 = __builtin_arm_rsr64("ID_AA64PFR0_EL1");
++	uint64_t pfr0 = COMMON_ID_REGISTER(PFR0);
+ 
+ 	if ((pfr0 & ID_AA64PFR0_EL1_CSV3_MASK) >= ID_AA64PFR0_EL1_CSV3_EN) {
+ 		gARM_FEAT_CSV3 = 1;
+@@ -635,7 +658,7 @@ commpage_init_arm_optional_features_pfr0(uint64_t *commpage_bits)
+ static void
+ commpage_init_arm_optional_features_pfr1(uint64_t *commpage_bits)
+ {
+-	uint64_t pfr1 = __builtin_arm_rsr64("ID_AA64PFR1_EL1");
++	uint64_t pfr1 = COMMON_ID_REGISTER(PFR1);
+ 
+ 	if ((pfr1 & ID_AA64PFR1_EL1_SSBS_MASK) >= ID_AA64PFR1_EL1_SSBS_EN) {
+ 		gARM_FEAT_SSBS = 1;
+@@ -767,7 +790,7 @@ static void
+ commpage_init_arm_optional_features_mmfr1(uint64_t *commpage_bits)
+ {
+ 	uint64_t bits = 0;
+-	const uint64_t mmfr1 = __builtin_arm_rsr64("ID_AA64MMFR1_EL1");
++	const uint64_t mmfr1 = COMMON_ID_REGISTER(MMFR1);
+ 
+ 	if ((mmfr1 & ID_AA64MMFR1_EL1_AFP_MASK) == ID_AA64MMFR1_EL1_AFP_EN) {
+ 		gARM_FEAT_AFP = 1;
 diff --git a/osfmk/arm/machine_cpuid.c b/osfmk/arm/machine_cpuid.c
 --- a/osfmk/arm/machine_cpuid.c
 +++ b/osfmk/arm/machine_cpuid.c

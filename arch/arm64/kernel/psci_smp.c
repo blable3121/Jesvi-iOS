@@ -187,6 +187,43 @@ psci_smp_init(void)
 	}
 }
 
+/*
+ * A phone's processors are of two or three kinds, and a program runs on any of them: it may use what all
+ * of them have. The kernel reads the ID registers of the one it starts on; the loader has left those of
+ * its own core, a small one. Field by field the lesser of the two holds (four bits each, a higher number
+ * having all of a lower one's; FP and AdvSIMD count from -1, "none"). As this one has it where the loader
+ * says nothing. Called before the other processors are started (commpage_populate()).
+ */
+uint64_t
+psci_smp_id_common(unsigned int which, uint64_t own)
+{
+	const uint64_t from_none = which == ARM64_ID_PFR0 ? 0x0000000000880000ULL : 0;
+	uint64_t loaders[ARM64_ID_COUNT], common = 0;
+	DTEntry chosen;
+	void const *prop;
+	unsigned int size;
+
+	if (which >= ARM64_ID_COUNT || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "hakios,id-registers", &prop, &size) != kSuccess || size != sizeof(loaders)) {
+		return own;
+	}
+	memcpy(loaders, prop, sizeof(loaders));
+	/* (the top bit of a signed field turned over: then -1, 0, 1 are in order as 7, 8, 9) */
+	const uint64_t a = own ^ from_none, b = loaders[which] ^ from_none;
+
+	for (unsigned int shift = 0; shift < 64; shift += 4) {
+		uint64_t x = (a >> shift) & 0xf, y = (b >> shift) & 0xf;
+
+		common |= (x < y ? x : y) << shift;
+	}
+	common ^= from_none;
+	if (common != own) {
+		printf("psci: ID register %u: this processor 0x%016llx, the loader's 0x%016llx: programs are told 0x%016llx\n",
+		    which, own, loaders[which], common);
+	}
+	return common;
+}
+
 void (*psci_smp_core_power)(uint32_t phys_id, bool off);
 
 /* The calling processor is about to switch itself off: the SoC's part, where it has one. */

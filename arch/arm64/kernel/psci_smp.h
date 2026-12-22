@@ -15,6 +15,20 @@ __BEGIN_DECLS
 #define PSCI_SMP_CPU_RUNNING    3       /* it has joined the scheduler (psci_smp_cpu_running()) */
 #define PSCI_SMP_CPU_OFF        4       /* it has switched itself off, or is about to */
 
+/* The ID registers the loader's own core has said its features in (/chosen/hakios,id-registers), in its order. */
+#define ARM64_ID_ISAR0  0
+#define ARM64_ID_ISAR1  1
+#define ARM64_ID_ISAR2  2
+#define ARM64_ID_MMFR0  3
+#define ARM64_ID_MMFR1  4
+#define ARM64_ID_MMFR2  5
+#define ARM64_ID_PFR0   6
+#define ARM64_ID_PFR1   7
+#define ARM64_ID_COUNT  8
+
+/* an ID register of this processor, less what the loader's core cannot do: what programs may be promised */
+extern uint64_t         psci_smp_id_common(unsigned int which, uint64_t own);
+
 extern void             psci_smp_init(void);
 extern kern_return_t    psci_smp_start_cpu(int cpu);
 extern void             psci_smp_cpu_reached(uint32_t stage);

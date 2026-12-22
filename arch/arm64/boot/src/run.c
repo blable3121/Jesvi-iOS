@@ -520,6 +520,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u64(&w, "hakios,secondary-entry",
 	    (uint64_t)(uintptr_t)(g_probe_keys_pa != 0 ? &secondary_cpu_entry : &secondary_cpu_plain));
 	dt_prop_u64(&w, "hakios,secondary-slot", (uint64_t)(uintptr_t)secondary_cpu_slot);
+	/*
+	 * What this core can do (one of the small ones: UEFI's), by its own ID registers. With "bootcpu=" the
+	 * kernel starts on another kind, and what only that one can do is not to be promised to programs, which
+	 * run on all of them (the Exynos 990's M5 has DIT, its A76 and A55 do not). ARM64_ID_* in psci_smp.h.
+	 */
+	const uint64_t id_registers[8] = {
+		READ_SYSREG(ID_AA64ISAR0_EL1), READ_SYSREG(ID_AA64ISAR1_EL1), READ_SYSREG(S3_0_C0_C6_2),
+		READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(ID_AA64MMFR1_EL1), READ_SYSREG(ID_AA64MMFR2_EL1),
+		READ_SYSREG(ID_AA64PFR0_EL1), READ_SYSREG(ID_AA64PFR1_EL1),
+	};
+	dt_prop(&w, "hakios,id-registers", id_registers, sizeof(id_registers));
 	/* the time now, by the firmware's clock (the kernel has no real-time clock driver) */
 	uint64_t epoch = firmware_epoch();
 	if (epoch != 0) {

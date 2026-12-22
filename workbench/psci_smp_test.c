@@ -121,6 +121,8 @@ void loader_return(void) { loader_returns++; }
 
 /* the device tree's /chosen: psci-method "hvc" when the test says so, and the loader's start code with its slot */
 static const char *psci_method;
+static uint64_t loader_id[8];            /* what the loader's core said of itself */
+static unsigned int loader_id_size;
 static uint64_t loader_entry, loader_slot, slot_words[2] __attribute__((aligned(16)));
 #define trunc_page(x)                           ((x) & ~(uint64_t)PAGE_MASK)
 static vm_offset_t ml_io_map(uint64_t physical, size_t size) { (void)size; return (vm_offset_t)physical; }
@@ -149,6 +151,11 @@ dt_property(const DTEntry entry, const char *name, void const **value, unsigned 
 	if (strcmp(name, "hakios,secondary-slot") == 0 && loader_slot != 0) {
 		*value = &loader_slot;
 		*size = sizeof(loader_slot);
+		return kSuccess;
+	}
+	if (strcmp(name, "hakios,id-registers") == 0 && loader_id_size != 0) {
+		*value = loader_id;
+		*size = loader_id_size;
 		return kSuccess;
 	}
 	return kError;
@@ -439,6 +446,39 @@ ending_core_takes_device_interrupts(void)
 	CHECK(cpu_data[1].cpu_sleep_token == 0, "no sleep said: 0x%x", cpu_data[1].cpu_sleep_token);
 }
 
+/*
+ * Programs are promised what every core has. The Exynos 990: the kernel starts on its M5, which has DIT; the loader's
+ * A55 does not, and iOS 27's launchd died of "mrs x9, DIT" on one of those.
+ */
+static void
+features_all_cores_have(void)
+{
+	const uint64_t m5 = 0x0001000010110012ULL, a55 = 0x0000000010112222ULL;        /* ID_AA64PFR0_EL1: DIT is bits 48-51 */
+
+	CHECK(psci_smp_id_common(ARM64_ID_PFR0, m5) == m5, "a loader that says nothing takes nothing away");
+	loader_id_size = sizeof(loader_id);
+	loader_id[ARM64_ID_PFR0] = a55;
+	uint64_t common = psci_smp_id_common(ARM64_ID_PFR0, m5);
+	CHECK((common >> 48 & 0xf) == 0, "DIT only one has: 0x%llx", (unsigned long long)common);
+	CHECK((common >> 16 & 0xff) == 0x11, "half floats both have: 0x%llx", (unsigned long long)common);
+	CHECK(logged("ID register 6"), "said so");
+	CHECK(psci_smp_id_common(ARM64_ID_PFR0, a55) == a55, "the same core on both sides: as it is");
+
+	/* FP and AdvSIMD: 0xf is "none", less than 0 */
+	loader_id[ARM64_ID_PFR0] = 0x0000000000ff0000ULL;
+	CHECK((psci_smp_id_common(ARM64_ID_PFR0, m5) >> 16 & 0xff) == 0xff, "no floating point on one is none for programs");
+	loader_id[ARM64_ID_PFR0] = 0;
+	CHECK((psci_smp_id_common(ARM64_ID_PFR0, m5) >> 16 & 0xff) == 0, "without half floats");
+
+	/* in every other register 0xf is simply the most */
+	loader_id[ARM64_ID_ISAR1] = 0xf0ULL;
+	CHECK(psci_smp_id_common(ARM64_ID_ISAR1, 0x30ULL) == 0x30ULL, "the lesser of 3 and 15");
+
+	loader_id_size = 8;
+	CHECK(psci_smp_id_common(ARM64_ID_PFR0, m5) == m5, "a property of another size is left alone");
+	CHECK(psci_smp_id_common(ARM64_ID_COUNT, m5) == m5, "no such register");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -450,6 +490,7 @@ main(int argc, char **argv)
 		{ "late_fault_of_another_core", late_fault_of_another_core },
 		{ "sleeping_core_leaves_device_interrupts", sleeping_core_leaves_device_interrupts },
 		{ "ending_core_takes_device_interrupts", ending_core_takes_device_interrupts },
+		{ "features_all_cores_have", features_all_cores_have },
 	};
 
 	if (argc < 2) {
