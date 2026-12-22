@@ -179,7 +179,7 @@ k_reset(void)
    K.mem = mm_fake_gpu_new();
    K.present = true;
    K.refuse = -1;
-   K.chip = MM_GPU_ID | 0x10;
+   K.chip = MM_GPU_ID | 1; /* the revision's status, as a Note20 Ultra's says */
 }
 
 static struct mm_fake_gpu *
@@ -214,9 +214,9 @@ test_open(void)
    CHECK(!mm_hakios_gpu_open() && strstr(mm_last_error(), "would not open") && !K.opened, "refused: %s", mm_last_error());
    K.chip = 0x70900000;
    CHECK(!mm_hakios_gpu_open() && strstr(mm_last_error(), "0x70900000") && !K.opened, "another chip: %s", mm_last_error());
-   K.chip = MM_GPU_ID | 0x10;
+   K.chip = MM_GPU_ID | 1; /* the revision's status, as a Note20 Ultra's says */
    struct mm_gpu *g = mm_hakios_gpu_open();
-   CHECK(g && g->gpu_id == K.chip && g->shader_present == 0x670077 && g->tiler_features == 0x809 &&
+   CHECK(g && g->gpu_id == MM_GPU_ID /* the key of what shaders.pack holds */ && g->shader_present == 0x670077 && g->tiler_features == 0x809 &&
             g->max_threads_per_core == 1024 && g->max_threads_per_wg == 1024 && g->max_tasks_per_core == 4,
          "what the chip says of itself");
    if (g)

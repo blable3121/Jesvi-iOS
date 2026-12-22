@@ -536,7 +536,9 @@ mm_hakios_gpu_open(void)
    g->gpu = (struct mm_gpu){
       .ops = &hakios_ops,
       .impl = g,
-      .gpu_id = open.info.gpu_id,
+      /* without the revision's status (3:0): it names no other chip to Mesa, and it is in every program's key, so with
+       * it a Note20 Ultra's (r0p1, status 1) found none of the programs shaders.pack holds for MM_GPU_ID */
+      .gpu_id = open.info.gpu_id & ~0xfu,
       .tiler_features = open.info.tiler_features,
       .shader_present = open.info.shader_present,
       .max_threads_per_core = open.info.max_threads,

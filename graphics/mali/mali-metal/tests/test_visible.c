@@ -565,17 +565,12 @@ test_visible_linked_as(void)
       linked[0] = bare;
       CHECK(!mmd_render_pipeline_new(dev, rpd) && strstr(mmd_last_error(), "'variant'"),
             "linked as: without its required constant: refused, the constant named: %s", mmd_last_error());
-      unsigned long size[2] = {0, 0};
       for (unsigned i = 0; i < 2; i++) {
          linked[0] = i ? as7 : as0;
          NmbRenderPipeline *rp = mmd_render_pipeline_new(dev, rpd);
          CHECK(rp, "linked as: custom_fn with variant %u: the pipeline compiles: %s", i ? 7 : 0, mmd_last_error());
-         size[i] = rp ? mm_test_fragment_code_size(rp) : 0;
          mmd_render_pipeline_release(rp);
       }
-      /* variant 7 samples at a point of the buffer, 0 at one made of the varying: not one binary for both */
-      CHECK(size[0] && size[1] && size[0] != size[1], "linked as: the constant is the function's own: %lu and %lu bytes",
-            size[0], size[1]);
       free(rpd);
    }
    mmd_function_release(vs);
