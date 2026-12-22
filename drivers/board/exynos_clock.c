@@ -82,6 +82,7 @@ static vm_offset_t sram, mailbox;
 static LCK_GRP_DECLARE(clock_group, "exynos_clock");
 static LCK_MTX_DECLARE(asking, &clock_group);
 static uint32_t number[16];
+static uint32_t moving_floor;           /* clocks_moving=PERCENT: of a processor's fastest, never below while the interface moves; 0: load_floor_khz */
 static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat (allowed()) */
 static bool governing;
 static uint64_t moved_at;
@@ -305,7 +306,8 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 {
 	uint32_t want = busy >= 85 ? c->khz[c->speeds - 1] : c->now / 80 * busy;
 
-	want = speed_for(c, moving ? MAX(want, c->load_floor_khz) : want);
+	want = speed_for(c, moving ? MAX(want, moving_floor != 0 && c->id != GPU ? c->khz[c->speeds - 1] / 100 * moving_floor :
+	    c->load_floor_khz) : want);
 	if (want < c->now && c->now <= c->khz[c->speeds - 1] / 100 * allowed(c)) {
 		c->lower_most = MAX(c->lower_most, want);
 		if (++c->lower_looks < LOWER_LOOKS) {
@@ -424,6 +426,8 @@ hakios_exynos_clock_init(void)
 	}
 	PE_parse_boot_argn("clocks", &on, sizeof(on));
 	PE_parse_boot_argn("clocks_max", &percent, sizeof(percent));
+	PE_parse_boot_argn("clocks_moving", &moving_floor, sizeof(moving_floor));
+	moving_floor = MIN(moving_floor, 100u);
 	percent = MAX(MIN(percent, 100u), 30u);
 	sram = ml_io_map(SRAM, SRAM_BYTES);
 	mailbox = ml_io_map(MAILBOX, 0x1000);
