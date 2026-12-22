@@ -464,6 +464,7 @@ bool
 exynos_pcie_memory(uint64_t physical, uint64_t size, bool open)
 {
 	if ((physical | size) & (PIECE - 1)) {
+		hakios_say("pcie: %#llx, %#llx: not whole pieces of 64 KB\n", physical, size);
 		return false;
 	}
 	for (uint64_t at = 0; at < size; at += PIECE) {

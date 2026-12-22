@@ -25,8 +25,9 @@
  *   PERFORMANCE OF THIS SOFTWARE.
  *
  * What the newest chips want beside it (the bells' other place, what the host says it can do) is as Samsung's driver of
- * this phone has it. There is no IOMMU between the chip and memory (the hypervisor lets it at the pieces it is
- * given here and no others), and nothing keeps the caches in step with it: the rings are in memory mapped past the caches, the frames' buffers are cleaned and dropped by hand.
+ * this phone has it. There is no IOMMU between the chip and memory, but the hypervisor lets it at the pieces it is given
+ * here and no others. Nothing keeps the caches in step with it: the rings are in memory mapped past the caches, the
+ * frames' buffers are cleaned and dropped by hand.
  *
  *   bcm=N      how far to go: 1 the port's clocks and pins are looked at, 2 the link, 3 which chip it is, 4 its firmware
  *              runs and answers, 5 (and wifi=1) all of it: the station Darwin's Wi-Fi side sees. 0: nothing is touched.
@@ -606,9 +607,9 @@ memory_get(void)
 {
 	vm_offset_t cached, cached_frames;
 
-	if (kmem_alloc_contig(kernel_map, &cached, UNCACHED_SIZE, 0xffff, 0, 0, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+	if (kmem_alloc_contig(kernel_map, &cached, UNCACHED_SIZE, 0xffff, 0, atop(0xffff), KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
-	    kmem_alloc_contig(kernel_map, &cached_frames, FRAMES_SIZE, 0xffff, 0, 0, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+	    kmem_alloc_contig(kernel_map, &cached_frames, FRAMES_SIZE, 0xffff, 0, atop(0xffff), KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		return false;
 	}
