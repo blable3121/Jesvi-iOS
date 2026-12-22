@@ -396,7 +396,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			ba->commandLine[n++] = *c;
 		}
 	}
-	if (wdt_armed) {
+	if (wdt_armed && PLAT->exynos_watchdog == 0) {          /* (an Exynos' is fed by this core, as long as it watches the kernel) */
 		for (const char *c = "hv_wdt_pet=1 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 			ba->commandLine[n++] = *c;
 		}

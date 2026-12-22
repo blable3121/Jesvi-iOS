@@ -16,6 +16,11 @@
 		// ufs@13100000
 		ufs = <0x13100000>;
 		ufs-exynos;
+		// system-controller@15860000 (reboot/pmu_base): a restart, and what S-Boot starts after it
+		exynos-pmu = <0x15860000>;
+		// watchdog_cl0@10050000, which S-Boot leaves running, and CMU_PERIS with its clock's gate
+		exynos-watchdog = <0x10050000>;
+		exynos-watchdog-cmu = <0x10020000>;
 		psci = "smc";
 		// The A55s 0 to 3 and the A76s 4 and 5 are one cluster to MPIDR, the M5s the other: no shift says that.
 		cores = <8>;

@@ -172,7 +172,7 @@ block_start(void)
 				}
 			}
 		}
-		if (block_write_requested && block_is_darwin(info, bio, bp)) {
+		if ((block_write_requested || PLAT->own.partition != NULL) && block_is_darwin(info, bio, bp) && block_write_requested) {
 			block_write_part = (int)block_shared.parts;
 		}
 		block_bios[block_shared.parts++] = bio;
@@ -414,7 +414,7 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);
 				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				s = storage_io(bio, 1, lba, bytes, block_buffer);
 				if (!EFI_ERROR(s)) {
 					/*
 					 * (out of the device's own cache first, and its answer taken: a flush that failed and a read
@@ -423,7 +423,7 @@ block_poll(void)
 					s = bio->flush_blocks(bio);
 				}
 				if (!EFI_ERROR(s)) {
-					s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+					s = storage_io(bio, 0, lba, bytes, block_buffer);
 					flush_dcache((uint64_t)(uintptr_t)block_buffer,
 					    (uint64_t)(uintptr_t)block_buffer + bytes);
 					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
@@ -451,7 +451,7 @@ block_poll(void)
 				s = 0x8000000000000002ULL;
 				bytes = 0;
 			} else {
-				s = bio->read_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
+				s = storage_io(bio, 0, io_lba, bytes, block_buffer);
 				/* what the controller wrote is in memory; drop whatever this core held of the buffer */
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);

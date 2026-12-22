@@ -18,5 +18,26 @@
 	loader {
 		fb-base = <0xF1000000>;         // s3cfb.bootloaderfb: where S-Boot left the screen, and Mu-Silicium's GOP
 		log-other-cpu;
+		// The last 8 MB of the partition Android's recovery keeps its own small logs in: this phone has no "logdump".
+		log = "cache";
+		log-tail = <0x800000>;
+	};
+
+	// Mu-Silicium for this phone: arch/arm64/boot/uefi/c2s.
+	uefi {
+		fd-base = <0xE8000000>;
+		fd-size = <0x200000>;
+		header-version = <2>;
+	};
+
+	// Android's data partition is Darwin's: the table has no other with room for both volumes, and is left as Samsung
+	// made it. Android's system (super), the firmware's partitions and the SD card are never written.
+	storage {
+		partition = "userdata";
+		type-guid = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
+		unique-guid = "52444e41-494f-2044-7573-657264617461";
+		first-lba = <3129344>;
+		last-lba = <62473215>;
+		write-first = <2042368>;
 	};
 };

@@ -2,12 +2,36 @@
 /* ------------------------------------------------------------------------ */
 /* Log persistence: raw write to a GPT partition (phone only)               */
 
+/* where it goes: the board's (platform.h, log and log_tail), once efi_main knows which that is */
+static const char *log_partition = "logdump";
+static uint64_t log_tail;
+/* the most one transfer of UEFI's storage driver may be: Mu-Silicium's for Samsung's phones takes no more than this at once */
+static uint64_t storage_most = ~0ULL;
+
+/* A read or a write of a partition, in as many transfers as it takes. */
+static efi_status
+storage_io(efi_block_io *bio, int write, uint64_t lba, uint64_t size, void *buffer)
+{
+	uint8_t *at = buffer;
+	efi_status s = 0;
+
+	while (size != 0 && !EFI_ERROR(s)) {
+		uint64_t n = size < storage_most ? size : storage_most;
+
+		s = write ? bio->write_blocks(bio, bio->media->media_id, lba, n, at) :
+		    bio->read_blocks(bio, bio->media->media_id, lba, n, at);
+		lba += n / bio->media->block_size;
+		at += n;
+		size -= n;
+	}
+	return s;
+}
+
 static efi_block_io *
 find_log_partition(void)
 {
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
-	static const char16 want[] = LOG_PARTITION;
 	efi_handle *handles;
 	uint64_t count;
 
@@ -22,8 +46,8 @@ find_log_partition(void)
 		if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
 			continue;
 		}
-		for (unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
-			if (info->name[k] != want[k]) {
+		for (unsigned k = 0; k == 0 || log_partition[k - 1] != 0; k++) {
+			if (info->name[k] != (char16)(uint8_t)log_partition[k]) {
 				match = 0;
 				break;
 			}
@@ -121,17 +145,22 @@ write_logs(const char *klog, uint64_t klog_len)
 		}
 		return;
 	}
-	uint64_t bs = bio->media->block_size, len;
+	uint64_t bs = bio->media->block_size, len, first = 0, room;
 	efi_status ws, fs = 0, rs = 0;
 	int same = 0;
 
 	/*
-	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
-	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
+	 * Nothing past the partition's end: the log is written from its first block (or, where the board gives it only the
+	 * partition's tail, from that one's: what is before it is another's), and a partition smaller than the log or the
+	 * tail (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
-	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
-		print("log: NOT WRITTEN to logdump: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
+	room = bs == 0 || bio->media->last_block >= ~0ULL / bs ? 0 : (bio->media->last_block + 1) * bs;
+	if (room != 0 && log_tail != 0) {
+		first = log_tail % bs == 0 && log_tail <= room ? (room - log_tail) / bs : 0;
+		room = log_tail % bs == 0 && log_tail <= room ? log_tail : 0;
+	}
+	if (room == 0 || (len = (staged_len + 1 + bs - 1) / bs * bs) > room) {
+		print("log: NOT WRITTEN to %s: %d bytes, the partition has %d blocks of %d\n", log_partition, staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);
 		return;
@@ -140,12 +169,12 @@ write_logs(const char *klog, uint64_t klog_len)
 	if (!hc_list_is_uefis()) {
 		if (hc_log_skips++ < 2) {
 			hc_print_state("log not written");
-			print("log: NOT WRITTEN to logdump: UEFI's transfer list is not the one in the controller\n");
+			print("log: NOT WRITTEN to %s: UEFI's transfer list is not the one in the controller\n", log_partition);
 		}
 		compose_logs(klog, klog_len);
 		return;
 	}
-	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
+	ws = storage_io(bio, 1, first, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
 		/*
@@ -161,11 +190,11 @@ write_logs(const char *klog, uint64_t klog_len)
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
 		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			rs = storage_io(bio, 0, first, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
-	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
+	print("log: %d bytes written to %s (%x), flushed (%x), read back %s (%x)\n", len, log_partition, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
 }

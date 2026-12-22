@@ -44,6 +44,7 @@ print(const char *format, ...)
 #include "src/platform.h"                       /* struct platform, and the tests' boards (platforms.h) */
 static const struct platform *PLAT;
 #include "src/block_page.h"
+static int block_write_requested = 1;           /* (ufs_block.c's: ufs_write=1 on the command line) */
 #include "src/own_partition.c"
 
 static int failures;
@@ -182,12 +183,44 @@ another_board(void)
 	CHECK(asked() == 0, "the first phone's partition is not this board's");
 }
 
+/*
+ * A board whose table calls it something else: that name is it and is "darwin" from there on, one called darwin is not;
+ * its bounds are looked at all the same. (A run that may only read says nothing of writing.)
+ */
+static void
+under_another_name(void)
+{
+	static const struct platform other = {
+		.name = "other",
+		.own = { .partition = "userdata", .type = { 0x11111111, 0x2222, 0x3333, { 1, 2, 3, 4, 5, 6, 7, 8 } },
+			 .unique = { 0x99999999, 0x8888, 0x7777, { 8, 7, 6, 5, 4, 3, 2, 1 } },
+			 .first_lba = 1000000, .last_lba = 1999999, .write_first = 4096 },
+	};
+
+	PLAT = &other;
+	the_boards_own();
+	CHECK(asked() == 0 && said[0] == 0, "one called darwin is not it: %s", said);
+	strcpy(part.name, "userdata2");
+	CHECK(asked() == 0 && said[0] == 0 && strcmp(part.name, "userdata2") == 0, "nor a longer name");
+	strcpy(part.name, "userdata");
+	info.end_lba++;
+	CHECK(asked() == 0 && strstr(said, "no write will be served") != NULL && strcmp(part.name, "userdata") == 0,
+	    "nor one of other bounds, which keeps its name: %s, %s", part.name, said);
+	info.end_lba--;
+	CHECK(asked() == 1 && strcmp(part.name, "darwin") == 0 && strstr(said, "may be written") != NULL, "it is, as darwin: %s, %s", part.name, said);
+	strcpy(part.name, "userdata");
+	block_write_requested = 0;
+	CHECK(asked() == 1 && strcmp(part.name, "darwin") == 0 && strstr(said, "may be written") == NULL, "only read: %s, %s", part.name, said);
+	block_write_requested = 1;
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "the_partition", the_partition }, { "one_thing_off", one_thing_off }, { "another_name", another_name },
 		{ "board_names_none", board_names_none }, { "another_board", another_board },
+		{ "under_another_name", under_another_name },
 	};
 
 	if (argc < 2) {

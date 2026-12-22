@@ -6,9 +6,7 @@ reboot(void)
 {
 	hc_take_back("before the reset");
 	flush_log();
-	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
-	for (;;) {
-	}
+	restart(0);
 }
 
 /*

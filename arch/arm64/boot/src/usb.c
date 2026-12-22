@@ -63,7 +63,7 @@ usb_start(void)
 	static usb_device_descriptor_set set;
 	void *event;
 
-	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, (void **)&USB))) {
+	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, (void **)&USB)) && (USB = usbfn_find()) == NULL) {
 		/* Stock Qualcomm UEFI uses its private protocol and event to enable device mode. */
 		if (!EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
 		    &init_guid, &event))) {

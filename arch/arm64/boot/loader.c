@@ -32,6 +32,7 @@
 #include "src/devicetree.c"       /* the writer of the Apple-format device tree */
 #include "src/identity_given.c"   /* which iPhone Darwin is told it runs on: built in, or from the payload */
 #include "src/platform.h"         /* struct platform: what the loader needs to know of a machine; includes the generated platforms.h */
+#include "src/samsung.c"          /* a restart, and an Exynos' own way of it and its watchdog */
 #include "src/return.c"           /* the reset, the way back from the kernel, the jump into it */
 #include "src/othercore.c"        /* the kernel on another core: the stub it starts in, its log read while it runs */
 #include "src/charger.c"          /* the battery, read through the firmware's charger protocols */
@@ -53,6 +54,7 @@
 #include "src/window.c"           /* the kernel's memory: the firmware's map and the block chosen from it */
 #include "src/pac.c"              /* pointer authentication of the kernel image: keys, and the image's pointers signed */
 #include "src/run.c"              /* the kernel loaded, given its device tree and boot arguments, and run */
+#include "src/usbfn.c"            /* ... over UEFI's own USB function protocol, where the firmware has that */
 #include "src/usb.c"              /* the USB command channel: a small server of the fastboot protocol */
 #include "src/dsu_write.c"        /* the system image written through its extents, and nowhere else */
 #include "src/dsu.c"              /* the Darwin system image as an Android DSU image ("oem dsu") */
@@ -98,6 +100,16 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
 	print("platform %s\n", PLAT->name);
+	if (PLAT->log != NULL) {
+		log_partition = PLAT->log;
+	}
+	log_tail = PLAT->log_tail;
+	if (PLAT->ufs_exynos) {
+		storage_most = 1u << 20;
+	}
+	if (PLAT->exynos_pmu != 0) {
+		exynos_start_into(INFORM3_RECOVERY);
+	}
 
 	install_exception_hook();
 	wdt_arm();

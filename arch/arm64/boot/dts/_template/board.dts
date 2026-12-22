@@ -74,7 +74,8 @@
 
 	// The port's own partition on the phone's storage: the one partition the kernel may write (ufs_write=1),
 	// and only from the block past what the build puts at its start. Leave the section out and nothing is
-	// ever written; reading the storage needs none of this. The partition is named "darwin"; these are its
+	// ever written; reading the storage needs none of this. The partition is named "darwin", or whatever
+	// partition says where the phone's table has no room for one more; these are its
 	// GPT entry as you made it (sgdisk -i N /dev/block/sda, or parted's "unit s print").
 	// storage {
 		// type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac"; // "Partition GUID code"
@@ -83,6 +84,7 @@
 		// last-lba = <30617594>;       // "Last sector"
 		// write-first = <2042368>;     // the partition's first block that is not the build's: past the Darwin volume and
 		//                              // what follows it (tools/darwin-write.py prints where they end)
+		// partition = "userdata";      // its name in the phone's table, if that is not "darwin"
 	// };
 
 	// The touch controller's wiring, for a feature "touch-...": the SPI serial engine it is on, that engine's
@@ -282,6 +284,8 @@
 	// loader {
 		// fb-base = <0xE1000000>;      // what the loader prints at start: "display W x H at ..." (Documentation/porting.md,
 		//                              // step 3). Only the emulator's board goes without.
+		// log = "logdump";             // the partition the loader writes its log and the kernel's to (default "logdump")
+		// log-tail = <0x800000>;       // only that partition's last bytes, this many: what is before them is another's
 		// log-other-cpu;               // keep notes in the log partition while a kernel starts on another core
 		// uefi-charger;                // the firmware has Qualcomm's charger protocols: the loader reads the battery
 		//                              // through them and hands it to the kernel (feature "battery-uefi")

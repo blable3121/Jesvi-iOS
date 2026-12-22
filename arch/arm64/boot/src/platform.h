@@ -12,6 +12,9 @@ struct platform {
 	uint64_t uart;                   /* PL011, 0 if none */
 	uint64_t ufs;                    /* the UFS host controller's registers, 0 if the SoC file does not say */
 	int ufs_exynos;                  /* it is Samsung's: a slot is cleared by a one, data only below 4 GB */
+	uint64_t exynos_pmu;             /* an Exynos' power management unit: how it restarts, and into what (samsung.c), 0: not one */
+	uint64_t exynos_watchdog;        /* ... its watchdog, which S-Boot leaves running, */
+	uint64_t exynos_watchdog_cmu;    /* ... and the clock controller with that one's gate */
 	int psci_hvc;                    /* the firmware's power interface is called with HVC, not SMC */
 	int log_other_cpu;               /* keep notes in the log partition while a kernel starts on another core */
 	int uefi_charger;                /* the firmware has Qualcomm's charger protocols: the battery is read through them */
@@ -21,12 +24,16 @@ struct platform {
 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
+	const char *log;                 /* the partition the log is written to, NULL: "logdump" */
+	uint64_t log_tail;               /* ... only its last bytes, this many (another's file system is before them), 0: from its start */
 	/*
-	 * The one partition of the phone's storage a write may reach, named "darwin": the port's own. Its
-	 * GPT entry as it was when the port was set up (the board file's storage { }); last_lba 0: the
-	 * board names none, and nothing is ever written.
+	 * The one partition of the phone's storage a write may reach, "darwin": the port's own. Its GPT entry as it was
+	 * when the port was set up (the board file's storage { }); last_lba 0: the board names none, and nothing is ever
+	 * written. A phone whose table has no room for one of that name gives another (partition = "userdata"): the
+	 * kernel is told "darwin" all the same.
 	 */
 	struct {
+		const char *partition;          /* its name in the phone's table, NULL: "darwin" */
 		efi_guid type, unique;          /* the entry's two GUIDs */
 		uint64_t first_lba, last_lba;   /* where it begins and ends on the first logical unit */
 		uint64_t write_first;           /* the first of its blocks (of 4096) a write may reach: past what the build put there */

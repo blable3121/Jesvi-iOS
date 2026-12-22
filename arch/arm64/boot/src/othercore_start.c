@@ -154,11 +154,16 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		/*
 		 * The watchdog is this core's to feed for as long as the kernel is expected to run:
 		 * the kernel does it too, but whether that counts from another core is not known.
-		 * After that a kernel that neither returns nor hangs visibly meets the watchdog.
+		 * After that a kernel that neither returns nor hangs visibly meets the watchdog. (An Exynos'
+		 * is this core's alone: the kernel's heartbeat, below, is what says that it is still there.)
 		 */
-		if (wdt_armed && seconds_since(last_pet) >= 5 && seconds_since(started) < budget + 60) {
+		if (wdt_armed && seconds_since(last_pet) >= 5 && (PLAT->exynos_watchdog != 0 || seconds_since(started) < budget + 60)) {
 			watch_stage(WATCH_WDT, 0);
-			wdt_pet();
+			if (PLAT->exynos_watchdog != 0) {
+				exynos_wdt_pet();       /* (whether or not a host is there: the kernel is) */
+			} else {
+				wdt_pet();
+			}
 			last_pet = READ_SYSREG(CNTVCT_EL0);
 		}
 		/* Qualcomm's UEFI charger stack owns the PMIC/GLINK side; keep XNU's cache live. */

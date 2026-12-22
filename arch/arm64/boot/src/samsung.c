@@ -1,0 +1,139 @@
+/* Part of the loader (included by loader.c, not compiled alone): a restart, and an Exynos' own way of it and its watchdog. */
+/* ------------------------------------------------------------------------ */
+/*
+ * S-Boot reads two words of the PMU at a start: INFORM2, whose bits 23:16 say that this is a restart and not a cable that
+ * was plugged in, and INFORM3, what to start (Samsung's drivers/samsung/sec_reboot.c). Written before anything can go
+ * wrong, they hold for every way the phone restarts, the watchdog's included: whatever happens under the loader or the
+ * kernel, it comes back in its recovery system, where a computer reaches it.
+ */
+#define PMU_RST_STAT            0x0404
+#define PMU_INFORM2             0x0808
+#define PMU_INFORM3             0x080c
+#define PMU_CL0_INT_EN          0x1244          /* CLUSTER0_NONCPU_INT_EN; bit 2: the watchdog's reset is one */
+#define PMU_SWRESET             0x3a00
+#define INFORM3_DOWNLOAD        0x12345601u
+#define INFORM3_RECOVERY        0x12345604u
+
+/* the watchdog of cluster 0 (Linux's s3c2410_wdt.c, "exynos9-v3"): 16 bits, counted down */
+#define WDT_CON                 0x00
+#define  WDT_CON_RESET          (1u << 0)
+#define  WDT_CON_ON             (1u << 5)
+#define  WDT_CON_SLOWEST        (0xffu << 8 | 3u << 3)  /* by 256, by 128: some 80 s in all from 26 MHz */
+#define  WDT_CON_NOT_IN_DEBUG   (1u << 16)
+#define WDT_DAT                 0x04
+#define WDT_CNT                 0x08
+#define WDT_CMU_GATE            0x2048                  /* its clock's gate and its channel in CMU_PERIS */
+#define  WDT_GATE_ON            (1u << 21)
+#define  WDT_GATE_MANUAL        (1u << 20)
+#define  WDT_GATE_AUTO          (1u << 28)
+#define WDT_CMU_CHANNEL         0x3030
+#define  WDT_CHANNEL_ON         (1u << 0)
+#define  WDT_CHANNEL_CLOCK      (1u << 1)
+
+#ifndef EXYNOS_BARRIER                          /* (the tests' registers are memory) */
+#define EXYNOS_BARRIER()        __asm__ volatile ("dsb sy" ::: "memory")
+#endif
+
+static const struct platform *PLAT;
+static uint32_t exynos_wdt_counts;                      /* what the watchdog is wound up to, 0: it is off */
+static uint64_t exynos_wdt_rate;                        /* its counts in a second, measured */
+
+static uint32_t
+exynos_rd(uint64_t address)
+{
+	return *(volatile uint32_t *)(uintptr_t)address;
+}
+
+static void
+exynos_wr(uint64_t address, uint32_t value)
+{
+	*(volatile uint32_t *)(uintptr_t)address = value;
+	EXYNOS_BARRIER();
+}
+
+static void
+exynos_start_into(uint32_t what)
+{
+	exynos_wr(PLAT->exynos_pmu + PMU_INFORM2, (exynos_rd(PLAT->exynos_pmu + PMU_INFORM2) & ~(0xffu << 16)) | 0x4eu << 16);
+	exynos_wr(PLAT->exynos_pmu + PMU_INFORM3, what);
+}
+
+/* A restart now: into the phone's download mode if the host asked for its bootloader, else as this machine restarts. */
+static void
+restart(int bootloader)
+{
+	if (PLAT != NULL && PLAT->exynos_pmu != 0) {
+		exynos_start_into(bootloader ? INFORM3_DOWNLOAD : INFORM3_RECOVERY);
+		exynos_wr(PLAT->exynos_pmu + PMU_RST_STAT, 0);
+		exynos_wr(PLAT->exynos_pmu + PMU_SWRESET, 1u << 1);
+		BS->stall(1000000);
+	}
+	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+	for (;;) {
+	}
+}
+
+static void
+exynos_wdt_pet(void)
+{
+	if (exynos_wdt_counts != 0) {
+		exynos_wr(PLAT->exynos_watchdog + WDT_CNT, exynos_wdt_counts);
+	}
+}
+
+static void
+exynos_wdt_set_ms(uint64_t ms)
+{
+	uint64_t counts = ms * exynos_wdt_rate / 1000;
+
+	if (exynos_wdt_counts != 0) {
+		exynos_wdt_counts = counts > 0xffff ? 0xffff : counts == 0 ? 1 : (uint32_t)counts;
+		exynos_wr(PLAT->exynos_watchdog + WDT_DAT, exynos_wdt_counts);
+		exynos_wdt_pet();
+	}
+}
+
+/*
+ * S-Boot leaves this watchdog on after a cold start, with a time of its own: it is stopped, and started again as it is
+ * wanted here once it has been seen to count (its clock's rate is measured, not believed). Returns whether it is on.
+ */
+static int
+exynos_wdt_arm(uint64_t ms)
+{
+	uint64_t wdt = PLAT->exynos_watchdog, cmu = PLAT->exynos_watchdog_cmu;
+	uint32_t was_con, was_count, gate, channel, count;
+
+	if (cmu != 0) {
+		gate = exynos_rd(cmu + WDT_CMU_GATE);
+		channel = exynos_rd(cmu + WDT_CMU_CHANNEL);
+		exynos_wr(cmu + WDT_CMU_GATE, gate & WDT_GATE_MANUAL ? gate | WDT_GATE_ON : gate & ~WDT_GATE_AUTO);
+		exynos_wr(cmu + WDT_CMU_CHANNEL, (channel & ~WDT_CHANNEL_ON) | WDT_CHANNEL_CLOCK);
+		print("watchdog: its clock's gate %x, channel %x; now %x, %x\n", (uint64_t)gate, (uint64_t)channel,
+		    (uint64_t)exynos_rd(cmu + WDT_CMU_GATE), (uint64_t)exynos_rd(cmu + WDT_CMU_CHANNEL));
+		if ((exynos_rd(cmu + WDT_CMU_GATE) & WDT_GATE_ON) == 0) {
+			print("watchdog: its clock does not come on: left alone\n");
+			return 0;
+		}
+	}
+	was_con = exynos_rd(wdt + WDT_CON);
+	was_count = exynos_rd(wdt + WDT_CNT);
+	exynos_wr(wdt + WDT_CON, 0);
+	exynos_wr(wdt + WDT_DAT, 0xffff);
+	exynos_wr(wdt + WDT_CNT, 0xffff);
+	exynos_wr(wdt + WDT_CON, WDT_CON_SLOWEST | WDT_CON_NOT_IN_DEBUG | WDT_CON_ON);
+	BS->stall(100000);
+	count = exynos_rd(wdt + WDT_CNT);
+	exynos_wdt_rate = (0xffff - (uint64_t)count) * 10;
+	print("watchdog: S-Boot left it %s (%x, at %x); %d counts a second\n", was_con & WDT_CON_ON ? "on" : "off",
+	    (uint64_t)was_con, (uint64_t)was_count, exynos_wdt_rate);
+	if (exynos_wdt_rate == 0) {
+		exynos_wr(wdt + WDT_CON, 0);
+		return 0;
+	}
+	exynos_wr(PLAT->exynos_pmu + PMU_CL0_INT_EN, exynos_rd(PLAT->exynos_pmu + PMU_CL0_INT_EN) | 1u << 2);
+	exynos_wdt_counts = 1;
+	exynos_wdt_set_ms(ms);
+	exynos_wr(wdt + WDT_CON, WDT_CON_SLOWEST | WDT_CON_NOT_IN_DEBUG | WDT_CON_ON | WDT_CON_RESET);
+	print("watchdog: on, %d ms\n", (uint64_t)exynos_wdt_counts * 1000 / exynos_wdt_rate);
+	return 1;
+}

@@ -3,6 +3,7 @@
 /* Hypervisor watchdog (Qualcomm "Haven" virtual watchdog, SMC interface as  */
 /* used by Linux drivers/virt/haven/hh_virt_wdt.c). Armed for the whole stay */
 /* in the loader and the kernel: any hang ends in a reset without a human.   */
+/* An Exynos has none of that, but a watchdog of its own (samsung.c).         */
 
 #define VIRT_WDT_CONTROL   0x86000005u
 #define VIRT_WDT_STATUS    0x86000006u
@@ -10,7 +11,6 @@
 #define VIRT_WDT_SET_TIME  0x86000008u
 #define WDT_BITE_MS        30000u
 
-static const struct platform *PLAT;
 static int wdt_armed;
 
 static uint64_t smc_x3;             /* the fourth argument register, for the one call that has one */
@@ -40,6 +40,10 @@ wdt_pet(void)
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0);
 
 	if (wdt_armed && READ_SYSREG(CNTVCT_EL0) - host_last_cmd < HOST_SILENCE_SECONDS * freq) {
+		if (PLAT->exynos_watchdog != 0) {
+			exynos_wdt_pet();
+			return;
+		}
 		smc_call(VIRT_WDT_PET, 0, 0, NULL, NULL);
 	}
 }
@@ -51,7 +55,9 @@ wdt_set_ms(uint64_t ms)
 	if (ms > 65000) {
 		ms = 65000;
 	}
-	if (wdt_armed) {
+	if (wdt_armed && PLAT->exynos_watchdog != 0) {
+		exynos_wdt_set_ms(ms);
+	} else if (wdt_armed) {
 		smc_call(VIRT_WDT_SET_TIME, ms, ms, NULL, NULL);
 		smc_call(VIRT_WDT_PET, 0, 0, NULL, NULL);
 	}
@@ -65,6 +71,11 @@ wdt_arm(void)
 	if (PLAT == &platform_qemu_virt) {
 		return; /* SMC is not routed anywhere useful on QEMU virt */
 	}
+	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
+	if (PLAT->exynos_pmu != 0) {
+		wdt_armed = PLAT->exynos_watchdog != 0 && exynos_wdt_arm(WDT_BITE_MS);
+		return; /* (nor on an Exynos: its secure firmware knows none of these calls) */
+	}
 	uint64_t st = smc_call(VIRT_WDT_STATUS, 0, 0, &ctl, &since);
 	uint64_t r_time = smc_call(VIRT_WDT_SET_TIME, WDT_BITE_MS, WDT_BITE_MS, NULL, NULL);
 	uint64_t r_ctl = smc_call(VIRT_WDT_CONTROL, 3, 0, NULL, NULL);
@@ -72,5 +83,4 @@ wdt_arm(void)
 	print("watchdog: status ret=%x ctl=%x since_pet=%x; set_time=%x enable=%x pet=%x\n", st, ctl, since, r_time,
 	    r_ctl, r_pet);
 	wdt_armed = (r_pet == 0);
-	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
 }

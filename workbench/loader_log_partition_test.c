@@ -224,6 +224,9 @@ phone(void)
 	}
 	flush_status = write_status = read_status = 0;
 	kernels_list_in = false;
+	log_partition = "logdump";
+	log_tail = 0;
+	storage_most = ~0ULL;
 	said[0] = 0;
 	log_len = 0;
 	kernel_part_len = 0;                    /* (as "oem run" begins: the last run's kernel log is not this one's) */
@@ -402,6 +405,67 @@ only_through_uefis_list(void)
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
 }
 
+/* whether every byte of a part before `end` is still `c` */
+static bool
+untouched(const struct part *p, uint64_t end, uint8_t c)
+{
+	for (uint64_t i = 0; i < end; i++) {
+		if (p->bytes[i] != c) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* a board whose log goes behind another's file system: into the partition it names, its last bytes and nothing before them */
+static void
+the_tail_of_anothers_partition(void)
+{
+	phone();
+	memset(parts[2].bytes, 0xa5, sizeof(parts[2].bytes));
+	log_partition = "modem";
+	log_tail = 0x200000;
+	storage_most = 64 * 1024;
+	kernel_said();
+	write_logs(klog, 200 * 1024);
+	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes > 1 && parts[2].past_end == 0,
+	    "only that partition, in pieces, inside it: %u %u %u, %u past", parts[0].writes, parts[LOGDUMP].writes, parts[2].writes, parts[2].past_end);
+	CHECK(untouched(&parts[2], sizeof(parts[2].bytes) - 0x200000, 0xa5), "what is before the tail is as it was");
+	CHECK(holds(parts[2].bytes + sizeof(parts[2].bytes) - 0x200000, 1024, "XNULOADER run") &&
+	    holds(parts[2].bytes + sizeof(parts[2].bytes) - 0x200000, 0x200000, "== KERNEL LOG =="), "the log is at the tail's beginning");
+	CHECK(strstr(said, "written to modem") != NULL && strstr(said, "read back the same") != NULL, "said: %s", said);
+	/* a log that is longer than the tail; a tail that is larger than the partition, or not of whole blocks: nothing */
+	for (unsigned i = 0; i < 3; i++) {
+		static const uint64_t tails[] = { 64 * 1024, (BLOCKS + 1) * 4096ull, 0x200001 };
+
+		phone();
+		log_partition = "modem";
+		log_tail = tails[i];
+		write_logs(klog, 200 * 1024);
+		CHECK(parts[2].writes == 0 && strstr(said, "NOT WRITTEN to modem") != NULL, "a tail of %llu: %s", (unsigned long long)tails[i], said);
+	}
+}
+
+/* a storage driver that takes so much at once: the pieces are in order and each no larger; the first that fails ends it */
+static void
+in_pieces(void)
+{
+	static uint8_t from[10 * 4096], back[10 * 4096];
+
+	phone();
+	storage_most = 4 * 4096;
+	for (unsigned i = 0; i < sizeof(from); i++) {
+		from[i] = (uint8_t)(i * 7 + i / 4096);
+	}
+	CHECK(!EFI_ERROR(storage_io(&parts[2].io, 1, 3, sizeof(from), from)) && parts[2].writes == 3 && parts[2].size == 2 * 4096 && parts[2].lba == 11,
+	    "4, 4 and 2 blocks: %u, the last %llu at %llu", parts[2].writes, (unsigned long long)parts[2].size, (unsigned long long)parts[2].lba);
+	CHECK(!EFI_ERROR(storage_io(&parts[2].io, 0, 3, sizeof(back), back)) && memcmp(from, back, sizeof(from)) == 0 && parts[2].reads == 3,
+	    "and read back: %u", parts[2].reads);
+	write_status = EFI_ERROR_BIT | 7;
+	parts[2].writes = 0;
+	CHECK(EFI_ERROR(storage_io(&parts[2].io, 1, 3, sizeof(from), from)) && parts[2].writes == 1, "stopped at the first: %u", parts[2].writes);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -410,6 +474,7 @@ main(int argc, char **argv)
 		{ "larger_than_the_partition", larger_than_the_partition }, { "flush_that_fails", flush_that_fails },
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
+		{ "the_tail_of_anothers_partition", the_tail_of_anothers_partition }, { "in_pieces", in_pieces },
 	};
 
 	if (argc < 2) {

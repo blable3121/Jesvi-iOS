@@ -82,7 +82,7 @@ fb_command(char *cmd)
 			if (bio == NULL || len == 0 || len > 2 * 1024 * 1024 || off % bio->media->block_size ||
 			    len % bio->media->block_size || off > (bio->media->last_block + 1) * bio->media->block_size ||
 			    len > (bio->media->last_block + 1) * bio->media->block_size - off ||
-			    EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, off / bio->media->block_size, len, block_buffer))) {
+			    EFI_ERROR(storage_io(bio, 0, off / bio->media->block_size, len, block_buffer))) {
 				fb_reply("FAIL", "no such partition, or out of it");
 				return;
 			}
@@ -391,12 +391,15 @@ fb_command(char *cmd)
 
 			fb_reply("OKAY", "");
 			BS->stall(200000);
+			if (PLAT->exynos_pmu != 0) {
+				restart(1);
+			}
 			ST->rt->reset_system(3 /* EfiResetPlatformSpecific */, 0, sizeof(data), &data);
 			ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
 		} else if (starts_with(cmd, "reboot") || starts_with(cmd, "oem reboot")) {
 			fb_reply("OKAY", "");
 			BS->stall(200000);
-			ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+			restart(0);
 		} else {
 			fb_reply("FAIL", "unknown command");
 		}

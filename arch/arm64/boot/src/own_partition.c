@@ -5,12 +5,13 @@
  * is already in bp->name (ufs_name), in ASCII.
  */
 static int
-block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp)
+block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, struct loader_block_part *bp)
 {
-	static const char name[] = "darwin";
+	static const char darwin[] = "darwin";
+	const char *name = PLAT->own.partition != NULL ? PLAT->own.partition : darwin;
 	const char *why = NULL;
 
-	for (unsigned i = 0; i < sizeof(name); i++) {
+	for (unsigned i = 0; i == 0 || name[i - 1] != 0; i++) {
 		if (bp->name[i] != name[i]) {
 			return 0;               /* another partition: nothing to say about it */
 		}
@@ -36,7 +37,13 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 		print("ufs: darwin: no write will be served: %s\n", why);
 		return 0;
 	}
-	print("ufs: darwin (LBA %d..%d of unit 0): its blocks from %d on may be written this run\n",
-	    info->start_lba, info->end_lba, BLOCK_WRITE_FIRST);
+	if (name != darwin) {
+		print("ufs: \"%s\" is this board's darwin: that is its name to the kernel\n", name);
+		memcpy(bp->name, darwin, sizeof(darwin));
+	}
+	if (block_write_requested) {
+		print("ufs: darwin (LBA %d..%d of unit 0): its blocks from %d on may be written this run\n",
+		    info->start_lba, info->end_lba, BLOCK_WRITE_FIRST);
+	}
 	return 1;
 }

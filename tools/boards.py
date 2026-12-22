@@ -88,7 +88,8 @@ SOC_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True)},
     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
-                 'ufs': (U64, False), 'ufs_exynos': (bool, False), 'gic_version': (int, False), 'core_ids': ([int], False),
+                 'ufs': (U64, False), 'ufs_exynos': (bool, False), 'exynos_pmu': (U64, False),
+                 'exynos_watchdog': (U64, False), 'exynos_watchdog_cmu': (U64, False), 'gic_version': (int, False), 'core_ids': ([int], False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
@@ -175,8 +176,8 @@ BOARD_SCHEMA = {
              'board_data': (str, False), 'regdb': (str, False),
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
-                'write_first': (U64, True)},
-    'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
+                'write_first': (U64, True), 'partition': (str, False)},
+    'loader': {'fb_base': (U64, False), 'log': (str, False), 'log_tail': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
     'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
@@ -639,6 +640,11 @@ def load_soc(path, problems):
     return data
 
 
+def written_name(board):
+    """The partition Darwin is in, by its name in the phone's table; '' if the board names none."""
+    return board['storage'].get('partition', 'darwin') if 'storage' in board else ''
+
+
 def load(problems=None):
     """Every board and its SoC, checked. Returns (socs, boards), both by the board's name; problems are collected
     or raised."""
@@ -726,6 +732,8 @@ def load(problems=None):
                 problems.add(f'{rel} [storage]', 'first_lba and last_lba are where the partition begins and ends: the first is not 0 and before the last')
             elif not 0 < written['write_first'] <= written['last_lba'] - written['first_lba']:
                 problems.add(f'{rel} [storage]', 'write_first is a block of the partition, past what the build puts at its start: not 0, and inside it')
+            if not 0 < len(written.get('partition', 'darwin')) <= 36:
+                problems.add(f'{rel} [storage]', 'partition is the name the partition has in the phone\'s table: up to 36 letters')
             if 'loader' not in data:
                 problems.add(f'{rel} [storage]', 'the loader serves the writes: the board needs [loader] as well')
         cameras = data.get('camera')
@@ -875,6 +883,14 @@ def load(problems=None):
         for argument in sorted({name for name in named if named.count(name) > 1}):
             problems.add(f'{rel} [boot]', f'bootargs: "{argument}" is there twice')
         if 'loader' in data:
+            log, tail = data['loader'].get('log', 'logdump'), data['loader'].get('log_tail', 0)
+            if not 0 < len(log) <= 36:
+                problems.add(f'{rel} [loader]', 'log is a partition\'s name: up to 36 letters')
+            # (the log is up to 2 MB; the last blocks of another's partition are all it may have of one)
+            if tail and (tail % 4096 or not 0x200000 <= tail <= 0x4000000):
+                problems.add(f'{rel} [loader]', 'log_tail is the end of that partition the log may have: whole blocks of 4096, 2 to 64 MB')
+            if log == written_name(data) or log == 'darwin':
+                problems.add(f'{rel} [loader]', 'log: the partition Darwin is in is not the log\'s')
             if 'platform' not in soc:
                 problems.add(rel, '[loader] needs [platform] in soc.dtsi')
             elif 'io_base' not in soc['platform'] or 'io_size' not in soc['platform']:
@@ -1276,7 +1292,7 @@ def platforms_text(socs, boards):
         fields = [f'.name = {c_string(name)}', f'.gic_version = {platform.get("gic_version", 3)}',
                   f'.io_base = {platform["io_base"]:#010x}', f'.io_size = {platform["io_size"]:#010x}',
                   f'.gic_dist = {platform["gic_dist"]:#010x}', f'.gic_redist = {platform["gic_redist"]:#010x}']
-        for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs'):
+        for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs', 'exynos_pmu', 'exynos_watchdog', 'exynos_watchdog_cmu'):
             if key in platform:
                 fields.append(f'.{key} = {platform[key]:#010x}')
         fields += [f'.psci_hvc = {int(platform["psci"] == "hvc")}',
@@ -1288,9 +1304,14 @@ def platforms_text(socs, boards):
                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
+        if 'log' in loader:
+            fields.append(f'.log = {c_string(loader["log"])}')
+        if 'log_tail' in loader:
+            fields.append(f'.log_tail = {loader["log_tail"]:#x}')
         own = board.get('storage')
         if own:
-            fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'
+            named = f'.partition = {c_string(own["partition"])}, ' if 'partition' in own else ''
+            fields.append(f'.own = {{ {named}.type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'
                           f'\t\t.first_lba = {own["first_lba"]}ULL, .last_lba = {own["last_lba"]}ULL, '
                           f'.write_first = {own["write_first"]}ULL }}')
         out.append(f'/* {board["description"]} ({board["soc"]}) */')

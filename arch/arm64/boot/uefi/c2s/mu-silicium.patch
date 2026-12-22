@@ -1,0 +1,93 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 4d208553..6d64303c 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -28,6 +28,27 @@ _CopyLoop:
+   stp   x2, x3, [x5], #16
+   subs  x6, x6, #16
+   b.ne  _CopyLoop
++
++#ifdef PAYLOAD_BASE
++  /* HakiOS: x4 is just past the UEFI image: an "XNUP" payload may follow, and goes to PAYLOAD_BASE */
++  ldr   w2, [x4]
++  movz  w3, #0x4E58
++  movk  w3, #0x5055, lsl #16
++  cmp   w2, w3
++  b.ne  _NoPayload
++  ldr   w6, [x4, #4]    /* its size, */
++  add   x6, x6, #23     /* its header and up to 16 */
++  and   x6, x6, #~15
++  movz  x5, #(PAYLOAD_BASE >> 16), lsl #16
++
++_PayloadLoop:
++  ldp   x2, x3, [x4], #16
++  stp   x2, x3, [x5], #16
++  subs  x6, x6, #16
++  b.ne  _PayloadLoop
++
++_NoPayload:
++#endif
+   ldr   x5, =FD_BASE
+ 
+ _Entry:
+diff --git a/BootShim/Makefile b/BootShim/Makefile
+index 1aa5912b..f169ae34 100644
+--- a/BootShim/Makefile
++++ b/BootShim/Makefile
+@@ -10,6 +10,6 @@ BootShim.bin: BootShim.elf
+ 	$(OBJCOPY) -O binary $< $@
+ 
+ BootShim.elf: BootShim.S
+-	$(CC) ${CFLAGS} -c $< -o $@ -DREQUIRES_KERNEL_HEADER=$(REQUIRES_KERNEL_HEADER) -DFD_BASE=$(FD_BASE) -DFD_SIZE=$(FD_SIZE)
++	$(CC) ${CFLAGS} -c $< -o $@ -DREQUIRES_KERNEL_HEADER=$(REQUIRES_KERNEL_HEADER) -DFD_BASE=$(FD_BASE) -DFD_SIZE=$(FD_SIZE) $(if $(PAYLOAD_BASE),-DPAYLOAD_BASE=$(PAYLOAD_BASE))
+ 
+ BootShim.S:
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+index fdf407b8..61f489ca 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+@@ -22,6 +22,7 @@
+ #include <Configuration/BootDevices.h>
+ 
+ #include "BootManager.h"
++#include "StartLoader.h"
+ 
+ //
+ // Global Variables
+@@ -156,6 +157,8 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
+   // Get Boot Manager Flag
+   BootManagerFlag = EnterBootManager ();
+   if (BootManagerFlag == FALSE) {
++    // HakiOS: no menu asked for, so its loader, from the payload behind the UEFI image
++    StartLoader ();
+     return;
+   }
+ 
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+index 2310dc61..b81746bb 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManagerLib.inf
+@@ -15,6 +15,7 @@
+ [Sources]
+   BootManager.c
+   KeyCallback.c
++  StartLoader.c
+ 
+ [Packages]
+   MdePkg/MdePkg.dec
+@@ -25,6 +26,7 @@
+   SiliciumPkg/SiliciumPkg.dec
+ 
+ [LibraryClasses]
++  UefiBootManagerLib
+   PcdLib
+   DebugLib
+   AcpiTableUpdateLib
+@@ -37,6 +39,7 @@
+   BootGraphicsLib
+   DevicePathLib
+   PrintLib
++  UefiLib
+ 
+ [Pcd]
+   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut

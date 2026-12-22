@@ -253,6 +253,43 @@ typedef struct {
 	efi_status (*start_ex)(usb_device_descriptor_set *set);
 } usb_device_protocol;
 
+/*
+ * UEFI's own USB function protocol (UEFI 2.5, 17.3): a device controller without descriptors, whose user answers the
+ * control requests itself (src/usbfn.c). Mu-Silicium has it for Samsung's phones.
+ */
+enum { UsbfnMsgNone, UsbfnMsgSetupPacket, UsbfnMsgEndpointStatusChangedRx, UsbfnMsgEndpointStatusChangedTx, UsbfnMsgBusEventDetach,
+       UsbfnMsgBusEventAttach, UsbfnMsgBusEventReset, UsbfnMsgBusEventSuspend, UsbfnMsgBusEventResume, UsbfnMsgBusEventSpeed };
+enum { UsbfnTransferComplete = 1 };
+enum { UsbfnHostOut, UsbfnHostIn };             /* the direction, as the host sees it */
+
+typedef struct { uint8_t type, request; uint16_t value, index, length; } usb_setup;
+typedef union {
+	usb_setup setup;
+	struct { uint64_t bytes; uint32_t status; uint8_t endpoint; uint32_t direction; void *buffer; } transfer;
+	uint32_t speed;
+} usbfn_payload;
+typedef struct { const void *interface; const void **endpoints; } usbfn_interface_info;
+typedef struct { const void *configuration; usbfn_interface_info **interfaces; } usbfn_config_info;
+typedef struct { const void *device; usbfn_config_info **configurations; } usbfn_device_info;
+
+typedef struct efi_usbfn_io {
+	uint32_t revision;
+	void *detect_port;
+	efi_status (EFIAPI *configure_enable_endpoints)(struct efi_usbfn_io *self, usbfn_device_info *info);
+	void *get_endpoint_max_packet_size, *get_device_info, *get_vendor_id_product_id;
+	efi_status (EFIAPI *abort_transfer)(struct efi_usbfn_io *self, uint8_t endpoint, uint32_t direction);
+	void *get_endpoint_stall_state;
+	efi_status (EFIAPI *set_endpoint_stall_state)(struct efi_usbfn_io *self, uint8_t endpoint, uint32_t direction, uint8_t *state);
+	efi_status (EFIAPI *event_handler)(struct efi_usbfn_io *self, uint32_t *message, uint64_t *size, usbfn_payload *payload);
+	efi_status (EFIAPI *transfer)(struct efi_usbfn_io *self, uint8_t endpoint, uint32_t direction, uint64_t *size, void *buffer);
+	void *get_max_transfer_size;
+	efi_status (EFIAPI *allocate_transfer_buffer)(struct efi_usbfn_io *self, uint64_t size, void **buffer);
+	efi_status (EFIAPI *free_transfer_buffer)(struct efi_usbfn_io *self, void *buffer);
+	efi_status (EFIAPI *start_controller)(struct efi_usbfn_io *self);
+	efi_status (EFIAPI *stop_controller)(struct efi_usbfn_io *self);
+} efi_usbfn_io;
+#define EFI_USBFN_IO_GUID       { 0x32d2963a, 0xfe5d, 0x4f30, { 0xb6, 0x33, 0x6e, 0x5d, 0xc5, 0x58, 0x03, 0xcc } }
+
 #define EFI_CPU_ARCH_GUID       { 0x26baccb1, 0x6f42, 0x11d4, { 0xbc, 0xe7, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 } }
 #define HAKIOS_USB_DEVICE_GUID  { 0x0ebd8a1f, 0x88b5, 0x4b1e, { 0xa6, 0x59, 0x8d, 0x79, 0xf2, 0x94, 0x2b, 0x31 } }
 /* Fallback used when the loader runs under the stock Qualcomm UEFI instead of HakiOS U-Boot. */
