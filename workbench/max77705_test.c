@@ -106,11 +106,43 @@ chip_give(void)
 
 static struct chip chip = { .bank = &gpp1, .scl = 6, .sda = 7, .wrote = chip_wrote, .give = chip_give, .was_scl = true, .was_sda = true };
 
+/* the processor's ADC: channels, and what it takes to have it answer */
+static uint32_t adc_regs[8], clock_regs[4], thermistor = 1430;
+static bool adc_dead;
+
+static uint32_t *
+adc_reg(vm_offset_t a)
+{
+	return a >= ADC && a < ADC + sizeof(adc_regs) ? &adc_regs[(a - ADC) / 4] :
+	       a >= ADC_CLOCKS && a < ADC_CLOCKS + sizeof(clock_regs) ? &clock_regs[(a - ADC_CLOCKS) / 4] : NULL;
+}
+
+static void
+adc_wrote(vm_offset_t a, uint32_t v)
+{
+	if (a >= ADC) {
+		CHECK((clock_regs[0] & CLOCK_ON) == CLOCK_ON && (clock_regs[3] & CLOCK_ON) == CLOCK_ON, "the ADC touched without its clocks");
+	}
+	if (a == ADC + ADC_INT_PENDING) {
+		adc_regs[ADC_INT_PENDING / 4] &= ~v;
+	} else {
+		*adc_reg(a) = v;
+		if (a == ADC + ADC_CON1 && (v & 3) == 3 && !adc_dead) {
+			CHECK((adc_regs[1] & 0xf) == THERMISTOR, "channel %u", adc_regs[1] & 0xf);
+			adc_regs[ADC_DATA / 4] = 1u << 31 | thermistor;
+			adc_regs[ADC_INT_PENDING / 4] = 1;
+		}
+	}
+}
+
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 
 uint32_t
 hakios_test_rd(vm_offset_t a)
 {
+	if (adc_reg(a) != NULL) {
+		return *adc_reg(a);
+	}
 	if (a == gpp1.at) {
 		return gpp1.function;
 	}
@@ -124,6 +156,10 @@ hakios_test_rd(vm_offset_t a)
 void
 hakios_test_wr(vm_offset_t a, uint32_t v)
 {
+	if (adc_reg(a) != NULL) {
+		adc_wrote(a, v);
+		return;
+	}
 	CHECK(a == gpp1.at || a == gpp1.at + 4, "a register nobody has: %lx", (unsigned long)a);
 	if (a == gpp1.at) {
 		CHECK((v & 0xffffff) == 0x222211, "another pin of the bank: %08x", v);
@@ -152,7 +188,7 @@ main(int argc, char **argv)
 	gauge_regs[GAUGE_LEVEL] = 0x5780;               /* 87.5 % */
 	gauge_regs[GAUGE_VOLTAGE] = 0xd000;             /* 4160 mV */
 	gauge_regs[GAUGE_CURRENT] = (uint16_t)-1600;    /* -500 mA */
-	gauge_regs[GAUGE_TEMPERATURE] = 0x1f40;         /* 31.25 C */
+	thermistor = 1741;                              /* 31.25 C */
 	gauge_regs[GAUGE_CHARGE] = 3900;
 	gauge_regs[GAUGE_FULL] = 4400;
 	gauge_regs[GAUGE_CYCLES] = 12345;
@@ -165,7 +201,7 @@ main(int argc, char **argv)
 		CHECK(b.percent_hundredths == 8750, "%d", b.percent_hundredths);
 		CHECK(b.voltage_uv == 4160000, "%d", b.voltage_uv);
 		CHECK(b.current_ua == -500000, "%d", b.current_ua);
-		CHECK(b.temperature_hundredths == 3125, "%d", b.temperature_hundredths);
+		CHECK(b.temperature_hundredths >= 3120 && b.temperature_hundredths <= 3130, "%d", b.temperature_hundredths);
 		CHECK(b.charge_uah == 3900000 && b.full_uah == 4400000 && b.design_uah == 4500000 && b.cycles == 123, "%d %d %d %d",
 		    b.charge_uah, b.full_uah, b.design_uah, b.cycles);
 		CHECK(gpp1.function == 0x33222211, "the pins as they were: %08x", gpp1.function);
@@ -174,7 +210,7 @@ main(int argc, char **argv)
 		charger_regs[CHARGER_OK] |= OK_CABLE;
 		charger_regs[CHARGER_DOES] = 0x31;
 		gauge_regs[GAUGE_CURRENT] = 3200;
-		gauge_regs[GAUGE_TEMPERATURE] = 0xfe80; /* -1.5 C */
+		thermistor = 3206;                      /* -1.5 C */
 		CHECK(look(&b) && b.external && b.status == 1 && b.current_ua == 1000000 && b.temperature_hundredths == -150, "charging: %d %d %d",
 		    b.status, b.current_ua, b.temperature_hundredths);
 		charger_regs[CHARGER_DOES] = 0x34;
@@ -183,6 +219,12 @@ main(int argc, char **argv)
 		CHECK(look(&b) && b.status == 3, "held back: %d", b.status);
 		gauge_regs[GAUGE_STATUS] = STATUS_NO_BATTERY;
 		CHECK(look(&b) && !b.present, "no battery");
+		thermistor = 1430;                      /* (TWRP said 38.7 C of it) */
+		CHECK(look(&b) && b.temperature_hundredths >= 3865 && b.temperature_hundredths <= 3875, "%d", b.temperature_hundredths);
+		thermistor = 4095;                      /* no thermistor there */
+		CHECK(look(&b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
+		adc_dead = true;
+		CHECK(look(&b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
 	} else if (strcmp(argv[1], "no_chip") == 0) {
 		absent = true;
 		CHECK(!look(&b), "an answer from nobody");
