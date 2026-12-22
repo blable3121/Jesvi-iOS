@@ -34,6 +34,7 @@ extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
 extern void hakios_bcm4375_init(void);          /* bsd/dev/board/bcm4375.c */
+extern void hakios_bcm4775_init(void);          /* bsd/dev/board/bcm4775.c */
 extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
 extern void hakios_usb_init(void);              /* bsd/dev/board/dwc3.c */
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
@@ -155,6 +156,9 @@ hakios_drivers_init(void)
 	if (hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
 		if (CONFIG_WIFI_BCM4375) {
 			hakios_bcm4375_init();  /* boot-arg wifi=1 (bcm=N: how far): an Exynos phone's */
+		}
+		if (CONFIG_SENSORS_BCM4775) {
+			hakios_bcm4775_init();  /* boot-arg sensors=1 (hub=N: how far): likewise */
 		}
 	} else if (CONFIG_WIFI_WCN6750) {
 		hakios_wifi_init();  /* boot-arg wifi=1 */

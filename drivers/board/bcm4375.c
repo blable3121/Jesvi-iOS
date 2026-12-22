@@ -1296,6 +1296,8 @@ bcm4375_send_wait(unsigned ms)
 
 /* ---- from nothing to a firmware that answers ---- */
 
+static bool powered;
+
 static void
 power(bool on)
 {
@@ -1303,6 +1305,20 @@ power(bool on)
 
 	wr(level, (rd(level) & ~(1u << PIN_OF(PIN_WLAN_POWER))) | (on ? 1u << PIN_OF(PIN_WLAN_POWER) : 0));
 	exynos_pin_function(PIN_WLAN_POWER, PIN_OUTPUT);
+	powered = on;
+}
+
+/*
+ * The run's end (loader_return.c): interrupts off, one processor. The chip's rings and buffers are in memory that the
+ * loader is about to use for something else: the chip loses its power, whatever it was doing.
+ */
+void
+hakios_bcm4375_quiesce(void)
+{
+	if (powered) {
+		gone = true;
+		power(false);
+	}
 }
 
 static bool

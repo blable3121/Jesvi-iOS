@@ -16,6 +16,8 @@ extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 extern uint64_t kvtophys(vm_offset_t va);
 extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern kern_return_t thread_terminate(thread_t thread);
+/* (31, a program's own priority; without one a thread of the kernel's runs before every program's, at 81) */
+extern kern_return_t kernel_thread_start_priority(void (*start)(void *, int), void *argument, int priority, thread_t *thread);
 extern void thread_set_thread_name(thread_t thread, const char *name);
 extern void IOSleep(unsigned int milliseconds);
 extern void delay(int microseconds);

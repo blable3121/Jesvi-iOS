@@ -639,6 +639,12 @@ hakios_backlight_set_cap(uint32_t level)
 	}
 }
 
+bool
+hakios_backlight_display_on(void)
+{
+	return power != 0;
+}
+
 /* a light sensor's reading */
 void
 hakios_als_report(uint32_t millilux, const char *source)

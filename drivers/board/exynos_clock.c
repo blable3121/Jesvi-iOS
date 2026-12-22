@@ -25,6 +25,7 @@
 #include <sys/systm.h>
 
 #include "board.h"
+#include "exynos_power.h"
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
@@ -318,6 +319,22 @@ power_write(uint32_t reg, uint32_t value)
 	uint32_t m[4] = { reg, 1 | value << 8, 0, 0 };
 
 	return ask(CHANNEL_POWER, m) && m[1] >> 24 == 0;
+}
+
+/* (for the other drivers of these phones: board/exynos_power.h) */
+bool
+hakios_exynos_power_read(uint32_t reg, uint32_t *value)
+{
+	const uint32_t read = sram != 0 && mailbox != 0 ? power_read(reg) : ~0u;
+
+	*value = read;
+	return read != ~0u;
+}
+
+bool
+hakios_exynos_power_write(uint32_t reg, uint32_t value)
+{
+	return sram != 0 && mailbox != 0 && power_write(reg, value);
 }
 
 /* which of the APM's speeds for it KHZ is, or ~0 */

@@ -278,6 +278,14 @@ config WIFI_BCM4375
 	  The PCI Express port the chip is on (board/exynos_pcie.c), the chip, its firmware and its rings (board/bcm4375.c),
 	  and the station boundary over them (board/bcm_sta.c, wifi=1, bcm=N).
 
+config SENSORS_BCM4775
+	bool "The sensors of an Exynos 990 Galaxy, behind its BCM4775"
+	default y
+	help
+	  The accelerometer, gyroscope, magnetometer, light and proximity sensors, steps and the pick-up gesture, from the
+	  hub in the phone's satellite receiver (board/bcm4775.c, sensors=1, hub=N). Its firmware comes with the image
+	  (fw/bcm_sensorhub_a1.bin, scripts/mk-fw-sensorhub.py).
+
 config AUDIO_DSP
 	bool "The audio DSP: sound, the microphones, the battery's details"
 	default y

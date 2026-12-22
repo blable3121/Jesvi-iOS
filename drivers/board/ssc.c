@@ -37,7 +37,6 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <sys/errno.h>
-#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/board/motion.h>
 #include <sys/board/qrtr.h>
@@ -82,10 +81,7 @@ static const struct {
 	[HAKIOS_MOTION_PICKUP] = { "pickup", "pick-up gesture", true },
 };
 
-/* what streams: the sensors' users say (kern.hakios.sensors_wanted); the orientation and the brightness at the start */
-static volatile uint32_t wanted = 1u << HAKIOS_MOTION_ACCEL | 1u << HAKIOS_MOTION_LIGHT | 1u << HAKIOS_MOTION_STEPS |
-    1u << HAKIOS_MOTION_PICKUP;
-static uint32_t active;                 /* what streams now (follow_wanted()); a single-shot sensor's bit is cleared when it fires */
+static uint32_t active, told_of;                 /* what streams now (follow_wanted()); a single-shot sensor's bit is cleared when it fires */
 static uint32_t single_shot;            /* the sensors whose stream type (attribute 16) is 2: one event, then off */
 
 static struct {
@@ -103,29 +99,9 @@ static struct {
 		uint32_t raw_said;      /* its unknown events said in full so far */
 		char name[40], vendor[40];
 	} sensor[HAKIOS_MOTION_SENSORS];
-	struct hakios_motion motion;
-	struct hakios_motion_ring ring;
 } ssc;
 
 static void say_raw(unsigned s, uint32_t message, const uint8_t *data, size_t length);
-
-/* A sample into the latest and into the ring. With ssc_lock held. */
-static uint32_t
-keep_sample(unsigned s, uint64_t hub_time, const uint32_t v[3], int32_t accuracy)
-{
-	uint32_t count = ++ssc.motion.sample[s].count, at = (count - 1) % HAKIOS_MOTION_RING;
-	uint64_t now = mach_absolute_time();
-
-	ssc.motion.sample[s].time = now;
-	ssc.motion.sample[s].hub_time = hub_time;
-	memcpy(ssc.motion.sample[s].v, v, sizeof(ssc.motion.sample[s].v));
-	ssc.motion.sample[s].accuracy = accuracy;
-	ssc.ring.count[s] = count;
-	ssc.ring.sample[s][at].time = now;
-	memcpy(ssc.ring.sample[s][at].v, v, sizeof(ssc.ring.sample[s][at].v));
-	ssc.ring.sample[s][at].accuracy = accuracy;
-	return count;
-}
 
 /* A line to the loader's log (what the run's log keeps) and to the kernel's own. */
 extern void loader_log_putc(char c);
@@ -613,13 +589,12 @@ config_event(unsigned s, const uint8_t *data, size_t length)
 	const uint8_t *bytes;
 	size_t n;
 	char mode[24] = "";
+	uint32_t rate = 0;
 
 	while (pr_field(&r, &field, &wire, &value, &bytes, &n)) {
 		if (field == 1 && wire == 5) {
-			lck_mtx_lock(&ssc_lock);
-			ssc.motion.rate[s] = (uint32_t)value;
-			ssc.motion.streaming |= 1u << s;
-			lck_mtx_unlock(&ssc_lock);
+			rate = (uint32_t)value;
+			hakios_motion_streams(1u << s, true, rate);
 		} else if (field == 5 && wire == 2) {
 			size_t k = n < sizeof(mode) - 1 ? n : sizeof(mode) - 1;
 
@@ -627,7 +602,7 @@ config_event(unsigned s, const uint8_t *data, size_t length)
 			mode[k] = 0;
 		}
 	}
-	tell("ssc: the %s streams at %s%lld.%03d Hz%s%s\n", kinds[s].name, MILLI(ssc.motion.rate[s]), mode[0] ? ", mode " : "", mode);
+	tell("ssc: the %s streams at %s%lld.%03d Hz%s%s\n", kinds[s].name, MILLI(rate), mode[0] ? ", mode " : "", mode);
 }
 
 /* A sample {1 each value: a float, one by one or packed; 2 accuracy}. */
@@ -663,9 +638,7 @@ sample_event(unsigned s, uint64_t hub_time, const uint8_t *data, size_t length)
 		ssc.bad++;
 		return;
 	}
-	lck_mtx_lock(&ssc_lock);
-	count = keep_sample(s, hub_time, v, accuracy);
-	lck_mtx_unlock(&ssc_lock);
+	count = hakios_motion_keep(s, hub_time, v, accuracy);
 	if (s == HAKIOS_MOTION_LIGHT) {
 		long long millilux = milli(v[0]);
 
@@ -703,8 +676,8 @@ gesture_event(unsigned s, uint32_t message, uint64_t hub_time, const uint8_t *da
 	uint32_t v[3] = { message, 0, 0 }, count;
 
 	say_raw(s, message, data, length);
+	count = hakios_motion_keep(s, hub_time, v, 3);
 	lck_mtx_lock(&ssc_lock);
-	count = keep_sample(s, hub_time, v, 3);
 	if (single_shot & 1u << s) {
 		active &= ~(1u << s);
 	}
@@ -735,9 +708,7 @@ proximity_event(uint64_t hub_time, const uint8_t *data, size_t length)
 	{
 		uint32_t v[3] = { near, raw, 0 };
 
-		lck_mtx_lock(&ssc_lock);
-		count = keep_sample(HAKIOS_MOTION_PROXIMITY, hub_time, v, 3);
-		lck_mtx_unlock(&ssc_lock);
+		count = hakios_motion_keep(HAKIOS_MOTION_PROXIMITY, hub_time, v, 3);
 	}
 	if (count <= 4) {
 		tell("ssc: proximity %u: %s (reading %u)\n", count, near ? "near" : "far", raw);
@@ -866,9 +837,7 @@ ssc_server(__unused void *context, bool arrived, uint32_t service, __unused uint
 		tell("ssc: the sensor hub is there (node %u port %u)\n", node, port);
 	} else if (!arrived && node == ssc.node && port == ssc.peer) {
 		ssc.peer = 0;
-		lck_mtx_lock(&ssc_lock);
-		ssc.motion.streaming = 0;
-		lck_mtx_unlock(&ssc_lock);
+		hakios_motion_streams(HAKIOS_MOTION_ALL, false, 0);
 		tell("ssc: the sensor hub has gone\n");
 	}
 }
@@ -880,12 +849,10 @@ say_state(const char *when)
 {
 	struct hakios_motion m;
 
-	lck_mtx_lock(&ssc_lock);
-	m = ssc.motion;
-	lck_mtx_unlock(&ssc_lock);
+	hakios_motion_latest(&m);
 	tell("ssc: %s: streaming %#x of %#x (wanted %#x); accelerometer %u (%s%lld.%03d %s%lld.%03d %s%lld.%03d m/s2), gyroscope %u, "
 	    "magnetometer %u (%s%lld.%03d %s%lld.%03d %s%lld.%03d uT), light %u (%s%lld.%03d lux), proximity %u (%s, %u), steps %u "
-	    "(%s%lld.%03d), pick-ups %u; %u reports, %u answers, %u refused, %u odd\n", when, m.streaming, m.found, wanted,
+	    "(%s%lld.%03d), pick-ups %u; %u reports, %u answers, %u refused, %u odd\n", when, m.streaming, m.found, hakios_motion_wanted(),
 	    m.sample[0].count, MILLI(m.sample[0].v[0]), MILLI(m.sample[0].v[1]), MILLI(m.sample[0].v[2]), m.sample[1].count,
 	    m.sample[2].count, MILLI(m.sample[2].v[0]), MILLI(m.sample[2].v[1]), MILLI(m.sample[2].v[2]), m.sample[3].count,
 	    MILLI(m.sample[3].v[0]), m.sample[4].count, m.sample[4].v[0] ? "near" : "far", m.sample[4].v[1], m.sample[5].count,
@@ -898,7 +865,7 @@ follow_wanted(uint32_t *now_active)
 {
 	uint32_t *active_bits = now_active;
 
-	uint32_t want = wanted;
+	uint32_t want = hakios_motion_wanted();
 
 	for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS; s++) {
 		bool on = (*active_bits >> s) & 1, should = ((want >> s) & 1) && ssc.sensor[s].found;
@@ -919,8 +886,8 @@ follow_wanted(uint32_t *now_active)
 			ssc_request(ssc.sensor[s].low, ssc.sensor[s].high, MSG_DISABLE, NULL, 0);
 			lck_mtx_lock(&ssc_lock);
 			*active_bits &= ~(1u << s);
-			ssc.motion.streaming &= ~(1u << s);
 			lck_mtx_unlock(&ssc_lock);
+			hakios_motion_streams(1u << s, false, 0);
 		}
 		if (!(single_shot & 1u << s) || ssc.sensor[s].raw_said == 0) {
 			tell("ssc: the %s %s\n", kinds[s].name, should ? (kinds[s].on_change ? "started (on change)" : "started at 50 Hz") : "stopped");
@@ -959,10 +926,9 @@ ssc_thread(__unused void *parameter, __unused wait_result_t result)
 		found = 0;
 		for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS; s++) {
 			found += ssc.sensor[s].found;
-			if (ssc.sensor[s].found && !((ssc.motion.found >> s) & 1)) {
-				lck_mtx_lock(&ssc_lock);
-				ssc.motion.found |= 1u << s;
-				lck_mtx_unlock(&ssc_lock);
+			if (ssc.sensor[s].found && !((told_of >> s) & 1)) {
+				told_of |= 1u << s;
+				hakios_motion_has(s);
 				tell("ssc: the %s is there (after %u s)\n", kinds[s].name, round * 5);
 			}
 		}
@@ -1002,7 +968,6 @@ hakios_ssc_dsp_up(const struct hakios_qrtr_ops *transport)
 		tell("ssc: no port on the audio DSP's router: no sensors\n");
 		return;
 	}
-	ssc.motion.version = HAKIOS_MOTION_VERSION;
 	ssc.wanted = true;
 	ssc.runs = true;
 	if (kernel_thread_start(ssc_thread, NULL, &thread) != KERN_SUCCESS) {
@@ -1028,61 +993,3 @@ hakios_ssc_dsp_down(void)
 	}
 	ssc.peer = 0;
 }
-
-static int
-sysctl_motion SYSCTL_HANDLER_ARGS
-{
-	struct hakios_motion m;
-
-#pragma unused(oidp, arg1, arg2)
-	lck_mtx_lock(&ssc_lock);
-	m = ssc.motion;
-	lck_mtx_unlock(&ssc_lock);
-	m.version = HAKIOS_MOTION_VERSION;
-	return SYSCTL_OUT(req, &m, sizeof(m));
-}
-
-/* Which sensors stream: a bit per sensor (HAKIOS_MOTION_*), set by their users (backboardd's services, inject.c). */
-static int
-sysctl_sensors_wanted SYSCTL_HANDLER_ARGS
-{
-	int value = (int)wanted, error;
-
-#pragma unused(oidp, arg1, arg2)
-	error = sysctl_handle_int(oidp, &value, 0, req);
-	if (error != 0 || req->newptr == USER_ADDR_NULL) {
-		return error;
-	}
-	if (value < 0 || value >= (1 << HAKIOS_MOTION_SENSORS)) {
-		return EINVAL;
-	}
-	wanted = (uint32_t)value;
-	return 0;
-}
-
-static int
-sysctl_motion_ring SYSCTL_HANDLER_ARGS
-{
-	struct hakios_motion_ring *r = kalloc_data(sizeof(*r), Z_WAITOK);
-	int error;
-
-#pragma unused(oidp, arg1, arg2)
-	if (r == NULL) {
-		return ENOMEM;
-	}
-	lck_mtx_lock(&ssc_lock);
-	*r = ssc.ring;
-	lck_mtx_unlock(&ssc_lock);
-	r->version = HAKIOS_MOTION_VERSION;
-	error = SYSCTL_OUT(req, r, sizeof(*r));
-	kfree_data(r, sizeof(*r));
-	return error;
-}
-
-SYSCTL_DECL(_kern_hakios);
-SYSCTL_PROC(_kern_hakios, OID_AUTO, motion_ring, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
-    sysctl_motion_ring, "S,hakios_motion_ring", "every sensor's last samples (struct hakios_motion_ring, sys/board/motion.h)");
-SYSCTL_PROC(_kern_hakios, OID_AUTO, sensors_wanted, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
-    sysctl_sensors_wanted, "I", "the sensors that are to stream, a bit each (sys/board/motion.h)");
-SYSCTL_PROC(_kern_hakios, OID_AUTO, motion, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
-    sysctl_motion, "S,hakios_motion", "the motion sensors' latest samples (struct hakios_motion, sys/board/motion.h)");

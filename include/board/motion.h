@@ -1,7 +1,8 @@
 /*
  * The phone's sensors -- accelerometer, gyroscope, magnetometer, ambient light, proximity, and the hub's step counter
  * and pick-up gesture -- as the kernel has them
- * from Qualcomm's sensor hub (SSC) on the audio DSP (board/ssc.c, boot-arg sensors=1 with adsp=1).
+ * from its sensor hub (boot-arg sensors=1): Qualcomm's (SSC) on the audio DSP (board/ssc.c, with adsp=1), or the one in
+ * an Exynos Galaxy's satellite receiver (board/bcm4775.c). board/motion.c keeps them.
  *
  * The values are the hub's, in Android's frame of the device (x to the right of the screen held upright, y up along
  * it, z out of the screen) and Android's units: the acceleration in m/s^2 (gravity included: flat on its back the
@@ -14,7 +15,9 @@
  *
  * Which of them stream is up to their users: sysctl kern.hakios.sensors_wanted, a bit per sensor (HAKIOS_MOTION_*);
  * the accelerometer (the device's orientation), the light sensor (the display's brightness), the step counter and the
- * pick-up gesture (both counted all the time, as an iPhone's sensor processor counts them) at the start.
+ * pick-up gesture (both counted all the time, as an iPhone's sensor processor counts them) at the start. With
+ * HAKIOS_MOTION_FAST(bit) a program reads the sensor itself and wants it often; without, now and then is enough (a hub's
+ * driver that has one rate for both takes no notice).
  *
  * The kernel computes nothing in floating point (it is built without it): each value is the hub's float as its
  * IEEE 754 bits, which a program reads back as a float (memcpy).
@@ -37,6 +40,8 @@
 #define HAKIOS_MOTION_STEPS     5
 #define HAKIOS_MOTION_PICKUP    6
 #define HAKIOS_MOTION_SENSORS   7
+#define HAKIOS_MOTION_ALL       ((1 << HAKIOS_MOTION_SENSORS) - 1)
+#define HAKIOS_MOTION_FAST(bits) ((bits) << 16)
 
 struct hakios_motion_sample {
 	uint64_t time;                  /* mach_absolute_time() when the kernel had it */
@@ -71,6 +76,13 @@ struct hakios_motion_ring {
 };
 
 #ifdef KERNEL
+/* A hub's driver: a sample (its number is returned), a sensor the hub has, sensors that stream (at RATE Hz: float bits) or no more. */
+uint32_t hakios_motion_keep(unsigned sensor, uint64_t hub_time, const uint32_t v[3], int32_t accuracy);
+void hakios_motion_has(unsigned sensor);
+void hakios_motion_streams(uint32_t sensors, bool on, uint32_t rate);
+void hakios_motion_latest(struct hakios_motion *m);
+uint32_t hakios_motion_wanted(void);
+void hakios_motion_tell(void (*function)(void));        /* called when what is wanted was changed */
 struct hakios_qrtr_ops;
 /* The audio DSP is up and linked: with boot-arg sensors=1, the sensors are asked for over its router. */
 void hakios_ssc_dsp_up(const struct hakios_qrtr_ops *transport);

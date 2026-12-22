@@ -17,8 +17,8 @@
 #include "kernel.h"
 #include "time.h"
 
-enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_HSI1, PINS_BLOCKS };
-static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000, 0x13040000 };
+enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_HSI1, PINS_CMGP, PINS_BLOCKS };
+static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000, 0x13040000, 0x15c30000 };
 static vm_offset_t exynos_pins[PINS_BLOCKS];
 
 #define EXYNOS_PIN(block, bank, pin)    ((unsigned)(block) << 16 | (bank) << 4 | (pin))
@@ -67,6 +67,15 @@ static inline void
 exynos_pin_function(unsigned pin, uint32_t function)
 {
 	exynos_pin_set_field(pin, BANK_FUNCTION, function);
+}
+
+static inline void __attribute__((unused))
+exynos_pin_drive(unsigned pin, bool high)
+{
+	const uint32_t levels = rd(PIN_BANK(pin) + BANK_LEVEL), bit = 1u << PIN_OF(pin);
+
+	wr(PIN_BANK(pin) + BANK_LEVEL, high ? levels | bit : levels & ~bit);
+	exynos_pin_function(pin, PIN_OUTPUT);
 }
 
 extern uint32_t hakios_exynos_bank_busy;        /* gpp1's (board/board.c) */

@@ -148,6 +148,7 @@ void assert_wait_timeout(void *event, int interruptible, uint32_t interval, uint
 wait_result_t thread_block(thread_continue_t continuation);
 void thread_wakeup(void *event);
 kern_return_t kernel_thread_start(thread_continue_t fn, void *arg, thread_t *thread);
+kern_return_t kernel_thread_start_priority(thread_continue_t fn, void *arg, int priority, thread_t *thread);    /* (which changes nothing here) */
 void thread_deallocate(thread_t thread);
 thread_t current_thread(void);
 kern_return_t clear_wait(thread_t thread, wait_result_t result);   /* a wait that was declared is taken back */

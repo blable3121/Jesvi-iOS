@@ -163,6 +163,12 @@ kernel_thread_start(thread_continue_t fn, void *arg, thread_t *thread)
 	return KERN_SUCCESS;
 }
 
+kern_return_t
+kernel_thread_start_priority(thread_continue_t fn, void *arg, int priority __unused, thread_t *thread)
+{
+	return kernel_thread_start(fn, arg, thread);
+}
+
 /* threads a driver started, and the references to them it let go of: the two counts should end equal */
 unsigned fake_threads_started, fake_threads_released;
 
