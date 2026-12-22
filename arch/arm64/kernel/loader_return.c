@@ -106,7 +106,8 @@ static char     loader_log_scratch[LOADER_LOG_RING];
  * last of a panic; whoever cannot have it for a long while (its holder is gone: a panic
  * inside this very function) goes ahead without it.
  *
- * It holds its holder's MPIDR affinity, plus one (0: free), read from the processor itself and
+ * It holds its holder's MPIDR affinity, plus one (0: free), read from the processor itself (with
+ * bit 24, MT: on an Exynos 990 it is all that tells the second A55 from the first M5) and
  * so there from the first instruction: a processor that finds it holds the lock already (a panic
  * while it was writing) goes ahead at once. And once somebody has waited the long while in vain,
  * nobody waits for it again: the processor that holds it is not coming back, and without that
@@ -127,7 +128,7 @@ static void (*loader_log_tap)(char c);
 static bool
 loader_log_lock_take(void)
 {
-	uint32_t me = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") & 0xffffff) + 1, holder;
+	uint32_t me = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") & 0x1ffffff) + 1, holder;
 	uint32_t tries = os_atomic_load(&loader_log_lock_broken, relaxed) ? 1 : 10000000;
 
 	if (os_atomic_load(&loader_log_lock, relaxed) == me) {

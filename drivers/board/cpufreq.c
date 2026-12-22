@@ -16,6 +16,7 @@
  * whose hardware is not in charge of its clock (the block's enable bit clear) is left alone, as Linux leaves it.
  */
 #include <kern/clock.h>
+#include <kern/cpu_number.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -798,7 +799,7 @@ hakios_cpufreq_init(void)
 		}
 	}
 	/* (whichever core this thread happens to be on, and stays on or not: it only goes to the log) */
-	here = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 0xff;
+	here = (uint32_t)cpu_number();
 	before = loop_speed();
 	for (uint32_t domain = 0; domain < CPUFREQ_GROUPS; domain++) {
 		if (cores[domain] != 0) {

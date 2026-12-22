@@ -38,15 +38,36 @@ void secondary_cpu_entry(void);
 volatile uint64_t secondary_probe[8] __attribute__((aligned(64)));
 
 /*
- * Where the kernel has the firmware start its other processors (/chosen/hakios,secondary-entry):
- * under Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers
+ * Where the kernel has the firmware start its other processors (/chosen/hakios,secondary-entry), for
+ * two firmwares' sake:
+ *
+ * Samsung's (Exynos 990) starts a core only at an address that fits in 32 bits, which the kernel's
+ * never does, and leaves the core's x0 as it was instead of the CPU_ON context. So what the core needs
+ * is in secondary_cpu_slot, next to this code (/chosen/hakios,secondary-slot): the kernel writes there
+ * the physical address of its reset vector and the id it knows the core by, before each CPU_ON (it
+ * starts its cores one at a time). The core arrives in the kernel with that id in x0.
+ *
+ * Under Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers
  * do not take, and a core started straight into the kernel would run with whatever keys it had
  * (and fault at the kernel's first signed pointer). So, as for the kernel's first core
- * (other_cpu_entry), the keys are put in place here, with the MMU and caches still off, before
- * going on to the kernel's reset vector. x0 (the CPU_ON context) = that vector's physical address.
+ * (other_cpu_entry), secondary_cpu_entry puts the keys in place, with the MMU and caches still off.
+ * Without keys the core enters at secondary_cpu_plain: one without pointer authentication (QEMU's
+ * cortex-a76) takes the keys' instructions for undefined ones.
  */
+void secondary_cpu_plain(void);
+extern uint64_t secondary_cpu_slot[2];
 __asm__ (
         ".text\n"
+        ".balign 64\n"
+        ".globl secondary_cpu_slot\n"          /* a cache line to itself: it is written and read uncached */
+        "secondary_cpu_slot:\n"
+        "  .quad 0, 0\n"
+        ".balign 64\n"
+        ".globl secondary_cpu_plain\n"
+        "secondary_cpu_plain:\n"
+        "  adr x9, secondary_cpu_slot\n"
+        "  ldp x9, x0, [x9]\n"
+        "  br x9\n"
         ".balign 64\n"
         ".globl secondary_cpu_entry\n"
         "secondary_cpu_entry:\n"
@@ -111,8 +132,7 @@ __asm__ (
         "  dsb sy\n"
         /* one call into the firmware (PSCI_VERSION) with the keys in place: the hypervisor takes the
          * core's registers as they are now, keys included, instead of what it held from CPU_ON */
-        "3: mov x20, x0\n"
-        "  adrp x10, psci_by_hvc\n"
+        "3: adrp x10, psci_by_hvc\n"
         "  ldr x9, [x10, :lo12:psci_by_hvc]\n"
         "  movz x0, #0x0000\n"
         "  movk x0, #0x8400, lsl #16\n"
@@ -121,16 +141,14 @@ __asm__ (
         "  b 2f\n"
         "1: hvc #0\n"
         "2: isb\n"
-        "  mov x9, x20\n"
-        "  mov x0, #0\n"
-        "  br x9\n"
+        "  b secondary_cpu_plain\n"
 );
 
 __asm__ (
         ".text\n"
         ".balign 64\n"
         ".globl other_cpu_entry\n"
-        "other_cpu_entry:\n"                    /* x0 = &other_cpu_start; MMU and caches are off */
+        "other_cpu_entry:\n"                    /* MMU and caches are off; x0 is not to be trusted (secondary_cpu_plain) */
         "  msr daifset, #0xf\n"
         /* no instruction or translation of the run before: the core may have kept them through its CPU_OFF */
         "  ic iallu\n"
@@ -161,6 +179,8 @@ __asm__ (
          * one). secondary_cpu_entry does the same for the kernel's other cores.
          */
         "  .arch_extension pauth\n"
+        "  adrp x0, other_cpu_start\n"
+        "  add  x0, x0, :lo12:other_cpu_start\n"
         "  ldr x11, [x0, #16]\n"               /* probe_keys_pa: physical pac_std_keys */
         "  movz x15, #0x3514\n"
         "  movk x15, #0x809a, lsl #16\n"

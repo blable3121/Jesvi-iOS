@@ -6,7 +6,7 @@
  * (PSCI): CPU_ON starts a core at an address of the caller's choice, CPU_OFF
  * stops the calling core for good. The address we give is the kernel's own
  * reset vector (LowResetVectorBase in start.s), so that a new core takes the
- * path Apple's cores take: it finds its cpu data by its MPIDR, turns the MMU
+ * path Apple's cores take: it finds its cpu data by its number, turns the MMU
  * on and comes out in arm_init_cpu(). The calls are made with SMC or, under
  * a hypervisor that implements them itself, with HVC; the boot loader says
  * which (/chosen/psci-method).
@@ -82,11 +82,14 @@ uint32_t psci_smp_hvc;
 
 /*
  * hakios: where the loader wants the other cores started (/chosen/hakios,secondary-entry), 0 if
- * nowhere in particular. Its code puts the pointer-authentication keys in place first -- under
- * Qualcomm's hypervisor the kernel's own writes to those registers do not take -- and goes on to the
- * address given as the CPU_ON context, the kernel's reset vector.
+ * nowhere in particular, and the two words it reads there (hakios,secondary-slot): the kernel's reset
+ * vector and the number the kernel knows the core by, which the core brings along in x0. Samsung's
+ * firmware takes only a start address below 4 GB and does not pass the CPU_ON context on; and under
+ * Qualcomm's hypervisor the pointer-authentication keys have to be in place before the kernel.
+ * (Cores are started one at a time: one slot is enough.)
  */
 static uint64_t psci_smp_loader_entry;
+static uint64_t psci_smp_loader_slot;           /* its physical address */
 
 /*
  * Left by a core that took an exception between its first instruction and the kernel's vectors
@@ -94,7 +97,7 @@ static uint64_t psci_smp_loader_entry;
  * cache line to itself so that looking at memory does not disturb anything else.
  */
 struct psci_smp_start_fault {
-	uint64_t valid, mpidr, esr, elr, far, lr, sp, unused;
+	uint64_t valid, mpidr, esr, elr, far, lr, sp, phys_id;
 } psci_smp_start_fault __attribute__((aligned(64)));
 _Static_assert(sizeof(struct psci_smp_start_fault) == 64, "one cache line");
 
@@ -170,6 +173,13 @@ psci_smp_init(void)
 
 		if (found && size == sizeof(uint64_t)) {
 			memcpy(&psci_smp_loader_entry, prop, sizeof(psci_smp_loader_entry));
+		}
+		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
+		    SecureDTGetProperty(chosen, "hakios,secondary-slot", &prop, &size) == kSuccess && size == sizeof(uint64_t)) {
+			memcpy(&psci_smp_loader_slot, prop, sizeof(psci_smp_loader_slot));
+		}
+		if (psci_smp_loader_slot == 0) {
+			psci_smp_loader_entry = 0;      /* (a loader of before the slot: straight into the kernel) */
 		}
 		snprintf(line, sizeof(line), "hakios: psci_smp_init: secondary-entry %s, size %u, 0x%llx\n",
 		    found ? "found" : "not found", found ? size : 0, psci_smp_loader_entry);
@@ -267,10 +277,18 @@ psci_smp_start_cpu(int cpu)
 		loader_log_line(line);
 	}
 	if (psci_smp_loader_entry != 0) {
-		status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry, entry);
-	} else {
-		status = psci_call(PSCI_CPU_ON, phys_id, entry, 0);
+		static volatile uint64_t *slot;
+
+		if (slot == NULL) {
+			slot = (volatile uint64_t *)(ml_io_map(trunc_page(psci_smp_loader_slot), PAGE_SIZE) +
+			    (psci_smp_loader_slot & PAGE_MASK));
+		}
+		slot[0] = entry;
+		slot[1] = phys_id;
+		__builtin_arm_dsb(DSB_SY);
 	}
+	/* (the context is the core's number, as in the slot: the reset vector looks for its cpu data by it) */
+	status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry != 0 ? psci_smp_loader_entry : entry, phys_id);
 	if (status != 0) {
 		os_atomic_andnot(&psci_smp_started, 1u << cpu, relaxed);
 		os_atomic_store(&psci_smp_cpu_stage[cpu], 0, release);
@@ -288,10 +306,10 @@ psci_smp_start_cpu(int cpu)
 		/* memory, not this processor's copy of it */
 		FlushPoC_DcacheRegion((vm_offset_t)&psci_smp_start_fault, sizeof(psci_smp_start_fault));
 		/*
-		 * ... and the note of this core, by its MPIDR (Aff2 to Aff0, as the reset vector compares them): one
-		 * whose start was given up on earlier can take its exception only now, while this one is waited for.
+		 * ... and the note of this core, by its number: one whose start was given up on earlier can take
+		 * its exception only now, while this one is waited for.
 		 */
-		faulted = psci_smp_start_fault.valid != 0 && (psci_smp_start_fault.mpidr & 0xFFFFFF) == (phys_id & 0xFFFFFF);
+		faulted = psci_smp_start_fault.valid != 0 && (uint32_t)psci_smp_start_fault.phys_id == phys_id;
 		if (faulted) {
 			break;
 		}

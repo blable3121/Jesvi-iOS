@@ -3,6 +3,7 @@
  * its boot argument, described where it is read. Nothing here touches a device.
  */
 #include <kern/clock.h>
+#include <kern/cpu_number.h>
 #include <kern/thread.h>
 #include <os/atomic_private.h>
 #include <libkern/libkern.h>
@@ -63,8 +64,8 @@ memory_bench(void)
 		absolutetime_to_nanoseconds(mach_absolute_time() - began, &t);
 		ns[2] += t;
 	}
-	tell("membench: on core %llu: writing %llu MB/s, reading %llu MB/s, copying %llu MB/s\n",
-	    (__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 0xff, 4ull * (size >> 20) * 1000000000ull / ns[0],
+	tell("membench: on core %u: writing %llu MB/s, reading %llu MB/s, copying %llu MB/s\n",
+	    (uint32_t)cpu_number(), 4ull * (size >> 20) * 1000000000ull / ns[0],
 	    4ull * (size >> 20) * 1000000000ull / ns[1], 4ull * (size >> 20) * 1000000000ull / ns[2]);
 	kmem_free(kernel_map, a, size);
 	kmem_free(kernel_map, b, size);
@@ -104,7 +105,7 @@ bench_thread(void *arg, wait_result_t wr __unused)
 	os_atomic_inc(&bench.ready, relaxed);
 	while (!os_atomic_load(&bench.go, acquire)) {
 	}
-	bench.core[index] = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 0xff;
+	bench.core[index] = (uint32_t)cpu_number();
 	for (int round = 0; round < 4; round++) {
 		uint64_t began, t;
 
@@ -168,7 +169,7 @@ bench_all(void *arg __unused, wait_result_t wr __unused)
 /*
  * Boot-arg cpuload=MS: every MS milliseconds, how busy each of our cores was meanwhile, in
  * percent, to the loader's log (tools/frames.py shows it per gesture):
- *   tl: u at US 7:NN 6:NN ... 1:NN      the core's number (as in its MPIDR), then its share
+ *   tl: u at US 7:NN 6:NN ... 1:NN      the core's number, then its share
  * of the time it was not idle (interrupts included).
  */
 static uint32_t load_every_ms;
@@ -197,7 +198,7 @@ load_thread(void *arg __unused, wait_result_t wr __unused)
 			busy = (now - then) > (idle - idle_before[i]) ? (now - then) - (idle - idle_before[i]) : 0;
 			idle_before[i] = idle;
 			if (at < (int)sizeof(line) - 12) {
-				at += snprintf(line + at, sizeof(line) - at, " %u:%llu", (topology->cpus[i].phys_id >> 8) & 0xff,
+				at += snprintf(line + at, sizeof(line) - at, " %u:%llu", topology->cpus[i].cpu_id,
 				    100 * busy / (now - then));
 			}
 		}
