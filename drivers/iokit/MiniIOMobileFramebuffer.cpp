@@ -33,6 +33,7 @@
 
 extern "C" {
 #include <console/video_console.h>
+#include "../../bsd/dev/board/kconfig.h" /* CONFIG_MALI_G77 */
 #include "../../bsd/dev/board/board.h"   /* (the board's table: flipping's pipe, control path and reservation) */
 extern struct vc_info vinfo;            /* the boot framebuffer, as the text console knows it */
 }
