@@ -1,0 +1,711 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1935,7 +1935,19 @@
+   # dependencies (such as vk-runtime) linking to it
+   dep_libdrm = null_dep
+ endif
+-if dep_libdrm.found()
++if host_machine.system() == 'darwin' and (with_gallium_panfrost or with_panfrost_vk)
++  # Starbite (iOS): no DRM on this system. Panfrost's requests go to the
++  # kernel's StarbiteMali user client through a stand-in for libdrm
++  # (src/starbite-drm, copied in by tools/ios27/mesa-ios/mk-mesa-ios.sh).
++  dep_libdrm = declare_dependency(
++    include_directories : include_directories('src/starbite-drm'),
++    link_args : ['-framework', 'IOKit', '-framework', 'CoreFoundation'],
++  )
++  if with_panfrost_vk
++    # (Vulkan's runtime and PanVK need libdrm's devices and sync objects: in the stand-in too)
++    pre_args += '-DHAVE_LIBDRM'
++  endif
++elif dep_libdrm.found()
+   pre_args += '-DHAVE_LIBDRM'
+   if with_dri_platform == 'drm' and with_dri
+     with_gallium_drisw_kms = true
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -343,10 +343,13 @@
+    if (!bo->ptr.cpu)
+       return;
+ 
++#ifndef __APPLE__
++   /* (Starbite: the kernel's mapping lives until GEM_CLOSE) */
+    if (os_munmap((void *)(uintptr_t)bo->ptr.cpu, panfrost_bo_size(bo))) {
+       mesa_loge("munmap failed: %s", strerror(errno));
+       abort();
+    }
++#endif
+ 
+    bo->ptr.cpu = NULL;
+ }
+--- a/src/gallium/drivers/panfrost/pan_device.c
++++ b/src/gallium/drivers/panfrost/pan_device.c
+@@ -99,7 +99,13 @@
+ 
+    if (dev->arch < 10) {
+       dev->tiler_heap = panfrost_bo_create(
++#ifdef __APPLE__
++         /* Starbite: no GPU page faults, so the kernel commits heap
++          * buffers in full; 32 MiB of wired memory, not 128. */
++         dev, 32 * 1024 * 1024, PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap");
++#else
+          dev, 128 * 1024 * 1024, PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap");
++#endif
+       if (!dev->tiler_heap)
+          goto err_free_kmod_dev;
+    }
+--- a/src/panfrost/lib/kmod/meson.build
++++ b/src/panfrost/lib/kmod/meson.build
+@@ -6,6 +6,9 @@
+   'panfrost_kmod.c',
+   'panthor_kmod.c',
+ )
++if host_machine.system() == 'darwin'
++  libpankmod_lib_files += files('../../../starbite-drm/starbite_drm.c', '../../../starbite-drm/starbite_diag.c')
++endif
+ 
+ libpankmod_lib = static_library(
+   'pankmod_lib',
+--- a/src/panfrost/lib/kmod/pan_kmod.c
++++ b/src/panfrost/lib/kmod/pan_kmod.c
+@@ -144,8 +144,38 @@
+       bo->dev->ops->bo_free(bo);
+    }
+ 
++   simple_mtx_unlock(&dev->handle_to_bo.lock);
++}
++
++#ifdef __APPLE__
++/* Starbite: user memory (16 KiB aligned, whole pages) given to the GPU by StarbiteMali's
++ * IMPORT_HOST, for VK_EXT_external_memory_host; the caller keeps its own mapping. */
++struct pan_kmod_bo *
++pan_kmod_bo_import_host(struct pan_kmod_dev *dev, void *addr, uint64_t size)
++{
++   struct pan_kmod_bo *bo = NULL;
++   uint32_t handle;
++
++   if (starbite_drm_import_host(dev->fd, addr, size, &handle))
++      return NULL;
++
++   simple_mtx_lock(&dev->handle_to_bo.lock);
++   struct pan_kmod_bo **slot =
++      util_sparse_array_get(&dev->handle_to_bo.array, handle);
++   if (slot && !*slot) {
++      bo = dev->ops->bo_import(dev, handle, size);
++      if (bo) {
++         bo->flags |= PAN_KMOD_BO_FLAG_WB_MMAP;
++         *slot = bo;
++      }
++   }
+    simple_mtx_unlock(&dev->handle_to_bo.lock);
++
++   if (!bo)
++      drmCloseBufferHandle(dev->fd, handle);
++   return bo;
+ }
++#endif
+ 
+ struct pan_kmod_bo *
+ pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
+@@ -169,7 +199,13 @@
+ 
+       p_atomic_inc(&bo->refcnt);
+    } else {
++#ifdef __APPLE__
++      /* Starbite: the "dma-buf" is an IOSurface ID (src/starbite-drm). */
++      struct starbite_drm_surface surface = { .surface = (uint32_t)fd };
++      size_t size = starbite_drm_surface(dev->fd, &surface) ? 0 : surface.size;
++#else
+       size_t size = lseek(fd, 0, SEEK_END);
++#endif
+       if (size == 0 || size == (size_t)-1) {
+          mesa_loge("invalid dmabuf size");
+          goto err_close_handle;
+--- a/src/panfrost/lib/kmod/pan_kmod.h
++++ b/src/panfrost/lib/kmod/pan_kmod.h
+@@ -697,6 +697,10 @@
+    return bo->user_priv;
+ }
+ 
++#ifdef __APPLE__
++struct pan_kmod_bo *pan_kmod_bo_import_host(struct pan_kmod_dev *dev,
++                                            void *addr, uint64_t size);
++#endif
+ struct pan_kmod_bo *pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd);
+ 
+ static inline int
+@@ -761,8 +765,16 @@
+    if (mmap_offset < 0)
+       return MAP_FAILED;
+ 
++#ifdef __APPLE__
++   /* Starbite: the kernel mapped the buffer into this process when asked
++    * for its mmap offset, which is the address (src/starbite-drm). */
++   (void)prot;
++   (void)flags;
++   host_addr = (void *)(uintptr_t)mmap_offset;
++#else
+    host_addr =
+       os_mmap(host_addr, bo->size, prot, flags, bo->dev->fd, mmap_offset);
++#endif
+    if (host_addr == MAP_FAILED)
+       mesa_loge("mmap(..., size=%" PRIu64 ", prot=%d, flags=0x%x) failed: %s",
+                 bo->size, prot, flags, strerror(errno));
+@@ -770,6 +782,21 @@
+    return host_addr;
+ }
+ 
++/* Undo pan_kmod_bo_mmap(). Starbite (iOS): the mapping is the kernel's (StarbiteMali makes it at
++ * the first mmap-offset query and drops it when the buffer is closed; asking again gives the same
++ * address), so there is nothing to unmap here: munmap() of it is an EXC_GUARD kill. */
++static inline int
++pan_kmod_bo_munmap(void *host_addr, size_t size)
++{
++#ifdef __APPLE__
++   (void)host_addr;
++   (void)size;
++   return 0;
++#else
++   return os_munmap(host_addr, size);
++#endif
++}
++
+ static inline bool
+ pan_kmod_can_sync_bo_map_from_userland(struct pan_kmod_dev *dev)
+ {
+@@ -1030,7 +1057,7 @@
+ static inline struct pan_kmod_perf_session *
+ pan_kmod_perf_create(struct pan_kmod_dev *dev)
+ {
+-   return dev->ops->perf_create(dev);
++   return dev->ops->perf_create ? dev->ops->perf_create(dev) : NULL;
+ }
+ 
+ static inline int
+--- a/src/panfrost/lib/kmod/panfrost_kmod.c
++++ b/src/panfrost/lib/kmod/panfrost_kmod.c
+@@ -9,8 +9,10 @@
+ #include <pthread.h>
+ #include <string.h>
+ #include <xf86drm.h>
++#ifndef __APPLE__
+ #include <sys/eventfd.h>
+ #include <sys/timerfd.h>
++#endif
+ 
+ #include "util/hash_table.h"
+ #include "util/macros.h"
+@@ -654,6 +656,7 @@
+       mesa_loge("DRM_IOCTL_PANFROST_SET_LABEL_BO failed (err=%d)", errno);
+ }
+ 
++#ifndef __APPLE__ /* Starbite (iOS): no perf counters (eventfd, timerfd) */
+ static uint32_t
+ panthor_kmod_perf_hw_sample_size(struct pan_kmod_dev *dev)
+ {
+@@ -966,6 +969,8 @@
+    pthread_mutex_unlock(&panfrost_session->lock);
+ }
+ 
++#endif
++
+ const struct pan_kmod_ops panfrost_kmod_ops = {
+    .dev_create = panfrost_kmod_dev_create,
+    .dev_destroy = panfrost_kmod_dev_destroy,
+@@ -983,9 +988,11 @@
+    .vm_bind = panfrost_kmod_vm_bind,
+    .query_timestamp = panfrost_kmod_query_timestamp,
+    .bo_set_label = panfrost_kmod_bo_label,
++#ifndef __APPLE__
+    .perf_create = panfrost_kmod_perf_create,
+    .perf_destroy = panfrost_kmod_perf_destroy,
+    .perf_enable = panfrost_kmod_perf_enable,
+    .perf_disable = panfrost_kmod_perf_disable,
+    .perf_dump = panfrost_kmod_perf_dump,
++#endif
+ };
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -65,6 +65,29 @@
+    return VK_SUCCESS;
+ }
+ 
++#ifdef __APPLE__
++/* Starbite: StarbiteMali runs one job chain at a time, system-wide, and a submit returns when its
++ * chain is done, so no two batches use their TLS at once: every batch of the device shares one
++ * stack buffer. One per batch (2.6 MiB each on the G72 MP18) piled up in the command pools, 300 MiB
++ * in backboardd alone. A batch needing more than the shared buffer gets its own, as upstream. */
++#define PANVK_SHARED_TLS_SIZE (8u << 20)
++
++static uint64_t
++shared_tls(struct panvk_device *dev, unsigned size)
++{
++   if (size > PANVK_SHARED_TLS_SIZE)
++      return 0;
++   simple_mtx_lock(&dev->shared_tls_lock);
++   if (!dev->shared_tls)
++      panvk_priv_bo_create(dev, PANVK_SHARED_TLS_SIZE,
++                           panvk_device_adjust_bo_flags(dev, PAN_KMOD_BO_FLAG_NO_MMAP),
++                           VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &dev->shared_tls);
++   uint64_t va = dev->shared_tls ? dev->shared_tls->addr.dev : 0;
++   simple_mtx_unlock(&dev->shared_tls_lock);
++   return va;
++}
++#endif
++
+ void
+ panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf)
+ {
+@@ -112,6 +135,10 @@
+ 
+       unsigned size = pan_get_total_stack_size(batch->tlsinfo.tls.size,
+                                                thread_tls_alloc, core_id_range);
++#ifdef __APPLE__
++      batch->tlsinfo.tls.ptr = shared_tls(dev, size);
++      if (!batch->tlsinfo.tls.ptr)
++#endif
+       batch->tlsinfo.tls.ptr =
+          panvk_cmd_alloc_dev_mem(cmdbuf, tls, size, 4096).gpu;
+    }
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -301,10 +301,15 @@
+                ? PAN_EARLYZS_ZS_TILEBUF_READ_NO_OPT
+                : PAN_EARLYZS_ZS_TILEBUF_NOT_READ;
+ 
++         /* a rasterization-order read of a color attachment: no FPK, as on v10 */
++         bool roa_color =
++            cmdbuf->vk.dynamic_graphics_state.rasterization_order_access &
++            VK_IMAGE_ASPECT_COLOR_BIT;
++
+          cfg.properties.allow_forward_pixel_to_kill =
+             fs_info->fs.can_fpk && !(rt_mask & ~rt_written) &&
+             !(rt_read & rt_written) && !alpha_to_coverage &&
+-            !binfo->any_dest_read;
++            !binfo->any_dest_read && !roa_color;
+ 
+          bool writes_zs = writes_z || writes_s;
+          bool zs_always_passes = ds_test_always_passes(cmdbuf);
+--- a/src/panfrost/vulkan/meson.build
++++ b/src/panfrost/vulkan/meson.build
+@@ -233,7 +233,10 @@
+     idep_mesautil,
+   ],
+   c_args : [no_override_init_args, panvk_flags, soong_compat_c_args],
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
++  # (Starbite, iOS: the entrypoint tables point at weak declarations of every entrypoint, which
++  # ELF leaves NULL when undefined; Mach-O's linker wants to be told)
++  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id] +
++    (host_machine.system() == 'darwin' ? ['-Wl,-undefined,dynamic_lookup'] : []),
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+ )
+--- a/src/panfrost/vulkan/panvk_device.h
++++ b/src/panfrost/vulkan/panvk_device.h
+@@ -8,6 +8,7 @@
+ 
+ #include <stdint.h>
+ 
++#include "util/simple_mtx.h"
+ #include "vk_debug_utils.h"
+ #include "vk_device.h"
+ #include "vk_meta.h"
+@@ -36,7 +37,13 @@
+  * and 18 attributes per vertex (16 user attributes, 2 specials)
+  */
+ 
++#ifdef __APPLE__
++/* Starbite: StarbiteMali wires an alloc-on-fault buffer in full: 2 million vertices made it 137 MiB
++ * in each Metal process; a quarter million (17 MiB) covers the UI's indexed draws. */
++#define PANVK_JM_MAX_VERTICES_INDIRECT                (250000)
++#else
+ #define PANVK_JM_MAX_VERTICES_INDIRECT                (2000000)
++#endif
+ #define PANVK_JM_MAX_PER_VTX_ATTRIBUTES_INDIRECT_SIZE (18 * 4)
+ 
+ struct panvk_precomp_cache;
+@@ -69,6 +76,11 @@
+    struct panvk_priv_bo *tiler_heap;
+    struct panvk_priv_bo *indirect_varying_buffer;
+    struct panvk_priv_bo *sample_positions;
++#ifdef __APPLE__
++   /* Starbite: one TLS (stack) buffer for every batch, see panvk_vX_cmd_buffer.c */
++   struct panvk_priv_bo *shared_tls;
++   simple_mtx_t shared_tls_lock;
++#endif
+ 
+    struct {
+       struct panvk_priv_bo *handlers_bo;
+--- a/src/panfrost/vulkan/panvk_device_memory.c
++++ b/src/panfrost/vulkan/panvk_device_memory.c
+@@ -105,6 +105,17 @@
+    if (fd_info && !fd_info->handleType)
+       fd_info = NULL;
+ 
++#ifdef __APPLE__
++   /* Starbite: VK_EXT_external_memory_host (vk_device_memory_create took the pointer). */
++   if (!fd_info && mem->vk.host_ptr) {
++      mem->bo = pan_kmod_bo_import_host(device->kmod.dev, mem->vk.host_ptr,
++                                        pAllocateInfo->allocationSize);
++      if (!mem->bo) {
++         result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++         goto err_destroy_mem;
++      }
++   } else
++#endif
+    if (fd_info) {
+       assert(
+          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+@@ -269,11 +280,11 @@
+                             pan_kmod_bo_size(mem->bo));
+ 
+       if (mem->debug.host_mapping)
+-         os_munmap(mem->debug.host_mapping, pan_kmod_bo_size(mem->bo));
++         pan_kmod_bo_munmap(mem->debug.host_mapping, pan_kmod_bo_size(mem->bo));
+    }
+ 
+    if (mem->addr.host) {
+-      ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
++      ASSERTED int ret = pan_kmod_bo_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+ 
+@@ -360,7 +371,7 @@
+       map_flags |= MAP_FIXED;
+    }
+ 
+-   void *addr =
++   void *addr = mem->vk.host_ptr ? mem->vk.host_ptr :
+       pan_kmod_bo_mmap(mem->bo, PROT_READ | PROT_WRITE, map_flags, host_addr);
+    if (addr == MAP_FAILED)
+       return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+@@ -388,7 +399,7 @@
+          return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+                              "Failed to reserve VA on unmap.");
+    } else {
+-      ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
++      ASSERTED int ret = pan_kmod_bo_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
+       assert(!ret);
+    }
+ 
+@@ -464,7 +475,33 @@
+    return VK_SUCCESS;
+ }
+ 
++#ifdef __APPLE__
+ VKAPI_ATTR VkResult VKAPI_CALL
++panvk_GetMemoryHostPointerPropertiesEXT(
++   VkDevice _device, VkExternalMemoryHandleTypeFlagBits handleType,
++   const void *pHostPointer,
++   VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
++{
++   VK_FROM_HANDLE(panvk_device, device, _device);
++   const struct panvk_physical_device *phys_dev =
++      to_panvk_physical_device(device->vk.physical);
++
++   if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
++       ((uintptr_t)pHostPointer & 16383))
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
++   /* Starbite: imported user memory is mapped write-back cached, coherent. */
++   pMemoryHostPointerProperties->memoryTypeBits = 0;
++   for (uint32_t i = 0; i < phys_dev->memory.type_count; i++) {
++      if (phys_dev->memory.types[i].propertyFlags &
++          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++         pMemoryHostPointerProperties->memoryTypeBits |= BITFIELD_BIT(i);
++   }
++   return VK_SUCCESS;
++}
++#endif
++
++VKAPI_ATTR VkResult VKAPI_CALL
+ panvk_GetMemoryFdPropertiesKHR(VkDevice _device,
+                                VkExternalMemoryHandleTypeFlagBits handleType,
+                                int fd,
+--- a/src/panfrost/vulkan/panvk_host_copy.c
++++ b/src/panfrost/vulkan/panvk_host_copy.c
+@@ -261,7 +261,7 @@
+       /* No need to call pan_kmod_flush_bo_map_syncs() even if we've written to
+        * the image. This will be done just before the next submit. */
+       ASSERTED int ret =
+-         os_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
++         pan_kmod_bo_munmap(plane_ptrs[i], pan_kmod_bo_size(img->planes[i].mem->bo));
+       assert(!ret);
+ 
+       /* Make sure we reset all mapping entries pointing to the same virtual
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -217,6 +217,7 @@
+    panvk_debug_init();
+    pan_trace_init();
+ 
++#ifndef __APPLE__
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(panvk_CreateInstance);
+    if (!note) {
+@@ -229,6 +230,7 @@
+       return panvk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED,
+                           "build-id too short.  It needs to be a SHA");
+    }
++#endif
+ 
+    pAllocator = pAllocator ?: vk_default_allocator();
+    instance = vk_zalloc(pAllocator, sizeof(*instance), 8,
+@@ -267,7 +269,14 @@
+    VG(VALGRIND_CREATE_MEMPOOL(instance, 0, false));
+ 
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
++#ifdef __APPLE__
++   /* Starbite (iOS): no ELF build-id in a Mach-O; the version names the build */
++   memset(instance->driver_build_sha, 0, sizeof(instance->driver_build_sha));
++   _mesa_blake3_compute("starbite-panvk-" PACKAGE_VERSION, strlen("starbite-panvk-" PACKAGE_VERSION),
++                        instance->driver_build_sha);
++#else
+    copy_build_id_to_sha1(instance->driver_build_sha, note);
++#endif
+ 
+    *pInstance = panvk_instance_to_handle(instance);
+ 
+@@ -324,6 +333,19 @@
+ PUBLIC
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
++{
++   return panvk_GetInstanceProcAddr(instance, pName);
++}
++
++#ifdef __APPLE__
++/* Starbite (iOS): no Khronos loader; metal2vulkan opens the driver as its loader, by
++ * vkGetInstanceProcAddr (as Turnip exports it). */
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetInstanceProcAddr(VkInstance instance, const char *pName);
++
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetInstanceProcAddr(VkInstance instance, const char *pName)
+ {
+    return panvk_GetInstanceProcAddr(instance, pName);
+ }
++#endif
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -1702,6 +1702,19 @@
+    VkExternalMemoryHandleTypeFlags handle_types =
+       pExternalBufferInfo->handleType;
+    VkExternalMemoryFeatureFlags features = 0;
++#ifdef __APPLE__
++   if (pExternalBufferInfo->handleType ==
++       VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) {
++      pExternalBufferProperties->externalMemoryProperties =
++         (VkExternalMemoryProperties){
++            .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
++            .exportFromImportedHandleTypes = 0,
++            .compatibleHandleTypes =
++               VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++         };
++      return;
++   }
++#endif
+    if (pExternalBufferInfo->handleType & supported_handle_types) {
+       handle_types |= supported_handle_types;
+       features |= VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
+--- a/src/panfrost/vulkan/panvk_priv_bo.c
++++ b/src/panfrost/vulkan/panvk_priv_bo.c
+@@ -99,7 +99,7 @@
+ 
+ err_munmap_bo:
+    if (priv_bo->addr.host) {
+-      ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(bo));
++      ret = pan_kmod_bo_munmap(priv_bo->addr.host, pan_kmod_bo_size(bo));
+       assert(!ret);
+    }
+ 
+@@ -159,7 +159,7 @@
+    }
+ 
+    if (priv_bo->addr.host) {
+-      ret = os_munmap(priv_bo->addr.host, pan_kmod_bo_size(priv_bo->bo));
++      ret = pan_kmod_bo_munmap(priv_bo->addr.host, pan_kmod_bo_size(priv_bo->bo));
+       assert(!ret);
+    }
+ 
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -19,6 +19,7 @@
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
++#include "util/detect_os.h"
+ #include "panvk_device.h"
+ #include "panvk_cmd_draw.h"
+ #include "panvk_entrypoints.h"
+@@ -477,6 +478,9 @@
+    }
+ 
+    panvk_device_init_mempools(device);
++#ifdef __APPLE__
++   simple_mtx_init(&device->shared_tls_lock, mtx_plain);
++#endif
+ 
+ #if PAN_ARCH >= 10
+    /* The only reason this is a heap allocation is that PANVK_SUBQUEUE_COUNT
+@@ -491,8 +495,10 @@
+ #endif
+ 
+ #if PAN_ARCH <= 9
++   /* Starbite: StarbiteMali allocates (wires) a heap BO in full, it does not grow it on faults; 128 MiB
++    * in each Metal process (backboardd, SpringBoard, ...) ran the S9 out of memory (metal3). */
+    result = panvk_priv_bo_create(
+-      device, 128 * 1024 * 1024,
++      device, (DETECT_OS_APPLE ? 32 : 128) * 1024 * 1024,
+       PAN_KMOD_BO_FLAG_NO_MMAP | PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT,
+       VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &device->tiler_heap);
+    if (result != VK_SUCCESS)
+@@ -611,6 +617,9 @@
+    panvk_priv_bo_unref(device->sample_positions);
+    panvk_priv_bo_unref(device->indirect_varying_buffer);
+    panvk_priv_bo_unref(device->tiler_heap);
++#ifdef __APPLE__
++   panvk_priv_bo_unref(device->shared_tls);
++#endif
+    panvk_device_cleanup_mempools(device);
+    vk_free(&device->vk.alloc, device->dump_region_size);
+ err_free_heaps:
+@@ -664,6 +673,10 @@
+    panvk_priv_bo_unref(device->indirect_varying_buffer);
+    panvk_priv_bo_unref(device->tiler_heap);
+    panvk_priv_bo_unref(device->sample_positions);
++#ifdef __APPLE__
++   panvk_priv_bo_unref(device->shared_tls);
++   simple_mtx_destroy(&device->shared_tls_lock);
++#endif
+    panvk_device_cleanup_mempools(device);
+    vk_free(&device->vk.alloc, device->dump_region_size);
+    pan_kmod_vm_destroy(device->kmod.vm);
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -9,7 +9,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#ifndef __APPLE__
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "git_sha1.h"
+ 
+@@ -22,6 +24,7 @@
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_draw.h"
+ #include "panvk_descriptor_set_layout.h"
++#include "util/detect_os.h"
+ #include "panvk_physical_device.h"
+ #include "panvk_wsi.h"
+ 
+@@ -164,6 +167,9 @@
+       .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_acquire_unmodified = true,
+       .EXT_external_memory_dma_buf = true,
++#ifdef __APPLE__
++      .EXT_external_memory_host = true,
++#endif
+       .EXT_global_priority = true,
+       .EXT_global_priority_query = true,
+       .EXT_graphics_pipeline_library = true,
+@@ -198,7 +204,7 @@
+       .EXT_primitive_topology_list_restart = true,
+       .EXT_provoking_vertex = true,
+       .EXT_queue_family_foreign = true,
+-      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .EXT_rasterization_order_attachment_access = PAN_ARCH >= 10 || DETECT_OS_APPLE,
+       .EXT_rgba10x6_formats = PAN_ARCH >= 11,
+       .EXT_robustness2 = PAN_ARCH >= 10,
+       .EXT_sampler_filter_minmax = PAN_ARCH >= 10,
+@@ -242,7 +248,7 @@
+       .ARM_shader_core_builtins = PAN_ARCH >= 9,
+       .ARM_shader_core_properties = has_vk1_1,
+       .ARM_scheduling_controls = PAN_ARCH >= 10,
+-      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 10,
++      .ARM_rasterization_order_attachment_access = PAN_ARCH >= 10 || DETECT_OS_APPLE,
+    };
+ }
+ 
+@@ -757,7 +763,9 @@
+ #endif
+ 
+       /* VK_EXT_rasterization_order_attachment_access */
+-      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 10,
++      /* Starbite: the tile buffer is read in rasterization order on every arch (Panfrost GL's
++       * coherent framebuffer fetch); Metal's programmable blending needs this on Bifrost v6. */
++      .rasterizationOrderColorAttachmentAccess = PAN_ARCH >= 10 || DETECT_OS_APPLE,
+       .rasterizationOrderDepthAttachmentAccess = PAN_ARCH >= 10,
+       .rasterizationOrderStencilAttachmentAccess = PAN_ARCH >= 10,
+    };
+@@ -1213,6 +1221,11 @@
+       /* VK_KHR_compute_shader_derivatives */
+       .meshAndTaskShaderDerivatives = false,
+ 
++#ifdef __APPLE__
++      /* VK_EXT_external_memory_host: whole iOS (16 KiB) pages */
++      .minImportedHostPointerAlignment = 16384,
++#endif
++
+       /* VK_KHR_robustness2 */
+       .robustStorageBufferAccessSizeAlignment = 4,
+       .robustUniformBufferAccessSizeAlignment = 16,
+--- a/src/util/cache_ops_aarch64.c
++++ b/src/util/cache_ops_aarch64.c
+@@ -29,9 +29,15 @@
+ static uint32_t
+ get_ctr_el0(void)
+ {
++#ifdef __APPLE__
++   /* Starbite (iOS): EL0 may not read CTR_EL0 (SCTLR_EL1.UCT is clear: SIGILL). The S9's
++    * cores (A55, Mongoose M3) have 64-byte lines: DminLine = CWG = log2(64 / 4) = 4. */
++   return (4u << 24) | (4u << 16);
++#else
+    uint32_t ctr_el0;
+    __asm("mrs\t%x0, ctr_el0" : "=r"(ctr_el0));
+    return ctr_el0;
++#endif
+ }
+ 
+ static uint32_t
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -105,7 +105,7 @@
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -185,7 +185,7 @@
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -77,7 +77,7 @@
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's

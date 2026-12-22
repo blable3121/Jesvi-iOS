@@ -1,0 +1,85 @@
+--- a/src/panfrost/compiler/bifrost/bi_ra.c
++++ b/src/panfrost/compiler/bifrost/bi_ra.c
+@@ -324,6 +324,20 @@
+ 
+    /* We can use a register iff it's not clobberred */
+    return ~clobbered;
++}
++
++static void
++live_list_sync(const uint8_t *live, unsigned *list, unsigned *pos, unsigned *n, unsigned node)
++{
++   if (live[node] && pos[node] == ~0u) {
++      pos[node] = *n;
++      list[(*n)++] = node;
++   } else if (!live[node] && pos[node] != ~0u) {
++      unsigned last = list[--(*n)];
++      list[pos[node]] = last;
++      pos[last] = pos[node];
++      pos[node] = ~0u;
++   }
+ }
+ 
+ static void
+@@ -332,6 +346,23 @@
+                      bool split_file, unsigned arch)
+ {
+    bool aligned_sr = arch >= 9;
++
++   /* Starbite: the nodes live at this point, as a list, so marking a write's interference costs the number of live nodes
++    * rather than the number of nodes. QuartzCore's glass fragment shaders have ~40k nodes and ~40k writes: walking every
++    * node for every write was 1.6e9 steps, most of a glass pipeline's compile and of the stall when Control Centre first
++    * opens on the phone. The list holds exactly the nodes with live[i] != 0, in no particular order (the constraints are
++    * ORed together, so the order does not change the result). */
++   unsigned *live_list = malloc(node_count * sizeof(unsigned));
++   unsigned *live_pos = malloc(node_count * sizeof(unsigned));
++   unsigned live_n = 0;
++   for (unsigned i = 0; i < node_count; ++i) {
++      live_pos[i] = ~0u;
++      if (live[i]) {
++         live_pos[i] = live_n;
++         live_list[live_n++] = i;
++      }
++   }
++
+    bi_foreach_instr_in_block_rev(block, ins) {
+       /* Mark all registers live after the instruction as
+        * interfering with the destination */
+@@ -355,7 +386,8 @@
+ 
+          l->affinity[node] &= affinity;
+ 
+-         for (unsigned i = 0; i < node_count; ++i) {
++         for (unsigned k = 0; k < live_n; ++k) {
++            unsigned i = live_list[k];
+             uint8_t r = live[i];
+ 
+             /* Nodes only interfere if they occupy
+@@ -400,17 +432,23 @@
+             BITFIELD64_MASK(16) |
+             BITFIELD64_BIT(bi_preload_reg(BI_PRELOAD_BLEND_LINK, arch));
+ 
+-         for (unsigned i = 0; i < node_count; ++i) {
+-            if (live[i])
+-               l->affinity[i] &= ~clobber;
+-         }
++         for (unsigned k = 0; k < live_n; ++k)
++            l->affinity[live_list[k]] &= ~clobber;
+       }
+ 
+       /* Update live_in */
+       preload_live = bi_postra_liveness_ins(preload_live, ins);
+       bi_liveness_ins_update_ra(live, ins);
++
++      /* keep the list to live[] != 0: only this instruction's destinations and sources changed */
++      bi_foreach_dest(ins, d)
++         live_list_sync(live, live_list, live_pos, &live_n, ins->dest[d].value);
++      bi_foreach_ssa_src(ins, s)
++         live_list_sync(live, live_list, live_pos, &live_n, ins->src[s].value);
+    }
+ 
++   free(live_list);
++   free(live_pos);
+    block->reg_live_in = preload_live;
+ }
+ 

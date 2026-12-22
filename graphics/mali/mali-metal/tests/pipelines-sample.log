@@ -1,0 +1,13 @@
+F Apple1: (sample)
+S t=1 us=2 ok=1 name=mm_fs_solid k= | QuartzCore
+R t=10 tid=1 main=1 us=900 ok=1 samples=1 topo=0 ds=0/0 label=sample.over c0=80:15:1:1:5:0:1:5:0 a0=29:0:0:16:1:1 a1=29:8:0:16:1:1 | v mm_vs_pos_uv  | f mm_fs_solid  | QuartzCore CA::OGL::MetalContext
+R t=11 tid=2 main=0 us=10 ok=1 samples=1 topo=0 ds=0/0 label=sample.over c0=80:15:1:1:5:0:1:5:0 a0=29:0:0:16:1:1 a1=29:8:0:16:1:1 | v mm_vs_pos_uv  | f mm_fs_solid  | QuartzCore another caller
+R t=12 tid=1 main=1 us=50 ok=0 samples=1 topo=0 ds=252/0 label=sample.depth c0=80:15:0:1:0:0:1:0:0 a0=29:0:0:16:1:1 a1=29:8:0:16:1:1 | v mm_vs_pos_uv  | f mm_fs_solid  | refused depth | QuartzCore
+R t=13 garbled line without its functions
+01:56:04 MTL2[382 backboardd]: native-metal: texture device fmt 43 usage 0x5 storage 2 type 2 776x24 mips 10
+01:56:04 MTL2[382 backboardd]: native-metal: texture device fmt 115 usage 0x5 storage 3 type 2 776x24 mips 10
+01:56:04 MTL2[382 backboardd]: native-metal: texture device fmt 553 (held as RGBA16Float) usage 0x5 storage 2 type 2 64x16 mips 3
+01:56:04 MTL2[382 backboardd]: native-metal: texture device fmt 55 usage 0x1 storage 0 type 0 1024x1 mips 1
+01:56:04 MTL2[382 backboardd]: native-metal: texture device fmt 73 usage 0x5 storage 2 type 2 16x16 mips 3
+02:00:33 MTL2[473 backboardd]: native-metal: texture heap fmt 80 usage 0x10005 storage 2 type 2 76x34 mips 1
+02:00:33 MTL2[473 backboardd]: native-metal: texture memory fmt 80 usage 0x5 storage 0 type 2 828x1702 mips 1

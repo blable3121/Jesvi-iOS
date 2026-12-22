@@ -1,0 +1,5 @@
+# Selectors that Metal.framework's own _MTLDevice base methods send to the device itself (self), which our device class
+# (NativeBridgeMetalDevice: _MTLDevice + NBDeviceMethods) must answer, because _MTLDevice does not. One per line:
+# selector, the build where it was seen, the base method that sends it. tests/device-selectors-test.sh checks that each one
+# is implemented in NBDeviceMethods (HotMetal2.mm's category or NativeBridgeMetalFrontend.mm).
+newIndirectArgumentBufferLayoutWithStructType: 24C69 -[_MTLDevice newArgumentEncoderWithArguments:structType:]

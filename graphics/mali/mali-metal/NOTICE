@@ -1,0 +1,48 @@
+mali-metal is MIT licensed (LICENSE).
+
+It is built against, and links, Mesa (https://gitlab.freedesktop.org/mesa/mesa, MIT): the release the PanVK bundle
+pins (26.2.6, its sha256 and its patches read from tools/ios27/metal/mk-panvk27.sh), fetched and built by
+tools/mesa-host.sh. No file of Mesa's is in this directory. What mali-metal uses of it:
+
+  src/panfrost/genxml          the Bifrost v6 descriptor packers (v6.xml and the headers generated from it), and
+                               pandecode, which the host tests decode every job chain with
+  src/panfrost/lib             the framebuffer, tiler, texture and sampler descriptor emitters (pan_desc, pan_fb,
+                               pan_texture, pan_jc, pan_pool), sample positions and the GPU model table
+  src/panfrost/compiler        the Bifrost compiler (NIR to Bifrost machine code) and its varying layout
+  src/compiler/nir             NIR and nir_builder, the built-in test shaders are written with
+  src/util                     Mesa's utility library
+
+The order of the descriptors a draw and a pass are given follows Mesa's own JM paths, read and cited at the place
+they are used: src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c and panvk_vX_cmd_buffer.c (PanVK, the driver this one
+replaces per process) and src/gallium/drivers/panfrost/pan_jm.c and pan_cmdstream.c. Where a comment reproduces
+Mesa's wording it says so. Mesa's notice, with the copyright lines of those files:
+
+  Copyright (C) 2017-2019 Alyssa Rosenzweig
+  Copyright (C) 2017-2019 Connor Abbott
+  Copyright (C) 2014-2017 Broadcom
+  Copyright (C) 2019-2025 Collabora, Ltd.
+  Copyright (C) 2026 Arm Ltd.
+  Copyright (C) 2026 NXP
+  Copyright (C) 2016 Red Hat
+  Copyright (C) 2016 Bas Nieuwenhuizen
+  Copyright (C) 2015-2017 Intel Corporation
+  and the Mesa contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice (including the next paragraph) shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+  THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+The Metal ABI it implements is the bridge's (tools/ios27/metal2/bridge/NativeMetalObjects.h, read at build time from
+that directory; the generated declarations and stubs live under out/ and are not committed). The fake GPU's address
+allocator is the kernel driver's own (drivers/gpu/mali/hakios.mali_va.h). No file of Apple's is an input to
+anything here: Metal's headers come from the SDK when the frontend is built, as for metal2vulkan.

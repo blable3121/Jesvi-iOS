@@ -1,0 +1,85 @@
+mesa26-panvk-cache-id.patch (Scion, 9 December 2026; after mesa26-panvk-ios in mk-panvk27.sh's PATCHES): PanVK's shader cache UUID
+from what the build was made of, instead of from the version alone.
+ - Before: on iOS there is no ELF build-id, so mesa26-panvk-ios.patch named the build "starbite-panvk-26.2.6": every PanVK built from
+   Mesa 26.2.6 had the same driver_build_sha, so the same VkPipelineCache UUID (blake3 of it and the GPU ID). metal2vulkan names its
+   records of the driver's pipeline data by that UUID (shader_cache/driver.rs), so a PanVK built with a changed compiler patch loaded
+   the binaries an older PanVK compiled (mesa26-panvk-fps60-diag.patch had to change the UUID by hand for exactly this reason).
+ - Now, where mk-panvk27.sh defines STARBITE_PANVK_BUILD_ID in starbite_build_id.h (PANVK_CACHE_ID=content): the build sha is blake3 of
+   the version and that ID (tools/ios27/metal/panvk-build-id.sh: Mesa's tarball, each patch in order, the meson options), and the cache
+   UUID also takes the GPU variant and the shader core mask, the two other properties of the device a compile reads into a binary
+   (pan_compile_inputs.gpu_variant; load_core_max_id_arm is inlined from shader_present). Without the define: as before, byte for byte.
+ - The DRM shim (starbite-drm) is not in the ID: it reaches a compiled binary only through the properties it reports, and those that
+   a compile reads are now in the UUID.
+
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index c117c86..2dec471 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -20,6 +20,9 @@
+ #include "vk_log.h"
+ 
+ #include "pan_trace.h"
++#ifdef __APPLE__
++#include "starbite_build_id.h" /* mk-panvk27.sh writes it at every run (empty unless PANVK_CACHE_ID=content) */
++#endif
+ 
+ #include "panvk_entrypoints.h"
+ #include "panvk_instance.h"
+@@ -272,8 +275,19 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+ #ifdef __APPLE__
+    /* Starbite (iOS): no ELF build-id in a Mach-O; the version names the build */
+    memset(instance->driver_build_sha, 0, sizeof(instance->driver_build_sha));
++#ifdef STARBITE_PANVK_BUILD_ID
++   /* Scion (mesa26-panvk-cache-id.patch): the version alone named every build of 26.2.6 alike, so a PanVK built
++    * with another compiler patch took the binaries an earlier PanVK had put in a VkPipelineCache (the shader cache
++    * UUID is this hash and the GPU's ID). With PANVK_CACHE_ID=content mk-panvk27.sh writes starbite_build_id.h: the
++    * SHA-256 of Mesa's tarball, every patch applied (in order) and the build's options, so the UUID moves exactly
++    * when the source that compiles a shader can have moved. */
++   _mesa_blake3_compute("starbite-panvk-" PACKAGE_VERSION "-" STARBITE_PANVK_BUILD_ID,
++                        strlen("starbite-panvk-" PACKAGE_VERSION "-" STARBITE_PANVK_BUILD_ID),
++                        instance->driver_build_sha);
++#else
+    _mesa_blake3_compute("starbite-panvk-" PACKAGE_VERSION, strlen("starbite-panvk-" PACKAGE_VERSION),
+                         instance->driver_build_sha);
++#endif
+ #else
+    copy_build_id_to_sha1(instance->driver_build_sha, note);
+ #endif
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 5bce3f6..f84bb9f 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -14,6 +14,9 @@
+ #include <sys/stat.h>
+ 
+ #include "util/disk_cache.h"
++#ifdef __APPLE__
++#include "starbite_build_id.h"
++#endif
+ #include "util/os_misc.h"
+ #include "util/u_atomic.h"
+ #include "git_sha1.h"
+@@ -157,6 +160,16 @@ init_shader_caches(struct panvk_physical_device *device,
+ 
+    _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_id,
+                      sizeof(device->kmod.dev->props.gpu_id));
++#ifdef STARBITE_PANVK_BUILD_ID
++   /* Scion (mesa26-panvk-cache-id.patch): what else of the device a compile reads into the binary. The shader
++    * compile inlines the highest core number (shader_present, panvk_vX_shader.c: load_core_max_id_arm) and the
++    * compiler takes the variant (pan_compile_inputs.gpu_variant); the S9's DRM shim reports both, so a shim that
++    * reported other cores would otherwise get binaries made for the old ones. */
++   _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.gpu_variant,
++                     sizeof(device->kmod.dev->props.gpu_variant));
++   _mesa_blake3_update(&blake3_ctx, &device->kmod.dev->props.shader_present,
++                     sizeof(device->kmod.dev->props.shader_present));
++#endif
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+    _mesa_blake3_final(&blake3_ctx, blake3);
+diff --git a/src/panfrost/vulkan/starbite_build_id.h b/src/panfrost/vulkan/starbite_build_id.h
+new file mode 100644
+index 0000000..4c59b63
+--- /dev/null
++++ b/src/panfrost/vulkan/starbite_build_id.h
+@@ -0,0 +1 @@
++/* Scion: written by tools/ios27/metal/mk-panvk27.sh at every run (mesa26-panvk-cache-id.patch). Empty: the cache UUID is as before. */

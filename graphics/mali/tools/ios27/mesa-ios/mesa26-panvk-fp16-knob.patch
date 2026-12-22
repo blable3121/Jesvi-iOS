@@ -1,0 +1,49 @@
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -31,6 +31,37 @@
+ #include "pan_format.h"
+ #include "pan_props.h"
+ 
++#ifdef __APPLE__
++#include <sys/sysctl.h>
++/*
++ * Scion (mesa26-panvk-fp16-knob.patch, 9 December 2026; NOT RUN ON A PHONE): bit 0x200 of the boot argument sbpv=N, which
++ * the S9's kernel shows as kern.hakios.sbpv, reports shaderFloat16 on Bifrost too (PanVK reports it from v10 on). Without
++ * it metal2vulkan rounds every `half` result it computes in `float` by OpQuantizeToF16 -- a flush-to-zero conversion pair
++ * on Bifrost, the flush a clause-header flag -- and then rounds a result below the smallest normal `half` again exactly;
++ * with it, by the device's own float-to-half conversion and back. The profile, and so metal2vulkan's shader cache keys,
++ * change with the bit: the first boot with it compiles every pipeline anew. 0 (no argument, no sysctl): as before.
++ */
++static bool
++starbite_fp16_knob(void)
++{
++   static int knob = -1;
++
++   if (knob < 0) {
++      int value = 0;
++      size_t size = sizeof(value);
++
++      knob = sysctlbyname("kern.hakios.sbpv", &value, &size, NULL, 0) == 0 && (value & 0x200) ? 1 : 0;
++   }
++   return knob == 1;
++}
++#else
++static bool
++starbite_fp16_knob(void)
++{
++   return false;
++}
++#endif
++
+ /* We reserve one ubo for push constant, one for sysvals and one per-set for the
+  * descriptor metadata  */
+ #define RESERVED_UBO_COUNT                   6
+@@ -386,7 +417,7 @@
+       .storagePushConstant8 = true,
+       .shaderBufferInt64Atomics = PAN_ARCH >= 9,
+       .shaderSharedInt64Atomics = PAN_ARCH >= 9,
+-      .shaderFloat16 = PAN_ARCH >= 10,
++      .shaderFloat16 = PAN_ARCH >= 10 || starbite_fp16_knob(),
+       .shaderInt8 = true,
+       /* In theory, update-after-bind is supported on bifrost, but the
+        * descriptor limits would be too low for the descriptorIndexing feature.
