@@ -21,7 +21,7 @@ static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
-static uint32_t apm[SRAM_BYTES / 4], khz_of[16], degrees[4], sets, wrong_first;
+static uint32_t apm[SRAM_BYTES / 4], khz_of[16], degrees[4], sets, wrong_first, cache_state[6];
 static bool deaf, refuses, sensors_off;
 static int battery = 25;
 int hakios_battery_temperature(void) { return battery; }
@@ -54,7 +54,9 @@ speeds_put(uint32_t id, const uint32_t *khz, uint32_t count, uint32_t first)
 static void
 apm_made(void)
 {
-	static const uint32_t ids[3] = { 2, CHANNEL_CLOCKS, CHANNEL_HEAT };
+	static const uint32_t ids[4] = { 2, CHANNEL_CLOCKS, CHANNEL_HEAT, CHANNEL_CACHE };
+	static const uint32_t mif[] = { 2730000, 2028000, 1352000, 1014000, 676000, 421000 };
+	static const uint32_t in[] = { 533000, 400000, 267000, 133000 };
 	static const uint32_t small[] = { 2210000, 2002000, 1950000, 1742000, 1482000, 1248000, 1066000, 949000, 897000, 715000, 442000 };
 	static const uint32_t middle[] = { 2600000, 2504000, 2106000, 1794000, 1508000, 1092000, 507000 };
 	static const uint32_t big[] = { 3016000, 2730000, 2314000, 1924000, 1690000, 1222000, 546000 };
@@ -65,13 +67,13 @@ apm_made(void)
 	apm[ABOUT / 4 + ABOUT_PLUGINS] = PLUGINS_AT;
 	apm[ABOUT / 4 + ABOUT_PLUGIN_COUNT] = 2;
 	apm[ABOUT / 4 + ABOUT_CHANNELS] = CHANNELS_AT;
-	apm[ABOUT / 4 + ABOUT_CHANNEL_COUNT] = 3;
+	apm[ABOUT / 4 + ABOUT_CHANNEL_COUNT] = 4;
 	apm[PLUGINS_AT / 4 + PLUGIN_WORDS + PLUGIN_BASE] = PLUGIN_AT | 1;
 	apm[PLUGINS_AT / 4 + PLUGIN_WORDS + PLUGIN_NAME] = NAME_AT + 4;
 	apm[PLUGINS_AT / 4 + PLUGIN_BASE] = 0x537d;
 	apm[PLUGINS_AT / 4 + PLUGIN_NAME] = NAME_AT;
 	memcpy((uint8_t *)apm + NAME_AT, names, sizeof(names));
-	for (uint32_t i = 0; i < 3; i++) {
+	for (uint32_t i = 0; i < 4; i++) {
 		uint32_t *c = &apm[CHANNELS_AT / 4 + CHANNEL_WORDS * i];
 
 		c[0] = ids[i];
@@ -88,6 +90,10 @@ apm_made(void)
 	speeds_put(MIDDLE, middle, 7, 5);
 	speeds_put(BIG, big, 7, 5);
 	speeds_put(GPU, gpu, 8, 6);
+	speeds_put(MEMORY, mif, 6, 3);
+	speeds_put(BUS, in, 4, 1);
+	khz_of[MEMORY] = 1014000;
+	khz_of[BUS] = 400000;
 	khz_of[SMALL] = 1066000;
 	khz_of[MIDDLE] = 1092000;
 	khz_of[BIG] = 1222000;
@@ -102,10 +108,10 @@ apm_made(void)
 static void
 apm_works(uint32_t id)
 {
-	const uint32_t i = id == CHANNEL_CLOCKS ? 1 : 2;
+	const uint32_t i = id == CHANNEL_CLOCKS ? 1 : id == CHANNEL_HEAT ? 2 : 3;
 	uint32_t *q = &apm[QUEUE(i) / 4];
 
-	CHECK(id == CHANNEL_CLOCKS || id == CHANNEL_HEAT, "channel %u woken", id);
+	CHECK(id == CHANNEL_CLOCKS || id == CHANNEL_HEAT || id == CHANNEL_CACHE, "channel %u woken", id);
 	while (q[0] != q[1]) {
 		uint32_t m[4], *out;
 
@@ -126,14 +132,24 @@ apm_works(uint32_t id)
 		if (id == CHANNEL_CLOCKS) {
 			const uint32_t clock = m[0] & 0xffff;
 
-			CHECK(clock == SMALL || clock == MIDDLE || clock == BIG || clock == GPU, "clock %u", clock);
+			CHECK(clock == SMALL || clock == MIDDLE || clock == BIG || clock == GPU || clock == MEMORY || clock == BUS, "clock %u", clock);
 			CHECK(m[2] == ASK_SET && m[3] == 0, "asked %u of %u", m[2], clock);
 			if (refuses) {
 				m[3] = 1;
 			} else {
 				khz_of[clock] = m[1];
 				sets++;
+				CHECK(khz_of[MEMORY] <= 2028000 || khz_of[BUS] == 533000, "the memory at %u with the bus at %u", khz_of[MEMORY], khz_of[BUS]);
 			}
+		} else if (id == CHANNEL_CACHE) {
+			const uint32_t what = m[0] & 0x3f;
+
+			CHECK(what >= CACHE_FOR && what <= CACHE_KEEPS, "the cache asked %u", what);
+			if (m[0] & CACHE_SET) {
+				CHECK(what != CACHE_ON || cache_state[CACHE_FOR] == CACHE_FOR_PROCESSORS, "on for nobody");
+				cache_state[what] = m[0] >> 6 & 0x3f;
+			}
+			m[1] = (m[0] & 0x103f) | cache_state[what] << 6;
 		} else if ((m[1] & 0xff) == HEAT_READ) {
 			m[1] = (m[1] & 0xffffff) | (sensors_off ? 0 : degrees[m[1] >> 16 & 3]) << 24;
 		} else if ((m[1] & 0xff) == HEAT_ON) {
@@ -162,7 +178,7 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 	} else {
 		bool queue = false;
 
-		for (uint32_t i = 1; i < 3; i++) {
+		for (uint32_t i = 1; i < 4; i++) {
 			const uint32_t at = (uint32_t)(a - SRAM);
 
 			queue |= at == QUEUE(i) + 4 || at == QUEUE(i) + 8 || (at >= QUEUE(i) + 0x100 && at < QUEUE(i) + 0x140);
@@ -186,7 +202,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\n");
+		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nmemory_and_cache\n");
 		return 0;
 	}
 	ready();
@@ -261,6 +277,30 @@ main(int argc, char **argv)
 		deaf = true;
 		clock_look(c, 100, false);
 		CHECK(c->now == 546000, "believed to run at what was not taken");
+	} else if (strcmp(argv[1], "memory_and_cache") == 0) {
+		speeds_of(&memory, speeds_table(), 100);
+		speeds_of(&bus, speeds_table(), 100);
+		memory_calm = memory.now;
+		bus_calm = bus.now;
+		CHECK(memory_calm == 1014000 && bus_calm == 400000, "%u %u", memory_calm, bus_calm);
+		memory_look(10, true);
+		CHECK(khz_of[MEMORY] == 2730000 && khz_of[BUS] == 533000, "moving: %u %u", khz_of[MEMORY], khz_of[BUS]);
+		for (int i = 0; i < MEMORY_STILL_LOOKS - 1; i++) {
+			memory_look(10, false);
+		}
+		CHECK(khz_of[MEMORY] == 2730000, "down too soon");
+		memory_look(10, false);
+		CHECK(khz_of[MEMORY] == 1014000 && khz_of[BUS] == 400000, "at rest: %u %u", khz_of[MEMORY], khz_of[BUS]);
+		memory_look(90, false);
+		CHECK(khz_of[MEMORY] == 2730000, "a busy core: %u", khz_of[MEMORY]);
+		limit = 40;
+		memory_look(90, true);
+		CHECK(khz_of[MEMORY] == 1014000 && khz_of[BUS] == 400000, "hot: %u %u", khz_of[MEMORY], khz_of[BUS]);
+		CHECK(cache_ask(CACHE_ON, false, 0) == 0, "off");
+		CHECK(cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS) == CACHE_FOR_PROCESSORS && cache_ask(CACHE_ON, true, 1) == 1 &&
+		    cache_state[CACHE_ON] == 1, "on: %u", cache_state[CACHE_ON]);
+		deaf = true;
+		CHECK(cache_ask(CACHE_ON, false, 0) == ~0u, "an answer from nobody");
 	} else {
 		struct clock *c = &clocks[3];
 
@@ -276,8 +316,14 @@ main(int argc, char **argv)
 		CHECK(limit == 80, "%u", limit);
 		clock_look(c, 100, true);
 		CHECK(khz_of[GPU] == 800000, "the GPU gave way before the processors: %u", khz_of[GPU]);
-		limit_by_heat(60, 41);
-		CHECK(limit == 75, "a warm battery: %u", limit);
+		limit_by_heat(80, 43);
+		CHECK(limit == 70, "a warm battery: %u", limit);
+		for (int i = 0; i < 40; i++) {
+			limit_by_heat(80, 41);
+		}
+		CHECK(limit == 80, "the chip's own, and the battery's is not a step a second: %u", limit);
+		limit_by_heat(80, 50);
+		CHECK(limit == 40, "a hot battery: %u", limit);
 		limit_by_heat(95, 30);
 		CHECK(limit == 40, "%u", limit);
 		clock_look(c, 100, true);

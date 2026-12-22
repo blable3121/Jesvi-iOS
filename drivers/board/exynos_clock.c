@@ -1,14 +1,17 @@
 /*
  * The clocks of an Exynos 990: its three groups of cores and its GPU, by their load, and lower while the chip or the
  * phone is hot (boot-arg clocks=0: left as S-Boot set them; clocks_max=PERCENT of the fastest there is, 85 by default).
+ * And what stands between all of them and their work: the memory's clock with its bus's (clocks_memory=0: left as they
+ * were), and the system cache before the memory (system_cache=0: likewise).
  *
  * The clocks and their voltages belong to a small processor of the SoC's own, the APM. It is asked through queues in its
  * SRAM -- a message of four words into a channel's queue, the queue's end moved on, a mailbox interrupt -- and answers in
  * the channel's other queue under the message's number. What a clock can run at, each speed with its voltage, stands in
  * the same SRAM, written by S-Boot from the chip's fuses. Layouts: Samsung's acpm_ipc.c, acpm_dvfs.c, fvmap.h,
- * exynos_acpm_tmu.h.
+ * exynos_acpm_tmu.h, exynos-sci.c.
  */
 #include <kern/clock.h>
+#include <kern/kalloc.h>
 #include <kern/cpu_number.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
@@ -52,14 +55,20 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/m
 
 #define CHANNEL_CLOCKS          0u
 #define CHANNEL_HEAT            9u
+#define CHANNEL_CACHE           10u
 #define ASK_SET                 0u
+#define CACHE_FOR               3u                      /* (what is asked: bits 0-5; the value, 6-11; 12: set; an error, 13-15) */
+#define CACHE_ON                4u
+#define CACHE_KEEPS             5u                      /* what it holds, while the cores sleep */
+#define CACHE_SET               (1u << 12)
+#define CACHE_FOR_PROCESSORS    2u                      /* all three groups', the way Samsung's phones run */
 #define HEAT_INIT               0x01u
 #define HEAT_READ               0x02u
 #define HEAT_ON                 0x13u
 #define NUMBER_SHIFT            16
 #define ANSWER_US               2000
 
-enum { SMALL = 2, MIDDLE = 3, BIG = 4, GPU = 10 };          /* the APM's numbers for them */
+enum { MEMORY = 0, BUS = 1, SMALL = 2, MIDDLE = 3, BIG = 4, GPU = 10 };          /* the APM's numbers for them */
 
 #define SPEEDS_MAX              40
 #define GOVERNED                4
@@ -78,6 +87,11 @@ static struct clock {
 	{ .name = "big", .id = BIG, .most_khz = 2730000, .floor_khz = 500000, .load_floor_khz = 1600000, .held_khz = 2002000 },
 	{ .name = "GPU", .id = GPU, .most_khz = 800000, .floor_khz = 150000, .load_floor_khz = 500000 },
 };
+
+/* the memory, and the bus to it: at two speeds, S-Boot's and the fastest */
+static struct clock memory = { .name = "memory", .id = MEMORY, .most_khz = 2730000, .floor_khz = 400000 };
+static struct clock bus = { .name = "bus", .id = BUS, .most_khz = 667000, .floor_khz = 100000 };
+static uint32_t memory_calm, bus_calm, memory_still;
 
 static vm_offset_t sram, mailbox;
 static LCK_GRP_DECLARE(clock_group, "exynos_clock");
@@ -323,23 +337,139 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
 }
 
 /*
- * Once a second. The chip is made for more than a hand is: from 83 degrees inside (where its maker's own kernel begins), or
- * 39 at the battery (what a hand feels), everything gets slower a step a second, and faster again under 77 and 38. A chip
- * that does not say how hot it is runs at 60 %.
+ * The memory waits for nobody: a processor that misses its caches runs no faster than it answers. As fast as it goes
+ * while the interface moves or a core is busy, as S-Boot had it after MEMORY_STILL_LOOKS of neither. The bus is raised
+ * before it and lowered after it: the fastest memory is not to run with a slow bus (the ECT's "minlock").
  */
+#define MEMORY_STILL_LOOKS      20
+static void
+memory_look(uint32_t busiest, bool moving)
+{
+	const bool fast = limit > 50 && (moving || busiest >= 70);
+	uint32_t want;
+
+	if (memory.speeds == 0 || bus.speeds == 0) {
+		return;
+	}
+	memory_still = fast ? 0 : memory_still + 1;
+	if (!fast && limit > 50 && memory_still < MEMORY_STILL_LOOKS) {
+		return;
+	}
+	want = fast ? bus.khz[bus.speeds - 1] : bus_calm;
+	if (want > bus.now && clock_set(BUS, want)) {
+		bus.now = want;
+	}
+	want = fast ? memory.khz[memory.speeds - 1] : memory_calm;
+	if (want != memory.now && (!fast || bus.now == bus.khz[bus.speeds - 1]) && clock_set(MEMORY, want)) {
+		memory.now = want;
+	}
+	if (!fast && memory.now == memory_calm && bus.now != bus_calm && clock_set(BUS, bus_calm)) {
+		bus.now = bus_calm;
+	}
+}
+
+/* The system cache asked, or told: its value; ~0: no answer, or not that. */
+static uint32_t
+cache_ask(uint32_t what, bool set, uint32_t value)
+{
+	uint32_t m[4] = { what | value << 6 | (set ? CACHE_SET : 0), 0, 0, 0 };
+
+	return ask(CHANNEL_CACHE, m) && (m[1] >> 13 & 7) == 0 ? m[1] >> 6 & 0x3f : ~0u;
+}
+
+/*
+ * Once a second. The chip is made for more than a hand is: from 83 degrees inside (where its maker's own kernel begins)
+ * everything gets slower a step a second, and faster again under 77. The battery (what a hand feels) takes minutes to
+ * change, so what it leaves is by where it is, not a step for every second it is there: all until 40 degrees, a tenth
+ * less for each one more. A chip that does not say how hot it is runs at 60 %.
+ */
+static uint32_t limit_chip = 100;
 static void
 limit_by_heat(uint32_t chip, int battery)
 {
+	const uint32_t by_battery = battery <= 40 ? 100 : battery >= 46 ? 40 : 100 - 10 * (uint32_t)(battery - 40);
+
 	if (chip == 0) {
-		limit = 60;
+		limit_chip = 60;
 	} else if (chip >= 93) {
-		limit = 40;
-	} else if (chip >= 83 || battery >= 39) {
-		limit = limit > 45 ? limit - 5 : 40;
-	} else if (chip < 77 && battery < 38 && limit < 100) {
-		limit += 5;
+		limit_chip = 40;
+	} else if (chip >= 83) {
+		limit_chip = limit_chip > 45 ? limit_chip - 5 : 40;
+	} else if (chip < 77 && limit_chip < 100) {
+		limit_chip += 5;
+	}
+	limit = MIN(limit_chip, by_battery);
+}
+
+#ifndef HAKIOS_MMIO_TEST
+/*
+ * Boot-arg clocks_measure=1 (a test): what a load takes that finds nothing in a cache -- each one's address is what the
+ * one before it loaded, all over 32 MB -- and what a copy moves, at each of the memory's speeds, the system cache off and on.
+ */
+#define MEASURED_BYTES          (32u << 20)
+static void
+memory_measure(const char *when)
+{
+	static uint32_t *lines;
+	const uint32_t count = MEASURED_BYTES / 64;
+	uint64_t ns, best = ~0ull, copied = ~0ull;
+	uint32_t at = 0, cpu = 0;
+
+	if (lines == NULL) {
+		lines = kalloc_data(MEASURED_BYTES + (8u << 20), Z_WAITOK);       /* (and room for the copy) */
+		if (lines == NULL) {
+			return;
+		}
+		for (uint32_t i = 0; i < count; i++) {
+			lines[i * 16] = (i * 0xece66du + 0x2b) & (count - 1);
+		}
+	}
+	for (uint32_t t = 0; t < 4; t++) {
+		const boolean_t were = ml_set_interrupts_enabled(FALSE);
+		uint64_t began = mach_absolute_time();
+
+		for (uint32_t i = 0; i < 8192; i++) {
+			at = ((volatile uint32_t *)lines)[at * 16];
+		}
+		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+		cpu = (uint32_t)cpu_number();
+		ml_set_interrupts_enabled(were);
+		best = MIN(best, ns);
+		began = mach_absolute_time();
+		(void)memcpy(lines + MEASURED_BYTES / 4, lines, 8u << 20);
+		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+		copied = MIN(copied, ns);
+	}
+	hakios_say("clocks: %s: memory %u MHz, bus %u: a load %llu ns, a copy %llu MB/s (core %u)\n", when, memory.now / 1000, bus.now / 1000,
+	    best / 8192, (8ull << 20) * 1000 / copied, cpu);
+}
+
+static void
+memory_measure_all(void)
+{
+	for (uint32_t i = 0; i < 3; i++) {
+		(void)clock_set(clocks[i].id, clocks[i].khz[clocks[i].speeds - 1]);
+	}
+	memory_measure("as S-Boot left it");
+	(void)cache_ask(CACHE_ON, true, 0);
+	memory_measure("system cache off");
+	(void)cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS);
+	(void)cache_ask(CACHE_ON, true, 1);
+	memory_measure("system cache on");
+	if (clock_set(BUS, bus.khz[bus.speeds - 1])) {
+		bus.now = bus.khz[bus.speeds - 1];
+	}
+	for (uint32_t i = 0; i < memory.speeds; i++) {
+		if (memory.khz[i] >= 1000000 && clock_set(MEMORY, memory.khz[i])) {
+			memory.now = memory.khz[i];
+			memory_measure("system cache on");
+		}
+	}
+	for (uint32_t i = 0; i < 3; i++) {
+		(void)clock_set(clocks[i].id, clocks[i].now);
 	}
 }
+#endif
 
 /* The interface moves: a touch, a frame begun or shown (cpufreq.c's hakios_cpufreq_hint()). The first after a rest is seen
  * to at once: at the end of a calm look, up to LOOK_CALM_MS later, the first two pictures were late. */
@@ -367,7 +497,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 	nanoseconds_to_absolutetime(10 * NSEC_PER_SEC, &ten);
 	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &while_moving);
 	while (governing) {
-		uint32_t busy_of[32] = { 0 };
+		uint32_t busy_of[32] = { 0 }, busiest = 0;
 		uint64_t now, hint = os_atomic_load(&moved_at, relaxed);
 
 		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
@@ -382,6 +512,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			if (ml_cpu_idle_time((int)i, &idle) && now > then) {
 				idle_before[i] = idle;
 				busy_of[i] = now - then > idle - was ? (uint32_t)(100 * (now - then - (idle - was)) / (now - then)) : 0;
+				busiest = MAX(busiest, busy_of[i]);
 			}
 		}
 		then = now;
@@ -406,13 +537,14 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			/* (the GPU: as fast as it may while something is drawn, its slowest when nothing is) */
 			clock_look(c, c->id == GPU ? (moving ? 100 : 0) : busy, moving);
 		}
+		memory_look(busiest, moving);
 		if (now - said >= ten) {
 			uint32_t cpu, measured = core_measured(&cpu);
 
 			said = now;
-			hakios_say("clocks: small %u, middle %u, big %u, GPU %u MHz (core %u measured: %u); %u degrees, %u at most since the "
+			hakios_say("clocks: small %u, middle %u, big %u, GPU %u, memory %u MHz (core %u measured: %u); %u degrees, %u at most since the "
 			    "last line, battery %d; %u %% allowed\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
-			    cpu, measured, chip, most_chip, hakios_battery_temperature(), limit);
+			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit);
 			most_chip = chip;
 		}
 	}
@@ -430,7 +562,7 @@ hakios_exynos_clock_init(void)
 {
 	const struct hakios_board *board = hakios_board();
 	const ml_topology_info_t *topology = ml_get_topology_info();
-	uint32_t on = 1, percent = 85, table, m[4] = { 0, HEAT_INIT, 0, 0 };
+	uint32_t on = 1, percent = 85, with_memory = 1, with_cache = 1, table, m[4] = { 0, HEAT_INIT, 0, 0 };
 	thread_t thread;
 
 	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
@@ -440,6 +572,8 @@ hakios_exynos_clock_init(void)
 	PE_parse_boot_argn("clocks_max", &percent, sizeof(percent));
 	PE_parse_boot_argn("clocks_moving", &moving_floor, sizeof(moving_floor));
 	moving_floor = MIN(moving_floor, 100u);
+	PE_parse_boot_argn("clocks_memory", &with_memory, sizeof(with_memory));
+	PE_parse_boot_argn("system_cache", &with_cache, sizeof(with_cache));
 	percent = MAX(MIN(percent, 100u), 30u);
 	sram = ml_io_map(SRAM, SRAM_BYTES);
 	mailbox = ml_io_map(MAILBOX, 0x1000);
@@ -479,8 +613,35 @@ hakios_exynos_clock_init(void)
 		hakios_say("clocks: %s: %u MHz from the start, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
 		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
 	}
+	for (uint32_t i = 0; i < 2; i++) {
+		struct clock *c = i == 0 ? &memory : &bus;
+
+		speeds_of(c, table, 100);
+		hakios_say("clocks: %s: %u MHz from the start, %u speeds from %u to %u\n", c->name, c->now / 1000, c->speeds,
+		    c->speeds ? c->khz[0] / 1000 : 0, c->speeds ? c->khz[c->speeds - 1] / 1000 : 0);
+	}
+	memory_calm = memory.now;
+	bus_calm = bus.now;
+	hakios_say("clocks: the system cache: %s, for %d\n", cache_ask(CACHE_ON, false, 0) == 1 ? "on" : "off", (int)cache_ask(CACHE_FOR, false, 0));
 	if (on == 0) {
 		return;
+	}
+#ifndef HAKIOS_MMIO_TEST
+	{
+		uint32_t measure = 0;
+
+		if (PE_parse_boot_argn("clocks_measure", &measure, sizeof(measure)) && measure != 0) {
+			memory_measure_all();
+		}
+	}
+#endif
+	if (with_cache != 0) {
+		(void)cache_ask(CACHE_KEEPS, true, 1);
+		(void)cache_ask(CACHE_FOR, true, CACHE_FOR_PROCESSORS);
+		hakios_say("clocks: the system cache %s\n", cache_ask(CACHE_ON, true, 1) != ~0u ? "switched on" : "does not answer");
+	}
+	if (with_memory == 0 || memory_calm == 0 || bus_calm == 0) {
+		memory.speeds = 0;
 	}
 	governing = true;
 	if (kernel_thread_start(clock_thread, NULL, &thread) == KERN_SUCCESS) {
