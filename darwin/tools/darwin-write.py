@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write an image into the phone's darwin partition, and nowhere else, from Android (adb, root).
+"""Write an image into the phone's darwin partition, and nowhere else, from Android (adb, root) or its recovery system.
 
 usage:
   darwin-write.py check                 darwin's identity, read from the phone now                (writes nothing)
@@ -13,6 +13,8 @@ darwin is the port's own partition, made on the phone when the port was set up. 
 logical unit, its number and LBAs, its type and unique GUIDs -- is that phone's and is kept beside its
 other files, never in the repository: firmware/BOARD/darwin.json (BOARD: HAKIOS_BOARD, or the only device
 package here with a uefi { } node). Blocks are darwin's own, 4096 bytes, counted from its start.
+A phone whose table has no room for a partition of that name gives another ("name": "userdata" in darwin.json, and
+partition in the board file's storage { }): that one is darwin from then on, and nothing of it may be mounted.
 
 darwin has two parts with one writer each. The system part, blocks 0 to SYSTEM_END - 1, is this tool's:
 the iOS system image the kernel mounts as its root, read only (darwin/tools/mkimage26.py). The rest is the
@@ -25,8 +27,9 @@ What it takes to write:
     /dev/block/by-name/darwin being that partition, whose number, name, start and size in sysfs and whose
     size by blockdev say the same. Anything else: no write.
   - the blocks lie inside the system part. Anything else: no write.
-  - the write goes to /dev/block/by-name/darwin only, by dd with seek and count in blocks of 4096, from a
-    copy of the image on the phone whose sha256 has been checked; in the same shell, right before dd,
+  - the write goes to /dev/block/by-name/darwin only, by dd with seek and count in blocks of 4096, a piece of
+    1 GiB at a time (one that is on the phone already is left), each from a
+    copy on the phone whose sha256 has been checked; in the same shell, right before dd,
     the name is checked again to be darwin's node, of darwin's size. Never the whole unit or anything else.
   - afterwards the blocks are read back and their sha256 has to be the image's.
 
@@ -46,11 +49,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import boards  # noqa: E402
 
-NAME = 'darwin'
 BS = 4096
+PIECE = 1 << 18                 # blocks sent and written at once: a recovery system keeps the copy in its memory
 SYSTEM_END = 2042368            # where the kernel's part begins: UFS_WRITE_FIRST of bsd/dev/board/ufs.c
-DEV = '/dev/block/by-name/darwin'
-TMP = '/data/local/tmp/darwin-write.img'
 LOG = os.path.join(ROOT, 'logs', 'darwin-write.log')
 
 
@@ -73,10 +74,12 @@ def load_identity():
     except OSError:
         sys.exit(f'darwin-write: no {path}: which partition darwin is on this phone is written there when the '
                  f'port is set up (lun, partition, first, last, type, unique, node)')
-    return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'])
+    return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'],
+            d.get('name', 'darwin'))
 
 
-LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE = load_identity()
+LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE, NAME = load_identity()
+DEV = '/dev/block/by-name/' + NAME
 BLOCKS = LAST - FIRST + 1
 UNIT = NODE.rstrip('0123456789')                        # /dev/block/sda34 -> /dev/block/sda
 UNIT_NAME = os.path.basename(UNIT)
@@ -93,16 +96,32 @@ def log(line):
     print('darwin-write: ' + line)
 
 
+def root_shell():
+    """(what goes before a command to run it as root, where a copy may lie): Android's su, or a recovery system,
+    whose shell is root's and whose /data may be the very partition."""
+    if not hasattr(root_shell, 'found'):
+        r = subprocess.run(['adb', 'shell', 'id -u; getprop ro.bootmode; ls -d /system/bin/recovery /sbin/recovery 2>/dev/null'],
+                           capture_output=True, text=True, timeout=60)
+        said = r.stdout.split()
+        if r.returncode not in (0, 1) or not said:
+            raise Refused('no phone answers: ' + r.stderr.strip())
+        recovery = said[0] == '0' and any('recovery' in word for word in said[1:])
+        root_shell.found = (said[0] == '0', '/tmp/darwin-write.img' if recovery else '/data/local/tmp/darwin-write.img')
+    return root_shell.found
+
+
 def phone(script, binary=False):
     """Run a script in the phone's root shell (on its standard input, as flash-fingerprint.sh does)."""
-    r = subprocess.run(['adb', 'shell', 'su -c sh'], input=script.encode(), capture_output=True, timeout=3600)
+    r = subprocess.run(['adb', 'shell', 'sh' if root_shell()[0] else 'su -c sh'], input=script.encode(),
+                       capture_output=True, timeout=3600)
     if r.returncode != 0:
         raise Refused('the phone said %d: %s' % (r.returncode, (r.stdout + r.stderr).decode(errors='replace')[-400:]))
     return r.stdout if binary else r.stdout.decode(errors='replace')
 
 
 def phone_bytes(command):
-    r = subprocess.run(['adb', 'exec-out', 'su -c "%s"' % command], capture_output=True, timeout=600)
+    r = subprocess.run(['adb', 'exec-out', command if root_shell()[0] else 'su -c "%s"' % command],
+                       capture_output=True, timeout=600)
     if r.returncode != 0:
         raise Refused('reading from the phone: exit %d' % r.returncode)
     return r.stdout
@@ -143,7 +162,7 @@ def check_gpt(raw):
         elif first <= LAST and last >= FIRST:
             bad.append('entry %d (%s, LBA %d..%d) overlaps darwin' % (i + 1, name, first, last))
     if len(found) != 1:
-        return bad + ['%d entries named darwin' % len(found)]
+        return bad + ['%d entries named %s' % (len(found), NAME)]
     num, typ, uniq, first, last = found[0]
     for what, got, want in (('number', num, PARTN), ('type', typ, TYPE), ('unique GUID', uniq, UNIQUE),
                             ('first LBA', first, FIRST), ('last LBA', last, LAST)):
@@ -163,21 +182,22 @@ echo "size=$(cat /sys/class/block/%(unit)s%(n)d/size)"
 echo "name=$(grep ^PARTNAME= /sys/class/block/%(unit)s%(n)d/uevent | cut -d= -f2)"
 echo "bytes=$(blockdev --getsize64 %(dev)s)"
 echo "ss=$(blockdev --getss %(unitdev)s)"
-''' % {'dev': DEV, 'n': PARTN, 'unit': UNIT_NAME, 'unitdev': UNIT})
+echo "mounted=$(grep -c '^%(node)s ' /proc/mounts)"
+''' % {'dev': DEV, 'n': PARTN, 'unit': UNIT_NAME, 'unitdev': UNIT, 'node': NODE})
     facts = dict(line.split('=', 1) for line in out.split('\n') if '=' in line)
     bad = []
     want = {'node': NODE, 'partition': str(PARTN), 'start': str(FIRST * BS // 512), 'size': str(BLOCKS * BS // 512),
-            'name': NAME, 'bytes': str(BLOCKS * BS), 'ss': str(BS)}
+            'name': NAME, 'bytes': str(BLOCKS * BS), 'ss': str(BS), 'mounted': '0'}
     for k, v in want.items():
         if facts.get(k) != v:
             bad.append('%s is %r, not %r' % (k, facts.get(k), v))
     lun = facts.get('lun', '')
-    if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
+    if 'ufs' not in lun or not lun.endswith(':%d' % LUN):
         bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
-    # the GPT: LBA 1 (header) and the table after it (64 entries of 128 bytes: LBA 2..3)
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
-    if len(raw) != 3 * BS:
-        bad.append('read %d bytes of the GPT, not %d' % (len(raw), 3 * BS))
+    # the GPT: LBA 1 (header) and the table after it (at most 128 entries of 128 bytes: LBA 2..5)
+    raw = phone_bytes('dd if=%s bs=%d skip=1 count=5 2>/dev/null' % (UNIT, BS))
+    if len(raw) != 5 * BS:
+        bad.append('read %d bytes of the GPT, not %d' % (len(raw), 5 * BS))
     else:
         bad += check_gpt(raw)
     if bad:
@@ -253,7 +273,8 @@ def cmd_plan(image, block, write=False):
     count = prepare(image, block)
     who = identity()
     digest = sha256_file(image)
-    dd = 'dd if=%s of=%s bs=%d seek=%d count=%d conv=notrunc,fsync' % (TMP, DEV, BS, block, count)
+    copy = root_shell()[1]
+    dd = 'dd if=%s of=%s bs=%d seek=%d count=%d conv=notrunc,fsync' % (copy, DEV, BS, block, min(count, PIECE))
     log('%s: %s (%d blocks, sha256 %s) at darwin blocks %d..%d (bytes %d..%d); %s; would run: %s' % (
         'write' if write else 'plan', image, count, digest, block, block + count - 1, block * BS,
         (block + count) * BS - 1, who, dd))
@@ -261,31 +282,40 @@ def cmd_plan(image, block, write=False):
         return
     if os.environ.get('DARWIN_WRITE') != 'yes':
         raise Refused('DARWIN_WRITE=yes is not set: nothing written')
+    piece = '%s.piece' % LOG
     try:
-        there = phone('sha256sum %s\n' % TMP).split()[0]
-    except Refused:
-        there = ''
-    if there != digest:
-        r = subprocess.run(['adb', 'push', image, TMP], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise Refused('adb push: ' + r.stderr.strip())
-        try:
-            there = phone('sha256sum %s\n' % TMP).split()[0]
-        except Refused as e:
-            raise Refused('checking the copy on the phone: ' + str(e))
-    try:
-        if there != digest:
-            raise Refused('the copy on the phone has sha256 %s, not %s' % (there, digest))
-        identity()                                   # once more, right before the write
-        out = phone(guarded(dd))
-        log('dd: ' + ' '.join(out.split()))
+        with open(image, 'rb') as f:
+            for at in range(0, count, PIECE):
+                data = f.read(PIECE * BS)
+                write_piece(data, piece, copy, block + at)
         back = phone_sum(block, count)
         log('read back blocks %d..%d: sha256 %s -- %s' % (block, block + count - 1, back,
                                                           'the same' if back == digest else 'DIFFERENT'))
         if back != digest:
             raise Refused('what was read back is not what was written')
     finally:
-        phone('rm -f %s\n' % TMP)
+        if os.path.exists(piece):
+            os.unlink(piece)
+        phone('rm -f %s\n' % copy)
+
+
+def write_piece(data, piece, copy, block):
+    """DATA at darwin's block BLOCK, by way of the files PIECE here and COPY on the phone, unless it is there already."""
+    count, digest = len(data) // BS, hashlib.sha256(data).hexdigest()
+    if phone_sum(block, count) == digest:
+        log('blocks %d..%d are there already' % (block, block + count - 1))
+        return
+    with open(piece, 'wb') as f:
+        f.write(data)
+    r = subprocess.run(['adb', 'push', piece, copy], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Refused('adb push: ' + r.stderr.strip())
+    there = phone('sha256sum %s\n' % copy).split()[0]
+    if there != digest:
+        raise Refused('the copy on the phone has sha256 %s, not %s' % (there, digest))
+    identity()                                       # once more, right before the write
+    out = phone(guarded('dd if=%s of=%s bs=%d seek=%d count=%d conv=notrunc,fsync' % (copy, DEV, BS, block, count)))
+    log('dd: ' + ' '.join(out.split()))
 
 
 def cmd_zero(block, count):
@@ -323,7 +353,7 @@ def cmd_selftest():
             log('selftest: block %r was NOT refused' % s)
         except Refused as e:
             log('selftest: block %r refused: %s' % (s, e))
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
+    raw = phone_bytes('dd if=%s bs=%d skip=1 count=5 2>/dev/null' % (UNIT, BS))
     log('selftest: the GPT read now: %s' % ('; '.join(check_gpt(raw)) or 'darwin as it was'))
     ok &= not check_gpt(raw)
     # the same GPT changed in one place at a time: each must be refused

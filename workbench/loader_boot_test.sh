@@ -63,7 +63,7 @@ boot() {
 		-drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" -drive if=pflash,format=raw,file="$W/vars.fd" \
 		-drive file=fat:rw:"$W/esp",format=raw,if=virtio -device virtio-rng-pci \
 		-device loader,file="$W/payload.bin",addr=0xF0000000,force-raw=on \
-		-display none -serial stdio -monitor none -no-reboot > "$log" 2>&1 &
+		-nic none -display none -serial stdio -monitor none -no-reboot > "$log" 2>&1 &
 	local qemu=$!
 	for _ in $(seq 120); do
 		grep -aq "jumping to" "$log" && break
