@@ -156,7 +156,8 @@ chain_report(void)
  * at most 3 ms apart: what that thread did in that time. Each report then has a line a thread: its cycles (on the big
  * cores and on the small ones), instructions, and per thousand instructions the events of the set -- 1: L1D refills,
  * L2 refills, last-level misses (reads), and the cycles the back end and the front end stalled; 2: L1I refills, data
- * and instruction TLB walks, mispredicted branches, L3 refills, memory accesses. Why the window server's or
+ * and instruction TLB walks, mispredicted branches, L3 refills; 3: instruction and data TLB refills, of the first level and
+ * of the second. Why the window server's or
  * SpringBoard's main thread takes 250 ms to open an application on a 2.4 GHz Cortex-A78: few instructions a cycle
  * (waiting on memory) or many instructions (work done that need not be).
  */
@@ -176,11 +177,15 @@ static struct {
 static void
 pmu_program(void)
 {
-	static const uint32_t sets[2][6] = {
+	static const uint32_t sets[3][6] = {
 		{ 0x08, 0x03, 0x17, 0x37, 0x24, 0x23 },      /* INST_RETIRED, L1D_CACHE_REFILL, L2D_CACHE_REFILL, LL_CACHE_MISS_RD, STALL_BACKEND, STALL_FRONTEND */
 		{ 0x08, 0x01, 0x34, 0x35, 0x10, 0x2a },      /* INST_RETIRED, L1I_CACHE_REFILL, DTLB_WALK, ITLB_WALK, BR_MIS_PRED, L3D_CACHE_REFILL */
+		{ 0x08, 0x02, 0x05, 0x2d, 0x2e, 0x26 },      /* INST_RETIRED, L1I_TLB_REFILL, L1D_TLB_REFILL, L2D_TLB_REFILL, L2I_TLB_REFILL, L1I_TLB */
 	};
-	const uint32_t *e = sets[pmu_set == 2 ? 1 : 0];
+	const uint32_t *e = sets[pmu_set == 2 || pmu_set == 3 ? pmu_set - 1 : 0];
+
+	hakios_tl("dpmu: core %d: midr %#llx, events %#llx %#llx, pages %#llx\n", cpu_number(), __builtin_arm_rsr64("MIDR_EL1"),
+	    __builtin_arm_rsr64("PMCEID0_EL0"), __builtin_arm_rsr64("PMCEID1_EL0"), __builtin_arm_rsr64("ID_AA64MMFR0_EL1"));
 
 	__builtin_arm_wsr64("PMCNTENCLR_EL0", 0xffffffffull);
 	__builtin_arm_wsr64("PMINTENCLR_EL1", 0xffffffffull);
@@ -256,11 +261,12 @@ pmu_sample(thread_t th, int cpu, bool big)
 static void
 pmu_report(void)
 {
-	static const char *names[2][6] = {
+	static const char *names[3][6] = {
 		{ "inst", "L1D", "L2", "LLC", "stallBE", "stallFE" },
 		{ "inst", "L1I", "dTLBwalk", "iTLBwalk", "brMiss", "L3" },
+		{ "inst", "iTLB", "dTLB", "L2dTLB", "L2iTLB", "iTLBuse" },
 	};
-	const unsigned set = pmu_set == 2 ? 1 : 0;
+	const unsigned set = pmu_set == 2 || pmu_set == 3 ? pmu_set - 1 : 0;
 
 	lck_spin_lock(&prof_lock);
 	for (unsigned i = 0; i < PMU_THREADS && pmu_threads[i].tid != 0; i++) {
