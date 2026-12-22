@@ -681,6 +681,7 @@ struct slow_look {
 };
 static struct slow_look *slow_looks;
 static thread_t slow_thread;                    /* the frame's being made, by this one; NULL: none is */
+static task_t slow_task;
 static uint64_t slow_since;
 static uint32_t slow_count, slow_frame, slow_took;      /* (slow_took: to be said, and nothing looked at until it is) */
 static int slow_asleep;
@@ -730,10 +731,15 @@ slow_look_here(void *arg)
 static void
 slow_say(void)
 {
+	static uint32_t said;
+
+	if (said++ % 64 == 0) {
+		prof_images(slow_task);
+	}
 	hakios_tl("sf: %u %u ms, %u looks\n", slow_frame, slow_took, slow_count);
 	for (uint32_t i = 0; i < slow_count; i++) {
 		const struct slow_look *look = &slow_looks[i];
-		char line[460];
+		char line[250];                         /* (as long as the log takes one) */
 		uint64_t ms;
 		int at;
 
@@ -827,6 +833,7 @@ hakios_slow_begins(void)
 	}
 	slow_count = 0;
 	slow_since = mach_absolute_time();
+	slow_task = current_task();
 	os_atomic_store(&slow_thread, current_thread(), seq_cst);
 	if (os_atomic_load(&slow_asleep, seq_cst) != 0) {
 		thread_wakeup((event_t)&slow_thread);
