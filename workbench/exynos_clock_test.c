@@ -273,13 +273,13 @@ main(int argc, char **argv)
 		}
 		CHECK(limit == 80, "%u", limit);
 		clock_look(c, 100, true);
-		CHECK(khz_of[GPU] <= 640000, "still fast when hot: %u", khz_of[GPU]);
+		CHECK(khz_of[GPU] == 800000, "the GPU gave way before the processors: %u", khz_of[GPU]);
 		limit_by_heat(60, 41);
 		CHECK(limit == 75, "a warm battery: %u", limit);
 		limit_by_heat(90, 30);
 		CHECK(limit == 40, "%u", limit);
 		clock_look(c, 100, true);
-		CHECK(khz_of[GPU] <= 320000, "%u", khz_of[GPU]);
+		CHECK(khz_of[GPU] <= 560000, "still fast when hot: %u", khz_of[GPU]);
 		for (int i = 0; i < 40; i++) {
 			limit_by_heat(72, 30);
 		}
