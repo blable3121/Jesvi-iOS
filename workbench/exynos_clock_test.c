@@ -268,20 +268,22 @@ main(int argc, char **argv)
 		c->now = 260000;
 		clock_look(c, 100, true);
 		CHECK(khz_of[GPU] == 800000, "%u", khz_of[GPU]);
+		limit_by_heat(82, 30);
+		CHECK(limit == 100, "slower before the chip is hot: %u", limit);
 		for (int i = 0; i < 4; i++) {
-			limit_by_heat(78, 30);
+			limit_by_heat(86, 30);
 		}
 		CHECK(limit == 80, "%u", limit);
 		clock_look(c, 100, true);
 		CHECK(khz_of[GPU] == 800000, "the GPU gave way before the processors: %u", khz_of[GPU]);
 		limit_by_heat(60, 41);
 		CHECK(limit == 75, "a warm battery: %u", limit);
-		limit_by_heat(90, 30);
+		limit_by_heat(95, 30);
 		CHECK(limit == 40, "%u", limit);
 		clock_look(c, 100, true);
 		CHECK(khz_of[GPU] <= 560000, "still fast when hot: %u", khz_of[GPU]);
 		for (int i = 0; i < 40; i++) {
-			limit_by_heat(72, 30);
+			limit_by_heat(80, 30);
 		}
 		CHECK(limit == 40, "between the two it stays: %u", limit);
 		for (int i = 0; i < 40; i++) {
