@@ -27,13 +27,11 @@
 #include "../../bsd/sys/board/mali.h"
 
 extern "C" void flush_dcache64(addr64_t address, unsigned count, int phys);
-extern "C" void hakios_display_poll_settle(void);
 
 #define BUFFER_MAX              (2ull << 30)
 #define BUFFERS_MOST            65536u
 #define SURFACES_MOST           1024u           /* named with one pass */
 #define TICKETS                 1024u
-#define SHOWN_WAIT_US           30000u          /* a pass waits for the display's copy of what it draws into, this long at most */
 #define CLEAN_AGAIN_MS          16              /* as BoardGPU.cpp's GPU_PUSH_AGAIN_MS, which says why */
 
 class HakiosMali : public IOService
@@ -84,7 +82,7 @@ class HakiosMaliUserClient : public IOUserClient
 	IOReturn buffer(struct hakios_mali_buffer * ask);
 	IOReturn giveBack(uint32_t handle);
 	IOReturn give(struct hakios_mali_give * ask);
-	void ready(struct mali_buffer * b, bool drawn);
+	void ready(struct mali_buffer * b);
 	void await(uint32_t ticket, struct hakios_mali_other * others, HakiosMaliUserClient ** clients, unsigned * count);
 
 public:
@@ -575,16 +573,12 @@ HakiosMaliUserClient::giveBack(uint32_t handle)
  * written it, and every CLEAN_AGAIN_MS in any case, as not everybody says so.
  */
 void
-HakiosMaliUserClient::ready(struct mali_buffer * b, bool drawn)
+HakiosMaliUserClient::ready(struct mali_buffer * b)
 {
 	const uint64_t now = mach_absolute_time();
 	const uint32_t seed = b->surface->shared()->seed;
 	uint64_t again;
 
-	for (uint32_t us = 0; drawn && b->surface->shownReading != 0 && us < SHOWN_WAIT_US; us += 100) {
-		hakios_display_poll_settle();
-		IODelay(100);
-	}
 	nanoseconds_to_absolutetime(CLEAN_AGAIN_MS * NSEC_PER_MSEC, &again);
 	if (b->memory == b->surface->snapshot) {
 		(void) b->surface->refreshSnapshot();
@@ -632,6 +626,7 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 	HakiosMaliUserClient * clients[HAKIOS_MALI_OTHERS];
 	unsigned waits = 0;
 	uint32_t * handles = NULL, ticket = 0;
+	volatile const uint32_t * panel = NULL;         /* (the picture on the panel, if the pass draws into it) */
 	IOReturn ret = kIOReturnSuccess;
 
 	if (ask->count > SURFACES_MOST) {
@@ -655,11 +650,14 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 			ret = kIOReturnBadArgument;
 		} else {
 			await(fBuffers[handle - 1].surface->drawn, others, clients, &waits);
-			ready(&fBuffers[handle - 1], (handles[i] & HAKIOS_MALI_DRAWN) != 0);
+			ready(&fBuffers[handle - 1]);
+			if ((handles[i] & HAKIOS_MALI_DRAWN) && fBuffers[handle - 1].surface->shownReading != 0) {
+				panel = &fBuffers[handle - 1].surface->shownReading;
+			}
 		}
 	}
 	if (ret == kIOReturnSuccess) {
-		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits);
+		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, panel);
 		ret = ask->number != 0 ? kIOReturnSuccess : kIOReturnNotReady;
 	}
 	for (unsigned i = 0; i < waits; i++) {

@@ -46,6 +46,7 @@
 
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
+extern void hakios_display_poll_settle(void);           /* (iokit/MiniIOMobileFramebuffer.cpp: what is on the panel, looked at) */
 
 /* ---- registers ---------------------------------------------------------------------------------------------- */
 
@@ -202,6 +203,8 @@ until(vm_offset_t reg, uint32_t mask, uint32_t want, uint32_t us)
 #define VERTEX                  HAKIOS_MALI_VERTEX
 #define SLOTS                   HAKIOS_MALI_CHAINS
 #define PASSES                  64
+#define HELD_MS                 30                      /* pixels wait for the panel this long at most */
+#define HELD_LOOK_US            200                     /* ... which is looked at this often meanwhile */
 #define PROGRAMS                128
 #define SPACES                  16                      /* the chip's address spaces, at most */
 
@@ -211,6 +214,8 @@ struct pass {
 	uint32_t fault;                 /* the slot's status, if one failed */
 	uint32_t flush_id;
 	struct hakios_mali_other others[HAKIOS_MALI_OTHERS];    /* (space NULL: none) */
+	volatile const uint32_t *on_panel;      /* its pixels wait for this to be 0 */
+	uint64_t held_since;            /* when nothing but that was left to wait for, us; 0: not yet */
 };
 
 struct hole {
@@ -280,6 +285,7 @@ static uint64_t quiet_since;
 static uint32_t idle_ms = 100, job_ms = 2000;
 static struct mali_space *own;                  /* the kernel's */
 static int work;                                /* what the thread sleeps on */
+static int held;                                /* a pass waits for the panel: what the thread that looks at it sleeps on */
 
 /* what the interrupt saw, for the thread to say */
 static struct note {
@@ -527,6 +533,17 @@ ready(struct mali_space *s, unsigned slot)
 			left &= ~(1u << slot);
 		}
 		if (left != 0) {
+			return false;
+		}
+	}
+	/* (last, so that the panel is looked at only while nothing else is in the way) */
+	if (slot == FRAGMENT && p->on_panel != NULL && *p->on_panel != 0) {
+		struct pass *it = pass_of(s, s->at[slot]);
+
+		it->held_since = it->held_since != 0 ? it->held_since : now_us();
+		if (now_us() - it->held_since < HELD_MS * 1000ull) {
+			held = 1;
+			thread_wakeup((event_t)&held);
 			return false;
 		}
 	}
@@ -1073,13 +1090,45 @@ mali_loop(void)
 	}
 }
 
+/*
+ * A new frame is given while the picture it is drawn into is still on the panel, for the rest of a refresh: its pixels
+ * wait in the queue, and this looks at the panel. (The program that gave it goes on. It used to wait for the panel with
+ * the processor running, 3 to 8 ms of every frame, and what was not over by then was drawn into the picture on show.)
+ */
+static void
+panel_loop(void)
+{
+	for (;;) {
+		boolean_t was = hold();
+		bool look = held != 0;
+
+		held = 0;
+		if (look && on) {
+			fill();                 /* (sets it again, if one still waits) */
+		}
+		look = held != 0;
+		if (!look) {
+			assert_wait((event_t)&held, THREAD_UNINT);
+		}
+		let_go(was);
+		if (look) {
+			delay_for_interval(HELD_LOOK_US, NSEC_PER_USEC);
+			hakios_display_poll_settle();
+		} else {
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+	}
+}
+
+static void panel_thread(__unused void *argument, __unused wait_result_t result) { panel_loop(); }
+
 /* The first pass is the kernel's own: a value written on slot 1, an empty picture on slot 0, both by their interrupts. */
 static bool
 first_try(void)
 {
 	struct hakios_mali_pass pass = { .chain = { own_address + OWN_PICTURE, own_address + OWN_WRITE } };
 	volatile uint64_t *value = (volatile uint64_t *)(own_page + OWN_VALUE);
-	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0);
+	uint64_t began = now_us(), n = hakios_mali_submit(own, &pass, NULL, 0, NULL);
 	int result = hakios_mali_wait(own, n, 1000000);
 
 	hakios_cache_flush(own_page, own_page + PAGE_SIZE);
@@ -1161,6 +1210,9 @@ hakios_mali_init(void)
 	PE_parse_boot_argn("mali_idle_ms", &idle_ms, sizeof(idle_ms));
 	PE_parse_boot_argn("mali_job_ms", &job_ms, sizeof(job_ms));
 	if (kernel_thread_start(mali_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
+	if (kernel_thread_start(panel_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
 }
@@ -1482,7 +1534,8 @@ hakios_mali_unmap(struct mali_space *s, uint64_t address, uint64_t size)
 /* ---- for the service: passes -------------------------------------------------------------------------------- */
 
 uint64_t
-hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others, unsigned count)
+hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, const struct hakios_mali_other *others, unsigned count,
+    volatile const uint32_t *on_panel)
 {
 	for (;;) {
 		boolean_t was = hold();
@@ -1492,7 +1545,7 @@ hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, co
 		if (!full && !refused) {
 			struct pass *p = pass_of(s, n);
 
-			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0 };
+			*p = (struct pass){ .flush_id = on ? in(GPU_LATEST_FLUSH_ID) : 0, .on_panel = on_panel };
 			for (unsigned slot = 0; slot < SLOTS; slot++) {
 				p->chain[slot] = pass->chain[slot];
 				p->after[slot] = MIN(pass->after[slot], n - 1);

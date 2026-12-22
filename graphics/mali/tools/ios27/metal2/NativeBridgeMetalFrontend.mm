@@ -111,8 +111,16 @@ static NSString *lastError() {return [NSString stringWithUTF8String:nmb_last_err
 static std::mutex gJournalLock;
 static std::string gJournalPath;
 static uint64_t gJournalBegan;
+static bool gJournalToLog;     // MM_JOURNAL=1: said in the log too, in pieces (a phone whose files nobody can fetch)
 static void journal(const std::string &line) {
  if(gJournalPath.empty())return;
+ if(gJournalToLog) {
+  static std::atomic<unsigned> count{0};
+  const unsigned n=count++;
+  const std::string text=line.substr(0,line.rfind(" | ")==std::string::npos?line.size():line.rfind(" | "));
+  for(size_t at=0,k=0;at<text.size();at+=400,k++)sm2_logs(("J"+std::to_string(getpid())+"."+std::to_string(n)+"."+std::to_string(k)+" "+text.substr(at,400)+"~").c_str());
+  return;
+ }
  std::lock_guard<std::mutex> lock(gJournalLock);
  if(FILE *f=fopen(gJournalPath.c_str(),"a")){fwrite(line.data(),1,line.size(),f);fputc('\n',f);fclose(f);}
 }
@@ -3259,6 +3267,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  const char *logPipelines=getenv("HOT_MTL2_LOG_PIPELINES");
  if(!logPipelines)logPipelines=getenv("SWEET_MTL2_LOG_PIPELINES");
  if(cache && logPipelines && !strcmp(logPipelines,"1")){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();}
+ if(const char *j=getenv("MM_JOURNAL");cache && j && *j=='1'){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();gJournalToLog=true;}
  char name[128]={};nmb_device_name(gDevice,name,sizeof name);gName=[NSString stringWithUTF8String:name];gRegistryID=registryID;
  // The target families supportsFamily: answers true, with the rows of Apple's tables the device does not meet in them (nmb_device_family_waivers).
  if(!gJournalPath.empty()) {

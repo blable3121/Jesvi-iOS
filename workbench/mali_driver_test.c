@@ -69,6 +69,16 @@ uint64_t kvtophys(vm_offset_t va) { return va; }
 boolean_t ml_set_interrupts_enabled(boolean_t enable __unused) { return TRUE; }
 void HakiosMaliStart(void) { started++; }
 
+static volatile uint32_t on_panel;
+static volatile unsigned panel_looks, panel_leaves_after;
+void
+hakios_display_poll_settle(void)
+{
+	if (++panel_looks == panel_leaves_after) {
+		on_panel = 0;
+	}
+}
+
 kern_return_t
 gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context __unused)
 {
@@ -482,7 +492,7 @@ pass(struct program *p, uint64_t vertices, uint64_t pixels, uint64_t after_v, ui
 	one.chain[FRAGMENT] = pixels;
 	one.after[VERTEX] = after_v;
 	one.after[FRAGMENT] = after_f;
-	return hakios_mali_submit(p->space, &one, NULL, 0);
+	return hakios_mali_submit(p->space, &one, NULL, 0, NULL);
 }
 
 static bool
@@ -650,7 +660,7 @@ other_programs(void)
 	others[1] = (struct hakios_mali_other){ b.space, 1 };
 	shows = writes(&w, 1, 1);
 	one.chain[FRAGMENT] = shows;
-	CHECK(hakios_mali_submit(w.space, &one, others, 2) == 1, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL) == 1, "taken");
 	next = writes(&a, 2, 2);
 	pass(&a, 0, next, 0, 0);
 	end(FRAGMENT, 0);
@@ -669,13 +679,59 @@ other_programs(void)
 	others[0].pass = 3;
 	others[1].pass = 2;
 	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
-	CHECK(hakios_mali_submit(w.space, &one, others, 2) == 2, "taken");
+	CHECK(hakios_mali_submit(w.space, &one, others, 2, NULL) == 2, "taken");
 	STAYS(!waits(FRAGMENT, shows), "not begun");
 	end(VERTEX, 0x58);
 	hakios_mali_space_free(b.space);
 	STAYS(!waits(FRAGMENT, shows), "a is still to be waited for");
 	end(FRAGMENT, 0);
 	SOON(runs(FRAGMENT, shows), "and now it is not");
+	end(FRAGMENT, 0);
+	SOON(w.shown.done == 2 && value_of(&w, 1) == 2, "shown");
+}
+
+/* the window server draws into a picture that is still on the panel: its vertices run, its pixels wait, nobody else does */
+static void
+on_the_panel(void)
+{
+	struct program a, w;
+	struct hakios_mali_pass one = { 0 };
+	uint64_t shows, next, began;
+
+	bring(ALWAYS_ON);
+	by_hand = true;
+	program(&a, "a", false);
+	program(&w, "windows", true);
+	w.jobs = 40;
+	on_panel = 1;
+	panel_leaves_after = 25;        /* (looks: 5 ms or more) */
+	one.chain[VERTEX] = writes(&w, 2, 1);
+	one.chain[FRAGMENT] = shows = writes(&w, 1, 1);
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel) == 1, "taken, at once");
+	CHECK(panel_looks == 0, "the vertices are not done: nobody looks at the panel, %u", panel_looks);
+	next = writes(&a, 1, 1);
+	pass(&a, 0, next, 0, 0);
+	SOON(runs(FRAGMENT, next), "another program's pixels go on");
+	end(FRAGMENT, 0);
+	end(VERTEX, 0);
+	CHECK(on_panel == 1 && !runs(FRAGMENT, shows), "still on the panel: not begun");
+	SOON(runs(FRAGMENT, shows), "it left the panel: begun");
+	CHECK(on_panel == 0 && panel_looks == 25, "%u looks", panel_looks);
+	end(FRAGMENT, 0);
+	SOON(w.shown.done == 1 && value_of(&w, 1) == 1, "shown");
+	next = panel_looks;
+	usleep(5000);
+	CHECK(panel_looks == next, "nothing waits: nobody looks");
+
+	/* a panel that never lets go: the pixels go all the same */
+	on_panel = 1;
+	panel_leaves_after = 0;
+	one.chain[VERTEX] = 0;
+	one.chain[FRAGMENT] = shows = writes(&w, 1, 2);
+	began = now_us();
+	CHECK(hakios_mali_submit(w.space, &one, NULL, 0, &on_panel) == 2, "taken");
+	SOON(runs(FRAGMENT, shows), "begun");
+	CHECK(now_us() - began >= HELD_MS * 1000 - 1000, "after %llu us", (unsigned long long)(now_us() - began));
 	end(FRAGMENT, 0);
 	SOON(w.shown.done == 2 && value_of(&w, 1) == 2, "shown");
 }
@@ -1158,7 +1214,7 @@ stress(void)
 
 static const struct { const char *name; void (*run)(void); } scenarios[] = {
 	{ "comes_up", comes_up }, { "not_asked_for", not_asked_for }, { "side_by_side", side_by_side },
-	{ "other_programs", other_programs }, { "in_order", in_order },
+	{ "other_programs", other_programs }, { "on_the_panel", on_the_panel }, { "in_order", in_order },
 	{ "two_ends", two_ends }, { "job_fails", job_fails }, { "bus_fault", bus_fault }, { "page_fault", page_fault },
 	{ "job_hangs", job_hangs }, { "stop_not_heeded", stop_not_heeded }, { "chip_gone", chip_gone },
 	{ "many_programs", many_programs }, { "turns", turns }, { "power_goes_and_comes", power_goes_and_comes },

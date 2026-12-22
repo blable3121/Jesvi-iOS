@@ -254,6 +254,8 @@ mm_pack_blends(struct mm_pipeline *p)
       const bool on = writes && b->color_mask != 0;
       if (writes)
          p->rt_mask |= BITFIELD_BIT(rt);
+      if (format != PIPE_FORMAT_NONE && !on)
+         p->overdraw_alpha1 = false; /* (what is under it stays in this one: mm_pipeline_hides) */
       if (on) {
          /* panfrost_overdraw_alpha(): alpha 0 leaves every target as it was, alpha 1 hides it. The second is what a
           * screen of layers is made of: an opaque window under a blended pipeline is not shaded where it is covered. */
