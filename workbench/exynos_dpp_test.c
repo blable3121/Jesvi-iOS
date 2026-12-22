@@ -15,6 +15,8 @@
 void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
 #define ROOM_PHYS       0x8c0001000ull          /* (as on the phone: a page's alignment, not the table's) */
 #define TABLE_PHYS      0x8c0004000ull
+static uint64_t clock_now = 1000000000;
+#define mach_absolute_time()    (clock_now)
 static vm_offset_t room_at(void);
 uint64_t kvtophys(vm_offset_t va) { return ROOM_PHYS + (va - room_at()); }
 #include "board/exynos_dpp.c"
@@ -36,6 +38,10 @@ void
 hakios_test_wr(vm_offset_t a, uint32_t v)
 {
 	writes++;
+	if (a == DECON + INT_PENDING) {
+		*reg(a) &= ~v;
+		return;
+	}
 	if (a == FETCH(SCALER) + F_IRQ) {               /* (what happened goes away by being written) */
 		*reg(a) = (*reg(a) & ~(v & F_IRQ_SEEN) & F_IRQ_SEEN) | (v & ~F_IRQ_SEEN);
 		return;
@@ -193,12 +199,62 @@ left_alone(void)
 	CHECK(writes == 0);
 }
 
+static void (*handler[2])(void *, uint32_t);
+static bool no_interrupts;
+kern_return_t
+gic_v3_spi_attach(uint32_t intid, bool edge, void (*h)(void *context, uint32_t intid), void *context __unused)
+{
+	CHECK(intid == 285 || intid == 286);
+	CHECK(!edge);
+	handler[intid - 285] = h;
+	return no_interrupts ? KERN_FAILURE : KERN_SUCCESS;
+}
+
+/* What the interrupts tell of the panel's refresh: its number, when it began, how long a frame took to send. */
+static void
+the_panels_refresh(void)
+{
+	uint32_t count;
+	uint64_t began, sending, ms;
+
+	nanoseconds_to_absolutetime(1000000, &ms);
+	*reg(DECON + INT_PENDING) = 0x3000;
+	CHECK(!hakios_exynos_refresh(&count, &began, &sending));
+	CHECK(hakios_exynos_refresh_start());
+	CHECK((*reg(DECON + INT_ENABLE) & 0x3001) == 0x3001 && (*reg(DECON + INT_PENDING) & 0x3000) == 0);
+	CHECK(!hakios_exynos_refresh(&count, &began, &sending));        /* (none came yet) */
+	for (unsigned i = 0; i < 500; i++) {
+		const uint64_t at = clock_now;
+
+		*reg(DECON + INT_PENDING) |= INT_FRAME_BEGUN;
+		handler[1](NULL, 286);
+		CHECK((*reg(DECON + INT_PENDING) & INT_FRAME_BEGUN) == 0);
+		clock_now += 9 * ms;
+		*reg(DECON + INT_PENDING) |= INT_FRAME_DONE;
+		handler[0](NULL, 285);
+		CHECK(hakios_exynos_refresh(&count, &began, &sending) && count == i + 1 && began == at && sending == 9 * ms);
+		clock_now += 7 * ms;
+	}
+	clock_now += 300 * ms;
+	CHECK(!hakios_exynos_refresh(&count, &began, &sending));        /* (long ago: not to be gone by) */
+	for (unsigned i = 0; i < 400; i++) {                            /* one that does not go away is shut */
+		handler[1](NULL, 286);
+	}
+	CHECK((*reg(DECON + INT_ENABLE) & (INT_FRAME_BEGUN | INT_FRAME_DONE)) == 0);
+	refresh_ours = false;
+	no_interrupts = true;
+	CHECK(!hakios_exynos_refresh_start());
+	phone.soc = "sm7325";
+	no_interrupts = false;
+	CHECK(!hakios_exynos_refresh_start());
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } all[] = {
 		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light },
-		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone },
+		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone }, { "the_panels_refresh", the_panels_refresh },
 	};
 
 	for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {

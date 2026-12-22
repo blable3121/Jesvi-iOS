@@ -340,11 +340,17 @@ limit_by_heat(uint32_t chip, int battery)
 	}
 }
 
-/* The interface moves: a touch, a frame shown (cpufreq.c's hakios_cpufreq_hint()). */
+/* The interface moves: a touch, a frame begun or shown (cpufreq.c's hakios_cpufreq_hint()). The first after a rest is seen
+ * to at once: at the end of a calm look, up to LOOK_CALM_MS later, the first two pictures were late. */
+static uint64_t while_moving;                           /* that long after the last hint it still moves */
 void
 hakios_exynos_clock_hint(void)
 {
-	os_atomic_store(&moved_at, mach_absolute_time(), relaxed);
+	const uint64_t now = mach_absolute_time(), was = os_atomic_xchg(&moved_at, now, relaxed);
+
+	if (now - was > while_moving) {
+		thread_wakeup((event_t)&moved_at);
+	}
 }
 
 #define LOOK_MS                 10
@@ -352,7 +358,7 @@ hakios_exynos_clock_hint(void)
 static void
 clock_thread(void *arg __unused, wait_result_t wr __unused)
 {
-	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), heated = then, said = then, second, ten, while_moving;
+	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), heated = then, said = then, second, ten;
 	uint32_t chip = hottest(), most_chip = chip;
 	bool moving = false;
 
@@ -361,9 +367,13 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &while_moving);
 	while (governing) {
 		uint32_t busy_of[32] = { 0 };
-		uint64_t now, hint;
+		uint64_t now, hint = os_atomic_load(&moved_at, relaxed);
 
-		sleep_ms(moving ? LOOK_MS : LOOK_CALM_MS);
+		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
+		if (!moving && os_atomic_load(&moved_at, relaxed) != hint) {
+			clear_wait(current_thread(), THREAD_AWAKENED);  /* (a hint between the last look and the wait) */
+		}
+		thread_block(THREAD_CONTINUE_NULL);
 		now = mach_absolute_time();
 		for (uint32_t i = 0; i < 32 && i < MAX_CPUS; i++) {
 			uint64_t idle = 0, was = idle_before[i];

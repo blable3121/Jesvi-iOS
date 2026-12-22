@@ -24,6 +24,13 @@
 #include "mmio.h"
 
 #define DECON                   0x19050000ull
+#define INT_ENABLE              0x040u                  /* 0: on at all; 12, 13: a frame begun, a frame done */
+#define INT_PENDING             0x04cu                  /* (written back: seen) */
+#define INT_ON                  (1u << 0)
+#define INT_FRAME_BEGUN         (1u << 12)
+#define INT_FRAME_DONE          (1u << 13)
+#define FRAME_BEGUN_INTID       (32 + 254)              /* INTREQ__DPU_DECON0_FRAME_START */
+#define FRAME_DONE_INTID        (32 + 253)              /* INTREQ__DPU_DECON0_FRAME_DONE */
 #define DATA_PATH_0             0x214u                  /* four bits a window; the lowest: it is on */
 #define DATA_PATH_1             0x218u                  /* ...; the channel that feeds it */
 #define UPDATE_REQ              0x060u
@@ -319,9 +326,101 @@ seen_at(uint64_t phys)
 	return unit == 0 && phys < 1ull << 32 ? (uint32_t)phys : 0;
 }
 
+/*
+ * The panel's refresh. The panel is a command-mode one: it says by a wire of its own (TE) that a refresh begins, the
+ * controller sends it a frame then, and says so by an interrupt; by another, that the frame is over. S-Boot leaves both
+ * let through. What they are for: the time, taken as they come -- the window server is told of the panel's own refreshes
+ * (MiniIOMobileFramebuffer.cpp) and not of a timer's, which drifts against them.
+ */
+static struct {
+	uint32_t turn;                                  /* odd while the interrupt writes */
+	uint32_t count;
+	uint64_t began, sending;
+} refresh;
+static bool refresh_ours;
+static uint32_t refresh_rushed;
+
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
+
+static void
+refresh_interrupt(__unused void *context, uint32_t intid)
+{
+	const uint32_t bit = intid == FRAME_BEGUN_INTID ? INT_FRAME_BEGUN : INT_FRAME_DONE;
+	const uint64_t now = mach_absolute_time();
+	static uint64_t last[2];
+	uint64_t *before = &last[bit == INT_FRAME_DONE], least;
+
+	wr(decon + INT_PENDING, bit);
+	nanoseconds_to_absolutetime(3 * NSEC_PER_MSEC, &least);
+	/* (no panel refreshes 300 times a second: an interrupt that does not go away is shut) */
+	if (now - *before < least && ++refresh_rushed > 200) {
+		wr(decon + INT_ENABLE, rd(decon + INT_ENABLE) & ~(INT_FRAME_BEGUN | INT_FRAME_DONE));
+		return;
+	}
+	*before = now;
+	__atomic_add_fetch(&refresh.turn, 1, __ATOMIC_ACQ_REL);
+	if (bit == INT_FRAME_BEGUN) {
+		refresh.began = now;
+		refresh.count++;
+	} else if (refresh.began != 0) {
+		refresh.sending = now - refresh.began;
+	}
+	__atomic_add_fetch(&refresh.turn, 1, __ATOMIC_RELEASE);
+}
+
+bool
+hakios_exynos_refresh_start(void)
+{
+	const struct hakios_board *board = hakios_board();
+
+	if (refresh_ours) {
+		return true;
+	}
+	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
+		return false;
+	}
+	if (decon == 0) {
+		decon = ml_io_map(DECON, 0x2000);
+	}
+	wr(decon + INT_PENDING, INT_FRAME_BEGUN | INT_FRAME_DONE);
+	if (gic_v3_spi_attach(FRAME_BEGUN_INTID, false, refresh_interrupt, NULL) != KERN_SUCCESS ||
+	    gic_v3_spi_attach(FRAME_DONE_INTID, false, refresh_interrupt, NULL) != KERN_SUCCESS) {
+		hakios_say("scan: the controller's interrupts are not to be had\n");
+		return false;
+	}
+	wr(decon + INT_ENABLE, rd(decon + INT_ENABLE) | INT_ON | INT_FRAME_BEGUN | INT_FRAME_DONE);
+	refresh_ours = true;
+	return true;
+}
+
+bool
+hakios_exynos_refresh(uint32_t *count, uint64_t *began, uint64_t *sending)
+{
+	uint32_t turn;
+	uint64_t old;
+
+	if (!refresh_ours) {
+		return false;
+	}
+	do {
+		turn = __atomic_load_n(&refresh.turn, __ATOMIC_ACQUIRE);
+		*count = refresh.count;
+		*began = refresh.began;
+		*sending = refresh.sending;
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	} while ((turn & 1) != 0 || turn != __atomic_load_n(&refresh.turn, __ATOMIC_RELAXED));
+	nanoseconds_to_absolutetime(200 * NSEC_PER_MSEC, &old);
+	return *began != 0 && *sending != 0 && mach_absolute_time() - *began < old;
+}
+
 void
 hakios_exynos_scan_stop(void)
 {
+	if (refresh_ours) {                             /* (nobody is there for them from here on) */
+		wr(decon + INT_ENABLE, rd(decon + INT_ENABLE) & ~(INT_FRAME_BEGUN | INT_FRAME_DONE));
+		wr(decon + INT_PENDING, INT_FRAME_BEGUN | INT_FRAME_DONE);
+		refresh_ours = false;
+	}
 	if (unit == 0) {
 		return;
 	}

@@ -34,6 +34,11 @@ bool hakios_exynos_scan_taken(void);
  * address its memory unit does not know); 0: nothing. */
 uint32_t hakios_exynos_scan_errors(void);
 
+/* The panel's own refresh, from the controller's interrupts: how many there were, when the last began (absolute time) and
+ * how long the controller took to send the frame before it over. False: not started, or none came for a while. */
+bool hakios_exynos_refresh_start(void);
+bool hakios_exynos_refresh(uint32_t *count, uint64_t *began, uint64_t *sending);
+
 #ifdef __cplusplus
 }
 #endif

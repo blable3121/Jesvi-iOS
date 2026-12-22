@@ -397,6 +397,7 @@ static TUNABLE(uint32_t, gScanLeadUs, "fb_scan_lead", 2000);
 
 struct panel_scan {
 	bool            ok;
+	bool            told;           /* by the controller's interrupts (hakios_exynos_refresh()), not its counters */
 	uint32_t        lines;          /* lines a readout */
 	uint64_t        line_ticks;     /* absolute time a line */
 	uint64_t        period;         /* absolute time from one readout to the next */
@@ -424,6 +425,23 @@ scanObserve(void)
 	uint32_t frame, line;
 	uint64_t now;
 
+	if (gPanel.told) {
+		/* (an Exynos' controller says when a refresh began: board/exynos_dpp.c. None for a while: the last period goes on) */
+		uint64_t began, sending;
+
+		if (hakios_exynos_refresh(&frame, &began, &sending)) {
+			gPanel.start = began;
+			gPanel.frame = frame;
+			if (frame - gPanel.ref_frame >= 240) {
+				gPanel.period = (began - gPanel.ref_start) / (frame - gPanel.ref_frame);
+				if (frame - gPanel.ref_frame >= 4096) {
+					gPanel.ref_start = began;
+					gPanel.ref_frame = frame;
+				}
+			}
+		}
+		return;
+	}
 	if (!gPanel.ok || !hakios_display_scan(&frame, &line)) {
 		gPanel.ok = false;
 		return;
@@ -1988,6 +2006,35 @@ IOMobileFramebuffer::scanCalibrate(void)
 	uint32_t frame, line, frames[2] = { 0, 0 }, lines[2] = { 0, 0 }, firstFrame = 0;
 	bool counting = false;
 
+	if (hakios_exynos_refresh_start()) {
+		uint64_t first = 0, began, sending, ns;
+
+		gPanel.lines = fPanelHeight;
+		while (mach_absolute_time() < deadline) {
+			if (hakios_exynos_refresh(&frame, &began, &sending)) {
+				if (first == 0) {
+					first = began;
+					firstFrame = frame;
+				} else if (frame - firstFrame >= 3) {
+					gPanel.period = (began - first) / (frame - firstFrame);
+					absolutetime_to_nanoseconds(gPanel.period, &ns);
+					if (ns < NSEC_PER_SEC / 130 || ns > NSEC_PER_SEC / 45) {
+						break;
+					}
+					gPanel.line_ticks = sending / fPanelHeight;
+					gPanel.start = gPanel.ref_start = began;
+					gPanel.frame = gPanel.ref_frame = frame;
+					gPanel.told = gPanel.ok = true;
+					printf("MiniIOMobileFramebuffer: the panel's refresh: every %llu us, a frame sent in %llu us: the window "
+					    "server's is the panel's\n", ns / 1000, micros(sending));
+					return;
+				}
+			}
+			IODelay(500);
+		}
+		printf("MiniIOMobileFramebuffer: the panel's refresh: no interrupts that look like one (%u in 100 ms)\n", frame - firstFrame);
+		return;
+	}
 	if (!hakios_display_scan_start()) {
 		printf("MiniIOMobileFramebuffer: panel scan: no readout counters on this board: frames written at once\n");
 		return;
@@ -2932,7 +2979,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu composed %llu target %llu late %u lead %llu\n",
 		    swapWord(swap, SWAP_ID), micros(ready), micros(shown), micros(drawn), micros(composed),
-		    fScanTarget != 0 ? micros(fScanTarget) : 0, fScanLate, micros(fScanLead));
+		    fScanTarget != 0 ? micros(fScanTarget) : gPanel.ok ? micros(scanNextStart(shown)) : 0, fScanLate, micros(fScanLead));
 	}
 	if (layers != fLayersShown) {
 		printf("MiniIOMobileFramebuffer: swap #%u: surfaces in layers 0x%x now (0x%x before): %u %u %u %u\n", fSwapsShown, layers,
@@ -3373,6 +3420,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		return kIOReturnSuccess;
 
 	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
+		hakios_cpufreq_hint();                  /* (the window server begins a frame) */
 		if (gSlow && args->scalarInputCount > 1 && (in[1] & 1)) {
 			slowFrameBegins();
 		}
