@@ -17,5 +17,5 @@ for log in "$@"; do
 	[ -s "$log" ] || continue
 	name=$(basename "$log")
 	grep -aE '(error|FAIL|fatal|undefined symbol|not in the repository|Traceback|Error [0-9]+)' "$log" | sort -u | head -40 | cut -c1-300 | say "$name: errors"
-	tail -30 "$log" | cut -c1-300 | say "$name: its end"
+	tail -60 "$log" | cut -c1-300 | say "$name: its end"
 done

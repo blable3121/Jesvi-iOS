@@ -656,6 +656,7 @@ check "threads take turns under one lock, asleep in the kernel meanwhile (ulock_
 check "no panic" bash -c "! grep -aq 'panic(' '$log'"
 if [ $failed != 0 ]; then
 	grep -a 'xattr' "$log" | head -20 | sed 's/^/    /'
+	grep -a -A3 'new-name' "$log" | head -24 | cat -v | sed 's/^/    /'
 	echo "    (the serial log's last lines)"
 	tail -15 "$log" | sed 's/^/    /'
 fi

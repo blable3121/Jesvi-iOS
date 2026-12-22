@@ -1403,6 +1403,9 @@ hc_put_back(struct hc_put_back_result *r)
 	hc_write(UFSHC_UTRLBAU, hc_loader.uefi_hi);
 	hc_write(UFSHC_UTRLRSR, 1);
 	/* (UEFI's driver waits for its doorbell bit before it clears UTRCS: left set, its next command would never end) */
+	if (hc_exynos) {
+		delay(200);     /* (UTRCS comes a moment after the OCS that ended the last command: hc_retire may have missed it) */
+	}
 	if (hc_exynos && (hc_read(UFSHC_IS) & IS_UTRCS)) {
 		hc_write(UFSHC_IS, IS_UTRCS);
 	}

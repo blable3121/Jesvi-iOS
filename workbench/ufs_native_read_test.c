@@ -669,8 +669,8 @@ an_exynos(void)
 		CHECK(ufshc_read(0, 7 * BLOCK, out, sizeof(out)) == 0, "read: %s", log_text);
 		CHECK(is_unit(0, 7 * BLOCK, out, sizeof(out)), "all of it");
 		CHECK(commands == 3, "16, 16 and 8 blocks: %u commands", commands);
-		CHECK(REG(UFSHC_UTRLDBR) == 0 && (REG(UFSHC_IS) & 1) == 0, "nothing left set: doorbell %x, IS %x", REG(UFSHC_UTRLDBR),
-		    REG(UFSHC_IS));
+		/* (IS's UTRCS may be: it comes after the OCS the driver looks at. an_exynos_goes_out has it clear at the end) */
+		CHECK(REG(UFSHC_UTRLDBR) == 0, "no doorbell left set: %x", REG(UFSHC_UTRLDBR));
 		CHECK(hc_free == 1 && hc_in_flight == 0, "the slot free again");
 	}
 	CHECK(clears == 6, "each cleared once: %u", clears);

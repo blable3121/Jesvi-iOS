@@ -368,7 +368,7 @@ typed_line(void)
 	hakios_say("usb> %s\n", typed);
 	if (strcmp(typed, "usb") == 0) {
 		hakios_say("usb: %s speed, %llu resets, %llu requests, %llu bytes of the log sent, DSTS %08x\n",
-		    acm.high_speed ? "high" : "full", resets, requests, sent, reg(DSTS));
+		    acm.high_speed ? "high" : "full", (unsigned long long)resets, (unsigned long long)requests, (unsigned long long)sent, reg(DSTS));
 	} else if (strcmp(typed, "return") == 0) {
 		want_return = true;
 	} else if (strcmp(typed, "recovery") == 0) {
