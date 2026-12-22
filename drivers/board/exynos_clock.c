@@ -102,6 +102,8 @@ static LCK_MTX_DECLARE(asking, &clock_group);
 static uint32_t number[16];
 static uint32_t moving_floor;           /* clocks_moving=PERCENT: of a processor's fastest, never below while the interface moves; 0: load_floor_khz */
 static uint32_t limit = 100;            /* percent of the most each clock may have, by the heat (allowed()) */
+static uint32_t limit_chip = 100;       /* ... by the chip's own heat alone */
+static bool burst;                      /* the battery's heat does not count just now (burst_look()) */
 static bool governing;
 static uint64_t moved_at;
 
@@ -298,7 +300,24 @@ speeds_of(struct clock *c, uint32_t table, uint32_t percent)
 static uint32_t
 allowed(const struct clock *c)
 {
-	return c->id == GPU ? MIN(limit + 30, 100u) : limit;
+	const uint32_t now = burst ? limit_chip : limit;
+
+	return c->id == GPU ? MIN(now + 30, 100u) : now;
+}
+
+/*
+ * A warm battery does not get warmer by a quarter of a second at full speed, and that is what an application's opening is:
+ * the interface's thread busy, once, between two rests. So while the interface moves and a core has no time over, the
+ * battery's heat is not counted for BURST_MOST_MS together; what was used comes back at a fifth of the time that passes. (The
+ * chip's own heat counts always. A battery of 46 degrees and more has no bursts.)
+ */
+#define BURST_MOST_MS           1500
+static uint32_t burst_left = BURST_MOST_MS * 5;         /* fifths of milliseconds */
+static void
+burst_look(uint32_t busiest, bool moving, uint32_t passed_ms, int battery)
+{
+	burst_left = burst ? burst_left - MIN(burst_left, 5 * passed_ms) : MIN(burst_left + passed_ms, BURST_MOST_MS * 5u);
+	burst = moving && busiest >= 70 && battery < 46 && limit < limit_chip && burst_left > (burst ? 0 : 100u * 5);
 }
 
 /* the slowest speed that is at least KHZ, within what the heat leaves */
@@ -388,7 +407,6 @@ cache_ask(uint32_t what, bool set, uint32_t value)
  * change, so what it leaves is by where it is, not a step for every second it is there: all until 40 degrees, a tenth
  * less for each one more. A chip that does not say how hot it is runs at 60 %.
  */
-static uint32_t limit_chip = 100;
 static void
 limit_by_heat(uint32_t chip, int battery)
 {
@@ -546,7 +564,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &while_moving);
 	while (governing) {
 		uint32_t busy_of[32] = { 0 }, busiest = 0;
-		uint64_t now, hint = os_atomic_load(&moved_at, relaxed);
+		uint64_t now, passed, hint = os_atomic_load(&moved_at, relaxed);
 
 		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
 		if (!moving && os_atomic_load(&moved_at, relaxed) != hint) {
@@ -563,6 +581,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 				busiest = MAX(busiest, busy_of[i]);
 			}
 		}
+		absolutetime_to_nanoseconds(now - then, &passed);
 		then = now;
 		hint = os_atomic_load(&moved_at, relaxed);
 		moving = hint != 0 && now - hint < while_moving;
@@ -572,6 +591,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			most_chip = MAX(most_chip, chip);
 			limit_by_heat(chip, hakios_battery_temperature());
 		}
+		burst_look(busiest, moving, (uint32_t)(passed / NSEC_PER_MSEC), hakios_battery_temperature());
 		for (uint32_t i = 0; i < GOVERNED && governing; i++) {
 			struct clock *c = &clocks[i];
 			uint32_t busy = 0;
@@ -591,8 +611,8 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 
 			said = now;
 			hakios_say("clocks: small %u, middle %u, big %u, GPU %u, memory %u MHz (core %u measured: %u); %u degrees, %u at most since the "
-			    "last line, battery %d; %u %% allowed\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
-			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit);
+			    "last line, battery %d; %u %% allowed, %u ms of full speed left\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
+			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5);
 			most_chip = chip;
 		}
 	}

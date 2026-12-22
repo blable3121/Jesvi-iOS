@@ -211,7 +211,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nmemory_and_cache\n");
+		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\n");
 		return 0;
 	}
 	ready();
@@ -321,6 +321,33 @@ main(int argc, char **argv)
 		    cache_state[CACHE_ON] == 1, "on: %u", cache_state[CACHE_ON]);
 		deaf = true;
 		CHECK(cache_ask(CACHE_ON, false, 0) == ~0u, "an answer from nobody");
+	} else if (strcmp(argv[1], "bursts") == 0) {
+		struct clock *c = &clocks[2];
+		unsigned fast = 0;
+
+		speeds_of(c, speeds_table(), 100);
+		limit_by_heat(70, 44);
+		burst_look(100, false, 10, 44);
+		CHECK(allowed(c) == 60, "nothing moves: %u", allowed(c));
+		burst_look(40, true, 10, 44);
+		CHECK(allowed(c) == 60, "nothing busy: %u", allowed(c));
+		for (int i = 0; i < 6000; i++) {
+			burst_look(100, true, 10, 44);
+			fast += allowed(c) == 100;
+			CHECK(i != 100 || fast == 101, "the first second not at full speed: %u looks", fast);
+		}
+		CHECK(fast > 1000 && fast < 1500, "a minute of nothing but work: %u of 6000 looks at full speed", fast);
+		for (int i = 0; i < 1000; i++) {
+			burst_look(0, false, 10, 44);
+		}
+		limit_by_heat(95, 44);
+		burst_look(100, true, 10, 44);
+		CHECK(allowed(c) == 40, "a hot chip at %u %%", allowed(c));
+		for (int i = 0; i < 40; i++) {
+			limit_by_heat(60, 47);
+		}
+		burst_look(100, true, 10, 47);
+		CHECK(allowed(c) == 40, "a hot battery at %u %%", allowed(c));
 	} else {
 		struct clock *c = &clocks[3];
 
