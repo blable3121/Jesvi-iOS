@@ -187,6 +187,19 @@ psci_smp_init(void)
 	}
 }
 
+void (*psci_smp_core_power)(uint32_t phys_id, bool off);
+
+/* The calling processor is about to switch itself off, or runs again: the SoC's part, where it has one. */
+void
+psci_smp_say_power(bool off)
+{
+	void (*say)(uint32_t, bool) = os_atomic_load(&psci_smp_core_power, acquire);
+
+	if (say != NULL) {
+		say(getCpuDatap()->cpu_phys_id, off);
+	}
+}
+
 /* A processor other than the boot processor says how far it has come. */
 void
 psci_smp_cpu_reached(uint32_t stage)
@@ -198,6 +211,7 @@ psci_smp_cpu_reached(uint32_t stage)
 void
 psci_smp_cpu_running(void)
 {
+	psci_smp_say_power(false);
 	psci_smp_cpu_reached(PSCI_SMP_CPU_RUNNING);
 	/*
 	 * A core whose start was given up on, arriving after the others were told to stop: its own interrupt controller's
@@ -347,6 +361,7 @@ psci_smp_switch_off(bool system_ends)
 		gic_v3_irq_quiesce();
 	}
 	gic_v3_irq_cpu_shutdown();
+	psci_smp_say_power(true);
 	os_atomic_store(&psci_smp_cpu_stage[cpu_number()], PSCI_SMP_CPU_OFF, release);
 	__builtin_arm_dsb(DSB_SY);
 

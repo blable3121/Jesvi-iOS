@@ -28,6 +28,7 @@
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
+extern void hakios_exynos_cores_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
 extern void hakios_mali_init(void);             /* bsd/dev/board/mali.c */
@@ -94,6 +95,9 @@ hakios_drivers_init(void)
 	}
 
 	/* the processor */
+	if (CONFIG_EXYNOS_CORES) {
+		hakios_exynos_cores_init();  /* a core switched off loses its power */
+	}
 	if (CONFIG_QCOM_SCMI_PERF) {
 		hakios_scmi_perf_init();  /* firmware performance levels and limits */
 	}

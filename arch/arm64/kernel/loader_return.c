@@ -528,6 +528,9 @@ loader_jump(uint64_t reason, uint64_t code)
 	if (PE_parse_boot_argn("bootcpu", &own_core, sizeof(own_core))) {
 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_IMASKED);
 		gic_v3_irq_cpu_shutdown();
+#if defined(GENERIC_PSCI_SMP)
+		psci_smp_say_power(true);
+#endif
 	}
 #endif
 
