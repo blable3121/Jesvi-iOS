@@ -780,6 +780,7 @@ hakios_cpufreq_init(void)
 	uint32_t enabled = 0, cores[CPUFREQ_GROUPS] = { 0 }, before, here;
 
 	hakios_cpuload_start();
+	hakios_cputop_start();                          /* (boot-arg cputop=S: who the cores work for; board/cputop.c) */
 	PE_parse_boot_argn("cpufreq", &enabled, sizeof(enabled));
 	if (CONFIG_QCOM_DDR_VOTE) {
 		hakios_ddr_init(enabled != 0);  /* (the memory first, as before: bsd/dev/board/ddr.c) */

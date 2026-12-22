@@ -6,10 +6,14 @@
  * A process's time is its task's (recount_task_times: every thread's, the ones that are gone too), taken from each live
  * process in turn (proc_iterate holds a reference to it meanwhile). A process that came and went between two looks is
  * not seen, only counted: what each process had at the last look is kept by pid.
+ *
+ * Then the threads of the kernel's own process and of the busiest other one, the same way: by name, or by number and
+ * priority where nobody named one.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/proc_internal.h>
+#include <sys/bsdtask_info.h>
 #include <kern/recount.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -63,6 +67,70 @@ cputop_one(proc_t p, void *arg __unused)
 	return PROC_RETURNED;
 }
 
+#define CPUTOP_THREADS          512
+#define CPUTOP_THREADS_SHOWN    10
+static struct cputop_thread {
+	uint64_t        id, total, took;        /* (nanoseconds) */
+} threads_was[2][CPUTOP_THREADS], threads_now[CPUTOP_THREADS];
+static uint64_t thread_ids[CPUTOP_THREADS];
+static uint32_t threads_was_count[2];
+static int threads_was_pid[2];
+
+/* the threads of process PID that took most since the last look at it (place 0: the kernel's, 1: another's) */
+static void
+cputop_threads(uint32_t place, int pid, const char *name)
+{
+	struct proc_threadinfo_internal info;
+	proc_t p = pid == 0 ? kernproc : proc_find(pid);
+	char line[640] = "";
+	uint32_t count;
+	int at = 0;
+
+	if (p == PROC_NULL) {
+		return;
+	}
+	if (threads_was_pid[place] != pid) {
+		threads_was_pid[place] = pid;
+		threads_was_count[place] = 0;
+	}
+	count = (uint32_t)fill_taskthreadlist(proc_task(p), thread_ids, CPUTOP_THREADS, true) / sizeof(thread_ids[0]);
+	for (uint32_t i = 0; i < count; i++) {
+		struct cputop_thread *t = &threads_now[i];
+
+		*t = (struct cputop_thread){ .id = thread_ids[i] };
+		if (fill_taskthreadinfo(proc_task(p), t->id, true, &info, NULL, NULL) == 0) {
+			t->total = t->took = info.pth_user_time + info.pth_system_time;
+		}
+		for (uint32_t j = 0; j < threads_was_count[place]; j++) {
+			if (threads_was[place][j].id == t->id) {
+				t->took = t->total > threads_was[place][j].total ? t->total - threads_was[place][j].total : 0;
+				break;
+			}
+		}
+	}
+	bcopy(threads_now, threads_was[place], sizeof(threads_now[0]) * count);
+	threads_was_count[place] = count;
+	for (uint32_t shown = 0; shown < CPUTOP_THREADS_SHOWN && at < (int)sizeof(line) - 1; shown++) {
+		uint32_t best = 0;
+
+		for (uint32_t i = 1; i < count; i++) {
+			best = threads_now[i].took > threads_now[best].took ? i : best;
+		}
+		if (count == 0 || threads_now[best].took < NSEC_PER_MSEC) {
+			break;
+		}
+		if (fill_taskthreadinfo(proc_task(p), threads_now[best].id, true, &info, NULL, NULL) == 0) {
+			at += info.pth_name[0] != 0 ? snprintf(line + at, sizeof(line) - (size_t)at, " %s %llu", info.pth_name, threads_now[best].took / NSEC_PER_MSEC) :
+			    snprintf(line + at, sizeof(line) - (size_t)at, " #%llu(pri %d) %llu", threads_now[best].id, info.pth_curpri, threads_now[best].took / NSEC_PER_MSEC);
+		}
+		threads_now[best].took = 0;
+	}
+	if (p != kernproc) {
+		proc_rele(p);
+	}
+	hakios_tl("cputop: %s[%d]'s %u threads, ms:%s\n", name, pid, count, line);
+}
+
 static void
 cputop_thread(void *arg __unused, wait_result_t w __unused)
 {
@@ -114,6 +182,12 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 		absolutetime_to_nanoseconds(all, &ns);
 		hakios_tl("cputop: %u s: %llu ms of CPU in %u processes (%u new, %u gone); most, ms:%s\n", cputop_seconds,
 		    ns / NSEC_PER_MSEC, cputop_now_count, cputop_new, gone, line);
+		cputop_threads(0, 0, "kernel");
+		if (cputop_now_count > 1) {
+			const struct cputop_entry *other = &cputop_now[cputop_now[0].pid == 0 ? 1 : 0];
+
+			cputop_threads(1, other->pid, other->name);
+		}
 		bcopy(cputop_now, cputop_was, sizeof(cputop_now[0]) * cputop_now_count);
 		cputop_was_count = cputop_now_count;
 	}
