@@ -393,6 +393,27 @@ diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
          LDFLAGS_KERNEL_ONLY += -rdynamic -Wl,-force_load,$(KDKROOT)/System/Library/KernelSupport/lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a
  endif
  
+diff --git a/makedefs/MakeInc.dir b/makedefs/MakeInc.dir
+--- a/makedefs/MakeInc.dir
++++ b/makedefs/MakeInc.dir
+@@ -41,7 +41,7 @@ $(1)_recurse_target_list := $(addprefix $(1)_recurse_into_,$(2))
+ 
+ $$($(1)_recurse_target_list):
+ 	$(_v)$(MKDIR) $(CURDIR)/$$(patsubst $(1)_recurse_into_%,%,$$@)
+-	$(_v)$(MAKE) \
++	+$(_v)$(MAKE) \
+ 		-C $(CURDIR)/$$(patsubst $(1)_recurse_into_%,%,$$@) \
+ 		-f $(SOURCE)$$(patsubst $(1)_recurse_into_%,%,$$@)/Makefile \
+ 		CURRENT_KERNEL_CONFIG=$(CURRENT_KERNEL_CONFIG) \
+@@ -57,7 +57,7 @@ $$($(1)_recurse_target_list):
+ .PHONY: $(1)
+ 
+ $(1): $$($(1)_recurse_target_list)
+-	$(_v)$(MAKE) \
++	+$(_v)$(MAKE) \
+ 		-f $(firstword $(MAKEFILE_LIST)) \
+ 		CURRENT_KERNEL_CONFIG=$(CURRENT_KERNEL_CONFIG) \
+ 		CURRENT_ARCH_CONFIG=$(CURRENT_ARCH_CONFIG) \
 diff --git a/makedefs/MakeInc.top b/makedefs/MakeInc.top
 --- a/makedefs/MakeInc.top
 +++ b/makedefs/MakeInc.top
