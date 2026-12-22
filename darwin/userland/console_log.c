@@ -5,12 +5,14 @@
  * there. Inserted by name: CONSOLE_LOG="NAME ..." darwin/userland/root26-darwin.sh.
  *
  * Boot-arg oslog_of=WORD: what the framework whose path ends in WORD hands to os_log in that program is
- * written there too, whatever its level. iOS keeps Debug and Info off by the logging preferences, which
+ * written there instead, whatever its level. iOS keeps Debug and Info off by the logging preferences, which
  * a program in the applications' sandbox does not see changed. The first OSLOG_FIRST of each message,
  * then one of OSLOG_EVERY: a sensor's messages come hundreds of times a second.
  */
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <os/log.h>
@@ -127,26 +129,44 @@ write_message(const char *format, const uint8_t *arguments, uint32_t size)
 extern void _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *arguments, uint32_t size);
 
 static bool
-hk_os_log_type_enabled(os_log_t log, os_log_type_t type)
+listened_type_enabled(os_log_t log __attribute__((unused)), os_log_type_t type __attribute__((unused)))
 {
-	return of_the_framework(__builtin_return_address(0)) || os_log_type_enabled(log, type);
+	return of_the_framework(__builtin_return_address(0));
 }
 
 static void
-hk_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *arguments, uint32_t size)
+listened_impl(void *dso __attribute__((unused)), os_log_t log __attribute__((unused)), os_log_type_t type __attribute__((unused)),
+    const char *format, uint8_t *arguments, uint32_t size)
 {
 	if (format != NULL && of_the_framework(format) && its_turn(format)) {
 		write_message(format, arguments, size);
 	}
-	_os_log_impl(dso, log, type, format, arguments, size);
 }
 
-__attribute__((used)) static const struct {
-	const void *replacement, *replacee;
-} interposed[] __attribute__((section("__DATA,__interpose"))) = {
-	{ (const void *)hk_os_log_type_enabled, (const void *)os_log_type_enabled },
-	{ (const void *)hk_os_log_impl, (const void *)_os_log_impl },
-};
+/*
+ * The first four words of a function made a jump to another one. The shared cache's images call each other
+ * straight, not through a pointer, so dyld's interposing does not see it; and what else the program logs is
+ * lost while it is listened to.
+ */
+static int
+made_a_jump(const void *function, const void *target)
+{
+	uint32_t *at = (uint32_t *)ptrauth_strip(function, ptrauth_key_function_pointer);
+	const uint64_t there = (uint64_t)ptrauth_strip(target, ptrauth_key_function_pointer);
+	const vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
+	const vm_size_t size = (((vm_address_t)at + 16 + vm_page_size - 1) & ~(vm_address_t)(vm_page_size - 1)) - page;
+	const uint32_t jump[4] = { 0x58000050 /* ldr x16, .+8 */, 0xd61f0200 /* br x16 */, (uint32_t)there, (uint32_t)(there >> 32) };
+
+	if (vm_protect(mach_task_self(), page, size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+		return 0;
+	}
+	memcpy(at, jump, sizeof(jump));
+	if (vm_protect(mach_task_self(), page, size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+		return 0;
+	}
+	sys_icache_invalidate(at, sizeof(jump));
+	return 1;
+}
 
 __attribute__((constructor)) static void
 stderr_to_console(void)
@@ -163,5 +183,8 @@ stderr_to_console(void)
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && (word = strstr(arguments, "oslog_of=")) != NULL &&
 	    sscanf(word + sizeof("oslog_of=") - 1, "%63s", wanted) == 1) {
 		_dyld_register_func_for_add_image(image_came);
+		dprintf(2, "oslog %s: %s is listened to: %d %d\n", getprogname(), wanted,
+		    made_a_jump((const void *)_os_log_impl, (const void *)listened_impl),
+		    made_a_jump((const void *)os_log_type_enabled, (const void *)listened_type_enabled));
 	}
 }
