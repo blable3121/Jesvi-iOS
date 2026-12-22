@@ -169,6 +169,23 @@ gic_v2_register(uint64_t base, uint64_t offset)
 	return (volatile uint32_t *)(uintptr_t)(base + offset);
 }
 
+/* Whether this core's CPU interface passes interrupts on: set, and what it was returned. */
+static uint64_t
+interrupts_signalled(const struct platform *plat, uint64_t on)
+{
+	uint64_t was;
+
+	if (plat->gic_version == 2) {
+		was = *gic_v2_register(plat->gic_redist, 0x00);
+		*gic_v2_register(plat->gic_redist, 0x00) = (uint32_t)on;
+		__asm__ volatile ("dsb sy\n\tisb");
+	} else {
+		__asm__ volatile ("mrs %0, S3_0_C12_C12_7" : "=r" (was));       /* ICC_IGRPEN1_EL1 */
+		__asm__ volatile ("msr S3_0_C12_C12_7, %0\n\tisb" : : "r" (on));
+	}
+	return was;
+}
+
 static void
 gic_v2_save(const struct platform *plat)
 {

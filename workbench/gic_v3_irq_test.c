@@ -364,11 +364,13 @@ v2(void)
 		set32(gicd_mem, GICD_ITARGETSR(intid), 0x80808080);     /* CPU interface 7 */
 	}
 	set32(gicr_mem, GICC_IAR, 1023);
+	set32(gicd_mem, GICD_IGROUPR(0), 0xffffffff);
 	CHECK(init(), "bring-up panicked: %s", panic_text);
 	CHECK(nwrites == 0, "no system register written (%u were)", nwrites);
 	CHECK(reg32(gicr_mem, GICC_CTLR) == 1 && reg32(gicr_mem, GICC_PMR) == 0xff, "its CPU interface on");
 	CHECK(reg32(gicd_mem, GICD_CTLR) & 1, "the distributor on");
 	CHECK(reg32(gicd_mem, GICD_ISENABLER(0)) == (1u << GIC_INTID_VTIMER | 3), "the timer and the signals on");
+	CHECK((reg32(gicd_mem, GICD_IGROUPR(0)) & (1u << GIC_INTID_VTIMER | 3)) == 0, "none of them in the group CTLR's bit 0 is not");
 	gic_v3_irq_signal(0x101);
 	CHECK(reg32(gicd_mem, GICD_SGIR) == 0x800000, "signal to interface 7: 0x%x", reg32(gicd_mem, GICD_SGIR));
 	set32(gicd_mem, GICD_SGIR, 0);

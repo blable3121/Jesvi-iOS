@@ -104,6 +104,7 @@ static vm_offset_t gicd_base, gicr_base;
 #define GICC_BPR                0x0008
 #define GICC_IAR                0x000c      /* [9:0] the interrupt, [12:10] who sent it, if it is an SGI */
 #define GICC_EOIR               0x0010      /* ... written back whole */
+#define GICC_HPPIR              0x0018      /* as IAR, nothing acknowledged */
 #define GICC_SIZE_LEAST         0x1000      /* every register above; GICC_DIR, not used, is past it */
 
 static bool        gic_v2;
@@ -160,6 +161,8 @@ uint64_t gic_v3_spi_count(uint32_t intid);
 void gic_v3_irq_cpu_shutdown(void);
 void gic_v3_irq_sleep_enter(void);
 void gic_v3_irq_sleep_exit(void);
+uint32_t gic_v3_irq_sleep_take(void);
+uint64_t gic_v3_irq_sleep_pending(void);
 void gic_v3_irq_signal(uint32_t phys_id);
 void gic_v3_irq_signal_stop(uint32_t phys_id);
 
@@ -257,6 +260,15 @@ gic_v2_self(void)
 		}
 	}
 	panic("gic: v2: the distributor does not say which CPU interface cpu %d is", cpu_number());
+}
+
+/* The group of interrupts we take, in their word of IGROUPR: see gic_v3_irq_cpu_init(). */
+static void
+gic_group_set(vm_offset_t igroupr, uint32_t bits)
+{
+	uint32_t was = gic_read32(igroupr);
+
+	gic_write32(igroupr, gic_v2 ? was & ~bits : was | bits);
 }
 
 static void
@@ -412,7 +424,7 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	gic_v3_spi_mask(intid);
 	gic_write32(gicd_base + GICD_ICPENDR(intid / 32), 1u << (intid % 32));
 	gic_write32(gicd_base + GICD_ICACTIVER(intid / 32), 1u << (intid % 32));
-	gic_write32(gicd_base + GICD_IGROUPR(intid / 32), gic_read32(gicd_base + GICD_IGROUPR(intid / 32)) | 1u << (intid % 32));
+	gic_group_set(gicd_base + GICD_IGROUPR(intid / 32), 1u << (intid % 32));
 	if (!gic_v2) {
 		gic_write32(gicd_base + GICD_IGRPMODR(intid / 32), gic_read32(gicd_base + GICD_IGRPMODR(intid / 32)) & ~(1u << (intid % 32)));
 	}
@@ -562,6 +574,9 @@ gic_v3_irq_cpu_shutdown(void)
 	if (own != 0) {
 		gic_write32(own + GICD_ICENABLER(0), 0xffffffffu);
 		gic_write32(own + GICD_ICPENDR(0), 0xffffffffu);
+		if (gic_v2) {
+			gic_write32(own + GICD_CPENDSGIR0, 0xffffffffu);
+		}
 		gic_write32(own + GICD_ICACTIVER(0), 0xffffffffu);
 	}
 	gic_group_enable(false);
@@ -601,6 +616,26 @@ gic_v3_irq_sleep_exit(void)
 		*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
 	}
 	gic_priority_mask(0xff);
+}
+
+/* Asleep, with interrupts off: the one that ended the WFI taken and ended, its number returned; 1020 or more: none. */
+uint32_t
+gic_v3_irq_sleep_take(void)
+{
+	uint64_t iar = gic_acknowledge();
+	uint32_t intid = gic_intid(iar);
+
+	if (intid < GIC_INTID_SPURIOUS_MIN) {
+		gic_end(iar);
+	}
+	return intid;
+}
+
+/* ... and the highest pending one, not taken */
+uint64_t
+gic_v3_irq_sleep_pending(void)
+{
+	return gic_v2 ? gic_read32(gicc_base + GICC_HPPIR) : __builtin_arm_rsr64("ICC_HPPIR1_EL1");
 }
 
 static vm_offset_t
@@ -745,8 +780,12 @@ own_interrupts:
 		mine |= sgis;
 	}
 
-	/* Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled */
-	gic_write32(own + GICD_IGROUPR(0), gic_read32(own + GICD_IGROUPR(0)) | mine);
+	/*
+	 * Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled. A GICv2 has its groups for the secure
+	 * side alone: written here they are ignored, and what we have is what CTLR's bit 0 lets through. Where there is no
+	 * secure side (QEMU's), that bit is Group 0's: there they have to be of it, or none would ever arrive.
+	 */
+	gic_group_set(own + GICD_IGROUPR(0), mine);
 	if (!gic_v2) {
 		gic_write32(own + GICD_IGRPMODR(0), gic_read32(own + GICD_IGRPMODR(0)) & ~mine);
 	}
