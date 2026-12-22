@@ -415,6 +415,9 @@ struct mm_air_library;
 struct mm_air_function;
 struct mm_air_library *mm_air_library_new(const void *bytes, size_t size, bool bare_air);
 void mm_air_library_destroy(struct mm_air_library *);
+/* The device whose cache keeps the interfaces of the library's functions; it must outlive the library. None: each is
+ * read from the bitcode every time. */
+void mm_air_library_set_device(struct mm_air_library *, struct mm_device *);
 unsigned mm_air_library_count(const struct mm_air_library *);
 const char *mm_air_library_name(const struct mm_air_library *, unsigned index);
 struct mm_air_function *mm_air_function_new(const struct mm_air_library *, const char *name);
@@ -461,6 +464,8 @@ struct NmbFunction;
 const struct mm_air_function *mm_function_air(const struct NmbFunction *);
 /* Where compiled shaders are kept: DIR/mali-metal (nmb_device_open's cache directory); NULL or "": nowhere. */
 void mm_device_set_cache(struct mm_device *, const char *dir);
+/* Whether it has a cache at all: that directory, or the entries made ahead (shaders.pack). */
+bool mm_device_keeps(const struct mm_device *);
 /* What the shader cache did since the device opened (the tests). */
 void mm_device_shader_stats(const struct mm_device *, unsigned *compiles, unsigned *hits, unsigned *stores);
 

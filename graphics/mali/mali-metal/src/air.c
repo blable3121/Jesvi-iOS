@@ -17,13 +17,27 @@
  * header, the pan_shader_info, the varying layout and the code, with a BLAKE3 hash of the payload that is checked on
  * every load (an entry that does not match is a miss, and is rewritten). Writes go to a temporary file renamed into
  * place, so a reader never sees half an entry.
+ *
+ * A function's interface (its varyings, resources and own samplers) is kept there too, under a key of its bitcode and
+ * its constant values: reading it out of the bitcode takes three passes over the module, 57 ms for each of the hundred
+ * variants Core Animation makes of its fixed_frag, on the thread that opens an app.
+ *
+ * Beside that directory, which starts empty, there is one file of entries made ahead (shaders.pack in the driver's own
+ * bundle, or MM_PACK=FILE; tools/ios27/metal2/pack-shaders.py makes it): the same bytes, sorted by key, mapped once.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1 /* dladdr */
+#endif
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -53,6 +67,7 @@ static const char mm_cache_magic[8] = "mmshade1";
 
 struct mm_air_library {
    void *ctx;
+   struct mm_device *dev; /* whose cache holds the functions' interfaces, or NULL: none (mm_air_library_set_device) */
    unsigned count;
    const char **names;
    const void **bitcode;
@@ -589,8 +604,202 @@ mm_air_lower_clip_distance(nir_shader *nir, const struct pan_varying_layout *vs_
    return true;
 }
 
-struct mm_air_function *
-mm_air_function_new(const struct mm_air_library *l, const char *name)
+/* The bytes kept under a key, in the pack or the cache's directory (the disk cache, below). *owned: to be freed. */
+static const void *mm_entry_read(const struct mm_device *dev, const blake3_hash key, size_t *size, void **owned);
+static bool mm_entry_write(const struct mm_device *dev, const blake3_hash key, const struct iovec *parts, int count);
+
+/* ---- a function's interface, kept ---------------------------------------------------------------------------- */
+
+/* Bump when what the translator says of an interface, or how it is kept, changes. */
+#define MM_IFACE_VERSION 1
+static const char mm_iface_magic[8] = "mmiface1";
+
+/* What follows it: the constants, the resources, the varyings, the attributes, and their strings. A pointer to a string
+ * is kept as its place in the strings plus one, 0 for NULL. */
+struct mm_iface_header {
+   char magic[8];
+   uint32_t version, size; /* of all that follows the header */
+   blake3_hash key;
+   blake3_hash sum; /* of what follows the header */
+   struct air_shader_info info; /* its pointers NULL */
+   uint32_t num_constants, strings;
+   uint8_t fc_hash[32];
+   bool reads_position;
+};
+
+static void
+mm_iface_key(const struct mm_air_function *f, blake3_hash key)
+{
+   const uint32_t sizes[] = {MM_IFACE_VERSION, sizeof(struct mm_iface_header), sizeof(struct air_constant_value),
+                             sizeof(struct air_resource), sizeof(struct air_varying),
+                             sizeof(struct air_vertex_attribute), PAN_ARCH, f->specialized, f->num_fc_values};
+   struct mesa_blake3 b;
+   _mesa_blake3_init(&b);
+   _mesa_blake3_update(&b, "mali-metal interface", 20);
+   _mesa_blake3_update(&b, sizes, sizeof(sizes));
+   _mesa_blake3_update(&b, f->entry, strlen(f->entry) + 1);
+   for (unsigned i = 0; i < f->num_fc_values; i++) {
+      const struct air_function_constant_value *v = &f->fc_values[i];
+      const uint32_t w[3] = {v->index, v->type, v->name != NULL};
+      _mesa_blake3_update(&b, w, sizeof(w));
+      if (v->name)
+         _mesa_blake3_update(&b, v->name, strlen(v->name) + 1);
+      _mesa_blake3_update(&b, v->bytes, sizeof(v->bytes));
+   }
+   _mesa_blake3_update(&b, f->bitcode, f->size);
+   _mesa_blake3_final(&b, key);
+}
+
+static const char *
+mm_iface_keep(struct util_dynarray *strings, const char *s)
+{
+   if (!s)
+      return NULL;
+   const uintptr_t at = strings->size + 1;
+   util_dynarray_append_array(strings, char, s, strlen(s) + 1);
+   return (const char *)at;
+}
+
+/* A kept string's place back into a pointer; false: outside the strings (which end in a zero). */
+static bool
+mm_iface_string(const char **s, const char *strings, uint32_t size)
+{
+   const uintptr_t at = (uintptr_t)*s;
+   if (at > size)
+      return false;
+   *s = at ? strings + at - 1 : NULL;
+   return true;
+}
+
+static bool
+mm_iface_load(struct mm_device *dev, struct mm_air_function *f, const blake3_hash key)
+{
+   size_t size;
+   void *owned;
+   const uint8_t *entry = mm_entry_read(dev, key, &size, &owned);
+   struct mm_iface_header h;
+   bool ok = entry && size > sizeof(h);
+   if (ok) {
+      memcpy(&h, entry, sizeof(h));
+      ok = !memcmp(h.magic, mm_iface_magic, sizeof(h.magic)) && h.version == MM_IFACE_VERSION &&
+           h.size == size - sizeof(h) && !memcmp(h.key, key, sizeof(blake3_hash));
+   }
+   if (ok) {
+      blake3_hash sum;
+      _mesa_blake3_compute(entry + sizeof(h), h.size, sum);
+      const uint64_t need = (uint64_t)h.num_constants * sizeof(struct air_constant_value) +
+                            (uint64_t)h.info.num_resources * sizeof(struct air_resource) +
+                            (uint64_t)h.info.num_varyings * sizeof(struct air_varying) +
+                            (uint64_t)h.info.num_vertex_attributes * sizeof(struct air_vertex_attribute) + h.strings;
+      ok = need == h.size && !memcmp(sum, h.sum, sizeof(sum)) && (!h.strings || !entry[size - 1]);
+   }
+   if (ok) {
+      /* one copy, aligned as malloc's: the tables are each a multiple of their own alignment, widest first */
+      uint8_t *at = ralloc_size(f->ctx, h.size + 1);
+      memcpy(at, entry + sizeof(h), h.size);
+      const char *strings = (const char *)at + h.size - h.strings;
+      f->info = h.info;
+      f->constants = (struct air_constant_value *)at;
+      f->num_constants = h.num_constants;
+      at += h.num_constants * sizeof(struct air_constant_value);
+      f->info.resources = (struct air_resource *)at;
+      at += h.info.num_resources * sizeof(struct air_resource);
+      f->info.varyings = (struct air_varying *)at;
+      at += h.info.num_varyings * sizeof(struct air_varying);
+      f->info.vertex_attributes = (struct air_vertex_attribute *)at;
+      for (unsigned i = 0; i < h.info.num_resources; i++)
+         ok = ok && mm_iface_string(&f->info.resources[i].name, strings, h.strings) &&
+              mm_iface_string(&f->info.resources[i].type_name, strings, h.strings);
+      for (unsigned i = 0; i < h.info.num_varyings; i++)
+         ok = ok && mm_iface_string(&f->info.varyings[i].name, strings, h.strings);
+      for (unsigned i = 0; i < h.info.num_vertex_attributes; i++)
+         ok = ok && mm_iface_string(&f->info.vertex_attributes[i].name, strings, h.strings) &&
+              mm_iface_string(&f->info.vertex_attributes[i].type_name, strings, h.strings) &&
+              mm_iface_string(&f->info.vertex_attributes[i].function_constant, strings, h.strings);
+      f->info.entry_point = f->entry;
+      f->stage = h.info.stage;
+      f->reads_position = h.reads_position;
+      memcpy(f->fc_hash, h.fc_hash, sizeof(f->fc_hash));
+      if (!ok) {
+         memset(&f->info, 0, sizeof(f->info));
+         f->constants = NULL;
+         f->num_constants = 0;
+      }
+   }
+   free(owned);
+   return ok;
+}
+
+static void
+mm_iface_store(struct mm_device *dev, const struct mm_air_function *f, const blake3_hash key)
+{
+   struct util_dynarray strings;
+   util_dynarray_init(&strings, NULL);
+   void *ctx = ralloc_context(NULL);
+   const size_t nr = f->info.num_resources, nv = f->info.num_varyings, na = f->info.num_vertex_attributes;
+   struct air_resource *r = ralloc_memdup(ctx, f->info.resources, nr * sizeof(*r));
+   struct air_varying *v = ralloc_memdup(ctx, f->info.varyings, nv * sizeof(*v));
+   struct air_vertex_attribute *a = ralloc_memdup(ctx, f->info.vertex_attributes, na * sizeof(*a));
+   for (unsigned i = 0; i < nr; i++) {
+      r[i].name = mm_iface_keep(&strings, r[i].name);
+      r[i].type_name = mm_iface_keep(&strings, r[i].type_name);
+   }
+   for (unsigned i = 0; i < nv; i++)
+      v[i].name = mm_iface_keep(&strings, v[i].name);
+   for (unsigned i = 0; i < na; i++) {
+      a[i].name = mm_iface_keep(&strings, a[i].name);
+      a[i].type_name = mm_iface_keep(&strings, a[i].type_name);
+      a[i].function_constant = mm_iface_keep(&strings, a[i].function_constant);
+   }
+   struct mm_iface_header h;
+   memset(&h, 0, sizeof(h));
+   memcpy(h.magic, mm_iface_magic, sizeof(h.magic));
+   h.version = MM_IFACE_VERSION;
+   memcpy(h.key, key, sizeof(blake3_hash));
+   h.info = f->info;
+   h.info.entry_point = NULL;
+   h.info.resources = NULL;
+   h.info.varyings = NULL;
+   h.info.vertex_attributes = NULL;
+   h.info.notes = NULL; /* for the translator's own reports */
+   h.info.num_notes = 0;
+   h.info.constant_data = NULL;
+   h.info.constant_data_size = 0;
+   h.num_constants = f->num_constants;
+   h.strings = strings.size;
+   memcpy(h.fc_hash, f->fc_hash, sizeof(h.fc_hash));
+   h.reads_position = f->reads_position;
+   const struct iovec part[] = {
+      {&h, sizeof(h)},
+      {f->constants, f->num_constants * sizeof(*f->constants)},
+      {r, nr * sizeof(*r)},
+      {v, nv * sizeof(*v)},
+      {a, na * sizeof(*a)},
+      {strings.data, strings.size},
+   };
+   struct mesa_blake3 b;
+   _mesa_blake3_init(&b);
+   for (unsigned i = 1; i < ARRAY_SIZE(part); i++) {
+      if (part[i].iov_len)
+         _mesa_blake3_update(&b, part[i].iov_base, part[i].iov_len);
+      h.size += part[i].iov_len;
+   }
+   _mesa_blake3_final(&b, h.sum);
+   mm_entry_write(dev, key, part, ARRAY_SIZE(part));
+   util_dynarray_fini(&strings);
+   ralloc_free(ctx);
+}
+
+void
+mm_air_library_set_device(struct mm_air_library *l, struct mm_device *dev)
+{
+   l->dev = dev;
+}
+
+/* The function `name`, with these constant values (`specialized`) or with none given. */
+static struct mm_air_function *
+mm_air_function_make(const struct mm_air_library *l, const char *name, const struct mm_function_constant *values,
+                     unsigned count, bool specialized)
 {
    unsigned i = 0;
    while (i < l->count && (!name || strcmp(l->names[i], name)))
@@ -605,6 +814,25 @@ mm_air_function_new(const struct mm_air_library *l, const char *name)
    f->bitcode = ralloc_memdup(ctx, l->bitcode[i], l->size[i]); /* a function outlives its library */
    f->size = l->size[i];
    f->entry = ralloc_strdup(ctx, l->names[i]);
+   if (specialized) {
+      f->fc_values = rzalloc_array(ctx, struct air_function_constant_value, count ? count : 1);
+      for (unsigned n = 0; n < count; n++) {
+         f->fc_values[n].index = values[n].index;
+         f->fc_values[n].name = values[n].name ? ralloc_strdup(ctx, values[n].name) : NULL;
+         f->fc_values[n].type = values[n].type;
+         memcpy(f->fc_values[n].bytes, values[n].bytes, sizeof(f->fc_values[n].bytes));
+      }
+      f->num_fc_values = count;
+      f->specialized = true;
+   }
+   blake3_hash key;
+   const bool kept = l->dev && mm_device_keeps(l->dev);
+   if (kept) {
+      mm_iface_key(f, key);
+      if (mm_iface_load(l->dev, f, key))
+         return f;
+   }
+
    const char *err = NULL;
    struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true};
    nir_shader *iface =
@@ -617,61 +845,56 @@ mm_air_function_new(const struct mm_air_library *l, const char *name)
       if (mm_switch_visible() && air_module_stage(ctx, f->bitcode, f->size, NULL, &serr) == MESA_SHADER_NONE) {
          memset(&f->info, 0, sizeof(f->info));
          f->info.stage = MESA_SHADER_NONE;
-         f->stage = MESA_SHADER_NONE;
          f->visible = true;
-         return f;
+      } else {
+         mm_set_error("mali-metal: not supported: function %s: %s", f->entry, err ? err : "unreadable");
+         ralloc_free(ctx);
+         return NULL;
       }
-      mm_set_error("mali-metal: not supported: function %s: %s", f->entry, err ? err : "unreadable");
-      ralloc_free(ctx);
-      return NULL;
    }
    f->stage = f->info.stage;
-   f->reads_position =
-      f->stage == MESA_SHADER_FRAGMENT && BITSET_TEST(iface->info.system_values_read, SYSTEM_VALUE_FRAG_COORD);
-   /* Function constants: the module's own list, each at zero until nmb_function_new_specialized (M2) gives values. */
-   f->num_constants = air_module_function_constants(ctx, f->bitcode, f->size, &f->constants);
+   if (!f->visible) {
+      f->reads_position =
+         f->stage == MESA_SHADER_FRAGMENT && BITSET_TEST(iface->info.system_values_read, SYSTEM_VALUE_FRAG_COORD);
+      /* Function constants: the module's own list, each at zero until nmb_function_new_specialized (M2) gives values. */
+      f->num_constants = air_module_function_constants(ctx, f->bitcode, f->size, &f->constants);
+   }
+   if (specialized) {
+      /* air_function_constants_hash checks what Metal checks: every required constant set, each value's type */
+      bool ok = air_function_constants_hash(ctx, f->bitcode, f->size, f->entry, f->fc_values, count, f->fc_hash, &err);
+      /* The interface is the one these values give: a varying, a target or a resource under a predicate is there or
+       * not by them (the one above is read with every constant at zero), and a pipeline links by it. */
+      struct air_shader_info info;
+      if (ok && !f->visible) {
+         ok = air_to_nir_specialized(ctx, f->bitcode, f->size, f->entry, &opts,
+                                     mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, f->fc_values, count,
+                                     &err) != NULL;
+         if (ok)
+            f->info = info;
+      }
+      if (!ok) {
+         mm_set_error("mali-metal: not supported: function %s with %u constant values: %s", f->entry, count,
+                      err ? err : "refused");
+         mm_air_function_destroy(f);
+         return NULL;
+      }
+   }
+   if (kept && !f->visible)
+      mm_iface_store(l->dev, f, key);
    return f;
+}
+
+struct mm_air_function *
+mm_air_function_new(const struct mm_air_library *l, const char *name)
+{
+   return mm_air_function_make(l, name, NULL, 0, false);
 }
 
 struct mm_air_function *
 mm_air_function_specialize(const struct mm_air_library *l, const char *name, const struct mm_function_constant *values,
                            unsigned count)
 {
-   struct mm_air_function *f = mm_air_function_new(l, name);
-   if (!f)
-      return NULL;
-   f->fc_values = rzalloc_array(f->ctx, struct air_function_constant_value, count ? count : 1);
-   for (unsigned i = 0; i < count; i++) {
-      f->fc_values[i].index = values[i].index;
-      f->fc_values[i].name = values[i].name ? ralloc_strdup(f->ctx, values[i].name) : NULL;
-      f->fc_values[i].type = values[i].type;
-      memcpy(f->fc_values[i].bytes, values[i].bytes, sizeof(f->fc_values[i].bytes));
-   }
-   f->num_fc_values = count;
-   f->specialized = true;
-   /* air_function_constants_hash checks what Metal checks: every required constant set, each value's type */
-   const char *err = NULL;
-   if (!air_function_constants_hash(f->ctx, f->bitcode, f->size, f->entry, f->fc_values, count, f->fc_hash, &err)) {
-      mm_set_error("mali-metal: not supported: function %s with %u constant values: %s", f->entry, count,
-                   err ? err : "refused");
-      mm_air_function_destroy(f);
-      return NULL;
-   }
-   /* The interface is the one these values give: a varying, a target or a resource under a predicate is there or
-    * not by them (mm_air_function_new's is read with every constant at zero), and a pipeline links by it. */
-   struct air_to_nir_options opts = {.interface_only = true, .interface_inline_samplers = true};
-   struct air_shader_info info;
-   if (!f->visible && !air_to_nir_specialized(f->ctx, f->bitcode, f->size, f->entry, &opts,
-                                              mm_air_nir_options(MESA_SHADER_FRAGMENT), &info, f->fc_values, count,
-                                              &err)) {
-      mm_set_error("mali-metal: not supported: function %s with %u constant values: %s", f->entry, count,
-                   err ? err : "refused");
-      mm_air_function_destroy(f);
-      return NULL;
-   }
-   if (!f->visible)
-      f->info = info;
-   return f;
+   return mm_air_function_make(l, name, values, count, true);
 }
 
 unsigned
@@ -731,6 +954,90 @@ mm_device_set_cache(struct mm_device *dev, const char *dir)
    memcpy(dev->cache, path, sizeof(path));
 }
 
+/* The entries made ahead: "mmpack01", their count, then for each its key, place and size, sorted by key, then the
+ * entries, each the bytes a file of the directory would have. */
+struct mm_pack_entry {
+   blake3_hash key;
+   uint64_t at, size;
+};
+struct mm_pack_header {
+   char magic[8];
+   uint64_t count;
+   struct mm_pack_entry entries[];
+};
+static const char mm_pack_magic[8] = "mmpack01";
+static const struct mm_pack_header *mm_pack;
+static size_t mm_pack_size;
+
+static void
+mm_pack_open(void)
+{
+   char path[1024];
+   const char *named = getenv("MM_PACK");
+   Dl_info me;
+   if (named && *named) {
+      if (snprintf(path, sizeof(path), "%s", named) >= (int)sizeof(path))
+         return;
+   } else {
+      if (!dladdr((const void *)mm_pack_open, &me) || !me.dli_fname)
+         return;
+      const char *slash = strrchr(me.dli_fname, '/');
+      if (!slash || snprintf(path, sizeof(path), "%.*s/shaders.pack", (int)(slash - me.dli_fname), me.dli_fname) >=
+                       (int)sizeof(path))
+         return;
+   }
+   const int fd = open(path, O_RDONLY | O_CLOEXEC);
+   if (fd < 0)
+      return;
+   struct stat st;
+   if (fstat(fd, &st) == 0 && st.st_size > (off_t)sizeof(struct mm_pack_header)) {
+      const struct mm_pack_header *p = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+      if (p != MAP_FAILED) {
+         if (!memcmp(p->magic, mm_pack_magic, sizeof(p->magic)) &&
+             p->count <= (st.st_size - sizeof(*p)) / sizeof(p->entries[0])) {
+            mm_pack = p;
+            mm_pack_size = st.st_size;
+         } else {
+            munmap((void *)p, st.st_size);
+         }
+      }
+   }
+   close(fd);
+}
+
+static const void *
+mm_pack_find(const blake3_hash key, size_t *size)
+{
+   static pthread_once_t once = PTHREAD_ONCE_INIT;
+   pthread_once(&once, mm_pack_open);
+   uint64_t low = 0, high = mm_pack ? mm_pack->count : 0;
+   while (low < high) {
+      const uint64_t mid = low + (high - low) / 2;
+      const struct mm_pack_entry *e = &mm_pack->entries[mid];
+      const int order = memcmp(key, e->key, sizeof(blake3_hash));
+      if (!order) {
+         if (e->at > mm_pack_size || e->size > mm_pack_size - e->at)
+            return NULL;
+         *size = e->size;
+         return (const uint8_t *)mm_pack + e->at;
+      }
+      if (order < 0)
+         high = mid;
+      else
+         low = mid + 1;
+   }
+   return NULL;
+}
+
+bool
+mm_device_keeps(const struct mm_device *dev)
+{
+   size_t size;
+   static const blake3_hash none;
+   mm_pack_find(none, &size); /* the pack opened */
+   return dev->cache[0] || mm_pack;
+}
+
 static void
 mm_cache_path(const struct mm_device *dev, const blake3_hash key, char *out, size_t size)
 {
@@ -739,43 +1046,85 @@ mm_cache_path(const struct mm_device *dev, const blake3_hash key, char *out, siz
    snprintf(out, size, "%s/%s.bin", dev->cache, hex);
 }
 
+/* The directory's first: an entry is written there when the pack's is of another version. */
+static const void *
+mm_entry_read(const struct mm_device *dev, const blake3_hash key, size_t *size, void **owned)
+{
+   *owned = NULL;
+   if (dev->cache[0]) {
+      char path[600];
+      mm_cache_path(dev, key, path, sizeof(path));
+      const int fd = open(path, O_RDONLY | O_CLOEXEC);
+      if (fd >= 0) {
+         struct stat st;
+         void *bytes = NULL;
+         if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < (64 << 20) && (bytes = malloc(st.st_size)) &&
+             read(fd, bytes, st.st_size) == st.st_size) {
+            close(fd);
+            *size = st.st_size;
+            return *owned = bytes;
+         }
+         free(bytes);
+         close(fd);
+      }
+   }
+   return mm_pack_find(key, size);
+}
+
+static bool
+mm_entry_write(const struct mm_device *dev, const blake3_hash key, const struct iovec *parts, int count)
+{
+   if (!dev->cache[0])
+      return false;
+   char path[600], tmp[640];
+   mm_cache_path(dev, key, path, sizeof(path));
+   /* the process's and this store's: two threads storing one key (pipelines are made on several) write two files */
+   static unsigned stores;
+   snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, (int)getpid(), __atomic_add_fetch(&stores, 1, __ATOMIC_RELAXED));
+   FILE *f = fopen(tmp, "wb");
+   if (!f)
+      return false;
+   bool ok = true;
+   for (int i = 0; ok && i < count; i++)
+      ok = !parts[i].iov_len || fwrite(parts[i].iov_base, parts[i].iov_len, 1, f) == 1;
+   ok = fclose(f) == 0 && ok;
+   ok = ok && rename(tmp, path) == 0;
+   if (!ok)
+      unlink(tmp);
+   return ok;
+}
+
 static bool
 mm_cache_load(struct mm_device *dev, const blake3_hash key, struct pan_shader_info *info,
               struct pan_varying_layout *layout, struct util_dynarray *code)
 {
-   if (!dev->cache[0])
-      return false;
-   char path[600];
-   mm_cache_path(dev, key, path, sizeof(path));
-   FILE *f = fopen(path, "rb");
-   if (!f)
-      return false;
+   size_t size;
+   void *owned;
+   const uint8_t *entry = mm_entry_read(dev, key, &size, &owned);
+   const size_t fixed = sizeof(struct mm_cache_header) + sizeof(*info) + sizeof(*layout);
    struct mm_cache_header h;
-   bool ok = fread(&h, sizeof(h), 1, f) == 1 && !memcmp(h.magic, mm_cache_magic, sizeof(h.magic)) &&
-             h.version == MM_CACHE_VERSION && h.info_size == sizeof(*info) && h.layout_size == sizeof(*layout) &&
-             h.code_size > 0 && h.code_size < (64u << 20) && !memcmp(h.key, key, sizeof(blake3_hash));
-   void *code_bytes = ok ? malloc(h.code_size) : NULL;
-   ok = ok && code_bytes && fread(info, sizeof(*info), 1, f) == 1 && fread(layout, sizeof(*layout), 1, f) == 1 &&
-        fread(code_bytes, h.code_size, 1, f) == 1 && fgetc(f) == EOF;
-   fclose(f);
+   bool ok = entry && size > fixed;
    if (ok) {
-      struct mesa_blake3 b;
+      memcpy(&h, entry, sizeof(h));
+      ok = !memcmp(h.magic, mm_cache_magic, sizeof(h.magic)) && h.version == MM_CACHE_VERSION &&
+           h.info_size == sizeof(*info) && h.layout_size == sizeof(*layout) && h.code_size == size - fixed &&
+           !memcmp(h.key, key, sizeof(blake3_hash));
+   }
+   if (ok) {
       blake3_hash sum;
-      _mesa_blake3_init(&b);
-      _mesa_blake3_update(&b, info, sizeof(*info));
-      _mesa_blake3_update(&b, layout, sizeof(*layout));
-      _mesa_blake3_update(&b, code_bytes, h.code_size);
-      _mesa_blake3_final(&b, sum);
+      _mesa_blake3_compute(entry + sizeof(h), size - sizeof(h), sum);
       ok = !memcmp(sum, h.sum, sizeof(sum));
    }
    if (ok) {
-      util_dynarray_append_array(code, uint8_t, code_bytes, h.code_size);
+      memcpy(info, entry + sizeof(h), sizeof(*info));
+      memcpy(layout, entry + sizeof(h) + sizeof(*info), sizeof(*layout));
+      util_dynarray_append_array(code, uint8_t, entry + fixed, h.code_size);
       dev->cache_hits++;
    } else {
       memset(info, 0, sizeof(*info));
       memset(layout, 0, sizeof(*layout));
    }
-   free(code_bytes);
+   free(owned);
    return ok;
 }
 
@@ -783,8 +1132,6 @@ static void
 mm_cache_store(struct mm_device *dev, const blake3_hash key, const struct pan_shader_info *info,
                const struct pan_varying_layout *layout, const struct util_dynarray *code)
 {
-   if (!dev->cache[0])
-      return;
    struct mm_cache_header h = {
       .version = MM_CACHE_VERSION,
       .info_size = sizeof(*info),
@@ -799,22 +1146,10 @@ mm_cache_store(struct mm_device *dev, const blake3_hash key, const struct pan_sh
    _mesa_blake3_update(&b, layout, sizeof(*layout));
    _mesa_blake3_update(&b, code->data, code->size);
    _mesa_blake3_final(&b, h.sum);
-
-   char path[600], tmp[640];
-   mm_cache_path(dev, key, path, sizeof(path));
-   /* the process's and this store's: two threads storing one key (pipelines are made on several) write two files */
-   static unsigned stores;
-   snprintf(tmp, sizeof(tmp), "%s.%d.%u.tmp", path, (int)getpid(), __atomic_add_fetch(&stores, 1, __ATOMIC_RELAXED));
-   FILE *f = fopen(tmp, "wb");
-   if (!f)
-      return;
-   bool ok = fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(info, sizeof(*info), 1, f) == 1 &&
-             fwrite(layout, sizeof(*layout), 1, f) == 1 && fwrite(code->data, code->size, 1, f) == 1;
-   ok = fclose(f) == 0 && ok;
-   if (ok && rename(tmp, path) == 0)
+   const struct iovec part[] = {
+      {&h, sizeof(h)}, {(void *)info, sizeof(*info)}, {(void *)layout, sizeof(*layout)}, {code->data, code->size}};
+   if (mm_entry_write(dev, key, part, ARRAY_SIZE(part)))
       dev->cache_stores++;
-   else
-      unlink(tmp);
 }
 
 /* ---- compiling ------------------------------------------------------------------------------------------- */

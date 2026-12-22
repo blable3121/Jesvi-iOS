@@ -4080,6 +4080,7 @@ mmd_library_new(NmbDevice *d, const void *bytes, size_t length, bool air)
          free(l);
          return NULL;
       }
+      mm_air_library_set_device(l->air, d->dev);
       mm_set_call(NULL);
    }
    return l;
