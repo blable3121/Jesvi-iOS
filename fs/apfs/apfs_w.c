@@ -491,7 +491,10 @@ mark_main(struct apfs_w *w, uint64_t addr, uint64_t count, bool on)
 			return fail(w, EIO, on ? "a block allocated twice" : "a block freed twice");
 		}
 		bit_set(bm->data, a % bpc, on);
-		bm->dirty = true;
+		if (!bm->dirty) {
+			bm->dirty = true;
+			w->bm_dirty++;
+		}
 		ci->ci_free_count += on ? -1 : 1;
 		ci->ci_xid = w->xid;
 		cib->dirty = true;
@@ -1177,12 +1180,14 @@ apfs_w_queues_full(struct apfs_w *w)
 		}
 		/*
 		 * What the commit adds itself: the internal pool's queue a block for every chunk bitmap and chunk-info
-		 * block it moves; the main queue the old blocks of what is written anew (a margin). The main queue's tree
-		 * is kept to half its limit.
+		 * block it moves (a chunk-info block for each bitmap at most); the main queue the old blocks of what is
+		 * written anew (a margin). Both trees are kept to half their limits, for what comes before the commit does.
+		 * (Every chunk's bitmap counted, changed or not, a volume of 1811 chunks, whose limit is 5 nodes, was always
+		 * full: iOS 27's data volume on a Note20 was committed some 40 times a second, for as long as it was up.)
 		 */
-		extra = q == APFS_SFQ_IP ? w->chunk_count + w->cib_count + 8 : 512;
+		extra = q == APFS_SFQ_IP ? 2 * w->bm_dirty + 8 : 512;
 		need = (w->fq[q].count + extra + per - 1) / per;
-		if (need > (q == APFS_SFQ_IP ? limit : (limit + 1) / 2)) {
+		if (need > (limit + 1) / 2) {
 			return true;
 		}
 	}
@@ -1363,6 +1368,7 @@ apfs_w_commit(struct apfs_w *w)
 		}
 		bm->dirty = false;
 	}
+	w->bm_dirty = 0;
 	/* 2. the chunk-info blocks changed: each to a new block of the pool */
 	for (uint32_t c = 0; c < w->cib_count; c++) {
 		struct apfs_wcib *cib = &w->cib[c];

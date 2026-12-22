@@ -15,6 +15,8 @@
  *                               files removed while "open" (orphans) and purged later; the contents and attributes
  *                               read back through the writer's own reading at the end, then IMAGE.census and
  *                               IMAGE.xattrs as for ops
+ *   apfs-wtest full IMAGE N     N blocks taken and freed all over the container, a commit whenever the free queues ask for
+ *                               one: fails when that is more often than every 20th time (a container of 200 GB and more)
  *   apfs-wtest repack IMAGE     every B-tree node of the image taken apart and put together again
  *                               (apfs_enode_load / apfs_enode_store), its checksum made anew, written back in place:
  *                               apfsck must find the image as sound as before
@@ -1357,9 +1359,56 @@ cmd_purge(const char *path)
 	return 0;
 }
 
+/* N files made and removed in a volume of any size, a commit each time the queues say so: how many, of 1 for each file */
+static int
+cmd_full(const char *path, int n)
+{
+	static struct apfs_w w;
+	static struct apfs_wvol v;
+	int err, commits = 0;
+
+	if (open_w(path, &w) != 0 || (err = apfs_wvol_open(&w, 0, &v)) != 0) {
+		return 1;
+	}
+	for (int i = 0; i < n; i++) {
+		uint64_t addr;
+
+		/* (a block here, a block there: what a phone's many small writes free, over all of it) */
+		w.hint = ((uint64_t)i * 40503 * 97) % w.block_count;
+		if ((err = apfs_w_alloc_run(&w, 1, &addr)) != 0 || (err = apfs_w_free(&w, addr, 1)) != 0) {
+			break;
+		}
+		if (apfs_w_queues_full(&w)) {
+			if ((err = apfs_wvol_flush(&v)) != 0 || (err = apfs_w_commit(&w)) != 0) {
+				break;
+			}
+			apfs_wvol_close(&v);
+			if ((err = apfs_wvol_open(&w, 0, &v)) != 0) {
+				break;
+			}
+			commits++;
+		}
+	}
+	if (err == 0 && (err = apfs_wvol_flush(&v)) == 0) {
+		err = apfs_w_commit(&w);
+	}
+	if (err != 0) {
+		fprintf(stderr, "full: %d (%s)\n", err, w.why ? w.why : "");
+		return 1;
+	}
+	printf("full: %llu chunks, %d changes, %d commits because the queues were full\n", (unsigned long long)w.chunk_count, n, commits);
+	apfs_wvol_close(&v);
+	apfs_w_close(&w);
+	close(fd_dev);
+	return commits * 20 > n;                /* (one in twenty is already often) */
+}
+
 int
 main(int argc, char **argv)
 {
+	if (argc >= 4 && strcmp(argv[1], "full") == 0) {
+		return cmd_full(argv[2], atoi(argv[3]));
+	}
 	if (argc >= 3 && strcmp(argv[1], "purge") == 0) {
 		return cmd_purge(argv[2]);
 	}
