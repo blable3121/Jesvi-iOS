@@ -112,6 +112,7 @@ static std::mutex gJournalLock;
 static std::string gJournalPath;
 static uint64_t gJournalBegan;
 static bool gJournalToLog;     // MM_JOURNAL=1: said in the log too, in pieces (a phone whose files nobody can fetch)
+static bool gJournalOnly;      // MM_JOURNAL_ONLY=1: written down and not made (userland/userland/src/ca_names.m asks for hundreds)
 static void journal(const std::string &line) {
  if(gJournalPath.empty())return;
  if(gJournalToLog) {
@@ -2492,6 +2493,7 @@ static NBRenderPipeline *sweetRenderPipeline(MTLRenderPipelineDescriptor *d,MTLP
  const NBCost costBegan=logJournal?NBCost::now():NBCost{};
  NSArray *archiveObjects=[d.binaryArchives copy];   // kept by the compile (it may outlive this call)
  id vertexFunction=d.vertexFunction,fragmentFunction=d.fragmentFunction;   // and the functions
+ if(gJournalOnly){journalRenderPipeline(d,pipelineBegan,nullptr,std::string());if(error)*error=nbError(@"written down, not made (MM_JOURNAL_ONLY)");return nil;}
  std::string why;
  NmbRenderPipeline *handle=(NmbRenderPipeline *)gCompiler.sync([b,archives,archiveObjects,vertexFunction,fragmentFunction,options](std::string &err)->void * {
   (void)archiveObjects;(void)vertexFunction;(void)fragmentFunction;
@@ -3316,6 +3318,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  if(!logPipelines)logPipelines=getenv("SWEET_MTL2_LOG_PIPELINES");
  if(cache && logPipelines && !strcmp(logPipelines,"1")){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();}
  if(const char *j=getenv("MM_JOURNAL");cache && j && *j=='1'){gJournalPath=std::string(cache)+"/pipelines.log";gJournalBegan=nowUs();gJournalToLog=true;}
+ if(const char *j=getenv("MM_JOURNAL_ONLY");!gJournalPath.empty() && j && *j=='1')gJournalOnly=true;
  char name[128]={};nmb_device_name(gDevice,name,sizeof name);gName=[NSString stringWithUTF8String:name];gRegistryID=registryID;
  // The target families supportsFamily: answers true, with the rows of Apple's tables the device does not meet in them (nmb_device_family_waivers).
  if(!gJournalPath.empty()) {

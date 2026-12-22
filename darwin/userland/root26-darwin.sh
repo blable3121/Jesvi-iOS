@@ -55,6 +55,10 @@ pac_strip "$OBJ/net_test"
 # touches, buttons and notifications for job lists (RC_JOBS=...; usage in its source): a swipe up unlocks, as a finger does
 $DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
 pac_strip "$OBJ/rwtouch"
+# CoreAnimation asked for pipelines by name, for the journal shaders.pack is made from (CA_NAMES=FILE: the names, for the
+# job lists' "/hakios/bin/ca_names /hakios/etc/ca-names.txt")
+$DYN -fobjc-arc -framework Foundation -framework Metal -framework QuartzCore -o "$OBJ/ca_names" "$US/src/ca_names.m"
+pac_strip "$OBJ/ca_names"
 # the read-write APFS volume tried through the system calls against a model (userland/src/apfsrw_test.c)
 $DYN -o "$OBJ/apfsrw_test" "$US/src/apfsrw_test.c"
 pac_strip "$OBJ/apfsrw_test"
@@ -112,6 +116,10 @@ for f in ${EXTRA_BIN:-}; do
 	chmod 755 "$T/bin/$(basename "$f")"
 done
 cp "$OBJ/rwtouch" "$T/bin/rwtouch"
+if [ -n "${CA_NAMES:-}" ]; then
+	cp "$OBJ/ca_names" "$T/bin/ca_names"
+	cp "$CA_NAMES" "$T/etc/ca-names.txt"
+fi
 cp "$OBJ/cpu_test" "$T/bin/cpu_test"
 cp "$OBJ/apfsrw_test" "$T/bin/apfsrw_test"
 "$LDID" -S "$T/bin/apfsrw_test"
@@ -569,10 +577,10 @@ fi
 # A library of ours in an application costs it dyld's own quick start: with DYLD_INSERT_LIBRARIES the loaders prepared in
 # the shared cache are not used, and each library an application is linked with is looked for on the disk, by every path it
 # could have, one after the other (the App Store on the Note20: over 1.6 s in stat() at its first start). So the status
-# bar's library is in the applications only on a board whose status bar it moves (build/boards/user_boards.h), and the
+# bar's library is in the applications only on a board whose status bar it moves (board.dts, statusbar-leading-shift), and the
 # tweaks' only with a package manager to bring some. APPS_LIBRARY=1: in every one, whatever the board (it also names an
 # uncaught exception on the console).
-if [ -n "$BOARD" ] && [ -z "${APPS_LIBRARY:-}" ] && grep -q "{ \"$BOARD\", 0 }" "$IOS_REPO/build/boards/user_boards.h" 2>/dev/null; then
+if [ -n "$BOARD" ] && [ -z "${APPS_LIBRARY:-}" ] && [ -f "$board_dts" ] && ! grep -q '^[^/]*statusbar-leading-shift' "$board_dts"; then
 	sed_inplace '/libhakios-statusbar\.dylib @apps$/d' "$T/etc/inject.conf"
 	[ -d "$IOS/rootfs/Applications/Sileo.app" ] || sed_inplace '/libhakios-tweaks\.dylib Preferences$/d' "$T/etc/inject.conf"
 	echo "root26-darwin.sh: none of our libraries in the applications ($BOARD's status bar stays where it is)"
