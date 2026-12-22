@@ -13,6 +13,7 @@
  * compared first: another build of the cache is left alone. Boot-arg motion_caps=1: left as it is.
  * After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
  */
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
@@ -31,8 +32,8 @@
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
-__attribute__((constructor)) static void
-motion_caps_start(void)
+static void
+motion_caps(void *unused __attribute__((unused)))
 {
 	static const uint32_t code[9] = { 0xd022d028, 0xf943dd08, 0xb100051f, 0x540000c1, 0xd022d028, 0x911c4508, 0xf84af100,
 		0x39400101, 0xd65f03c0 };
@@ -52,6 +53,7 @@ motion_caps_start(void)
 		return;
 	}
 	began = mach_absolute_time();
+	/* (not from the constructor: CoreMotion has not been started yet then, and the function ends the program) */
 	was = ((uint64_t (*)(void))(CAPS_FUNCTION + slide))();
 	*word = was & ~CAPS_PROCESSOR;
 	if ((fd = open("/dev/console", O_WRONLY | O_NOCTTY)) >= 0) {
@@ -59,4 +61,10 @@ motion_caps_start(void)
 		    (mach_absolute_time() - began) / 26);
 		close(fd);
 	}
+}
+
+__attribute__((constructor)) static void
+motion_caps_start(void)
+{
+	dispatch_async_f(dispatch_get_main_queue(), NULL, motion_caps);
 }
