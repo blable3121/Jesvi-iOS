@@ -1,0 +1,31 @@
+# The Note20's own drivers against models of its hardware, and the loader's parts they need: two minutes, where the kernel
+# takes a quarter of an hour. Run by hand for others: workbench/run.sh TEST...
+name: drivers
+
+on:
+  push:
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu qemu-user clang lld
+      - name: The loader compiles for every board
+        shell: bash
+        run: arch/arm64/boot/build.sh 2>&1 | tee loader.log
+      - name: Tests
+        if: always()
+        shell: bash
+        run: |
+          workbench/run.sh ufs_native_read_test ufs_whitelist_test ufs_driver_test loader_window_test loader_test \
+            gic_v3_irq_test psci_smp_test 2>&1 | tee drivers.log
+      - name: What failed
+        if: failure()
+        run: bash tools/ci-say.sh loader.log drivers.log

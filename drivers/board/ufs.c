@@ -139,6 +139,8 @@ struct loader_block {
 		uint64_t area_pa;
 		uint32_t area_size, ucd_offset, ucd_size, slots;
 		uint32_t uefi_utrlba, uefi_utrlbau;
+		uint32_t exynos, data_size;    /* Samsung's controller; memory below 4 GB for the slots' data */
+		uint64_t data_pa;
 	} native __attribute__((aligned(128)));
 	struct {
 		volatile uint32_t take_back;   /* the loader's: it takes the controller back, send nothing more */
@@ -2142,6 +2144,8 @@ hakios_ufs_init(void)
 			.switched_in = (uint32_t *)&ufs_page->kernel_native.switched_in,
 			.switched_out = (uint32_t *)&ufs_page->kernel_native.switched_out,
 			.cnr_at_switch = &ufs_page->kernel_native.cnr_at_switch,
+			.exynos = ufs_page->native.exynos, .data_pa = ufs_page->native.data_pa,
+			.data_size = ufs_page->native.data_size,
 		};
 		uint32_t mode = check, compare = 0;
 

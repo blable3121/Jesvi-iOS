@@ -3,6 +3,7 @@
 # kernel's own source files (kernel/overlay), so it tests what the kernel compiles, built with the host's cc.
 #
 #   workbench/run.sh             all of them
+#   workbench/run.sh TEST...     only these of the drivers' and the loader's (ufs_native_read_test, gic_v3_irq_test, ...)
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CC=${CC:-cc}
@@ -18,6 +19,10 @@ python3 "$HERE/../arch/arm64/boot/mkidentity.py" --placeholder > "$WORK/identity
 trap 'rm -rf "$WORK"' EXIT
 
 failed=0
+ONLY=("$@")
+if [ ${#ONLY[@]} = 0 ]; then
+	rest_of_them=1
+fi
 run() {
 	local name=$1; shift
 	echo "== $name"
@@ -28,6 +33,17 @@ run() {
 	fi
 }
 
+# The tables the code under test is built with: the repository's own boards and the tests' phones
+# (workbench/devices), which stand in for real ones -- device
+# packages are not part of this repository.
+BOARDS=$WORK/boards
+"$HERE/../tools/boards.py" --devices "$HERE/devices" check || failed=1
+"$HERE/../tools/gen_headers.py" --devices "$HERE/devices" --out "$BOARDS" hakios || failed=1
+# (one touch driver includes a controller's firmware, which is not ours to publish: the stub the kernel's build has without it)
+(source "$HERE/../kernel/lib.sh" && focaltech_stub > "$BOARDS/focaltech_fw.h") || failed=1
+
+# everything that is not a driver's or the loader's scenario test
+if [ -n "${rest_of_them:-}" ]; then
 echo "== the repository's own checks (tools/check-links.py, tools/components.py)"
 python3 "$HERE/tools_test.py" 2>&1 | tail -3 || failed=1
 python3 "$HERE/maintainers_test.py" 2>&1 | tail -3 || failed=1
@@ -46,15 +62,6 @@ python3 "$HERE/device_test.py" 2>&1 | tail -3 || failed=1
 echo "== the boot image a phone is started with (arch/arm64/boot/mkboot.py)"
 python3 "$HERE/mkboot_test.py" 2>&1 | tail -3 || failed=1
 python3 "$HERE/image_test.py" 2>&1 | tail -3 || failed=1
-# The tables the code under test is built with: the repository's own boards and the tests' phones
-# (workbench/devices), which stand in for real ones -- device
-# packages are not part of this repository.
-BOARDS=$WORK/boards
-"$HERE/../tools/boards.py" --devices "$HERE/devices" check || failed=1
-"$HERE/../tools/gen_headers.py" --devices "$HERE/devices" --out "$BOARDS" hakios || failed=1
-# (one touch driver includes a controller's firmware, which is not ours to publish: the stub the kernel's build has without it)
-(source "$HERE/../kernel/lib.sh" && focaltech_stub > "$BOARDS/focaltech_fw.h") || failed=1
-
 # the loader with the generated platforms: it compiles without a warning and links (clang and lld, as
 # arch/arm64/boot/build.sh; left out where they are not installed)
 if command -v clang > /dev/null && command -v lld-link > /dev/null; then
@@ -118,6 +125,8 @@ run var_store_test -I"$HERE/../lib/libmini" "$HERE/var_store_test.c"
 # process 1 (init/init.c), the same way, its files under a directory of the test's and its children only noted
 run init_test -I"$HERE/../lib/libmini" "$HERE/init_test.c"
 
+fi
+
 # the loader's parts that are plain C, and the drivers themselves against models of the hardware, one scenario a process; on the host, then built for
 # aarch64 and run under qemu-aarch64 when both are there (apt: gcc-aarch64-linux-gnu qemu-user)
 DRIVER_FLAGS=(-std=gnu11 -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-parameter -O2 -pthread
@@ -144,7 +153,11 @@ scenarios() {
 		timeout 120 $runner "$binary" "$scenario" || failed=1
 	done
 }
-for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test loader_test loader_window_test loader_download_test loader_dsu_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_se_test geni_i2c_test geni_uart_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test qcom_cc_test qcom_pll_test qcom_vreg_test qcom_icc_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test loc_xtra_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test example_led_test; do
+TESTS=(bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_wcn6750_test loader_test loader_window_test loader_download_test loader_dsu_test loader_log_partition_test loader_own_partition_test board_test drivers_list_test touch_goodix_wiring_test touch_fts_wiring_test touch_fts_read_test touch_goodix_poll_test touch_reports_test touch_fts_reports_test touch_fts_thread_test touch_ft5x06_test geni_se_test geni_i2c_test geni_uart_test geni_spi_test spmi_test cmd_db_test rpmh_test tlmm_test qcom_cc_test qcom_pll_test qcom_vreg_test qcom_icc_test i2c_gpio_test smem_test glink_queue_test qrtr_frame_test mdt_test ipc_test backlight_driver_test thermal_driver_test cpufreq_driver_test ddr_driver_test buttons_driver_test rtc_driver_test torch_driver_test battery_driver_test plug_watch_test haptic_driver_test imu_driver_test adreno_driver_test cell_driver_test mpss_driver_test nas_test loc_xtra_test speaker_driver_test scmi_perf_test audio_device_test station_test apple80211_test lx_test camera_wiring_test camera_driver_test sound_driver_test wifi_driver_test mic_driver_test adsp_driver_test sparse_driver_test ufs_driver_test ufs_whitelist_test ufs_native_read_test input_queue_test guard_test gic_v3_irq_test psci_smp_test a64emu_test user_exception_trace_test memory_floor_test sandbox_blastdoor_test drivers_kconfig_test orientation_test sensor_axes_test sensors_test lsm6dso_test bmi160_test example_led_test)
+if [ ${#ONLY[@]} != 0 ]; then
+	TESTS=("${ONLY[@]}")
+fi
+for test in "${TESTS[@]}"; do
 	source=$HERE/$test.c
 	[ -f "$source" ] || source=$EXAMPLES/$test.c
 	echo "== $test (host${SANITIZE[0]:+, sanitizers})"
@@ -164,6 +177,10 @@ for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_w
 		echo "== (no aarch64-linux-gnu-gcc or qemu-aarch64: the aarch64 run is left out)"
 	fi
 done
+
+if [ ${#ONLY[@]} != 0 ]; then
+	exit $failed
+fi
 
 # plain C without the fake kernel, a scenario a process, on the host under the sanitizers and under qemu-aarch64 as the
 # drivers' tests are, with the maths library: the cameras' picture processor of Darwin's capture device

@@ -88,7 +88,7 @@ SOC_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True)},
     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
-                 'ufs': (U64, False), 'gic_version': (int, False), 'core_ids': ([int], False),
+                 'ufs': (U64, False), 'ufs_exynos': (bool, False), 'gic_version': (int, False), 'core_ids': ([int], False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
@@ -1280,6 +1280,7 @@ def platforms_text(socs, boards):
             if key in platform:
                 fields.append(f'.{key} = {platform[key]:#010x}')
         fields += [f'.psci_hvc = {int(platform["psci"] == "hvc")}',
+                   f'.ufs_exynos = {int(platform.get("ufs_exynos", False))}',
                    f'.log_other_cpu = {int(loader.get("log_other_cpu", False))}',
                    f'.uefi_charger = {int(loader.get("uefi_charger", False))}',
                    f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}',

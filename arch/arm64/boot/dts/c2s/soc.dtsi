@@ -13,6 +13,9 @@
 		gic-version = <2>;
 		gic-dist = <0x10101000>;
 		gic-redist = <0x10102000>;
+		// ufs@13100000
+		ufs = <0x13100000>;
+		ufs-exynos;
 		psci = "smc";
 		// The A55s 0 to 3 and the A76s 4 and 5 are one cluster to MPIDR, the M5s the other: no shift says that.
 		cores = <8>;

@@ -59,7 +59,7 @@ static int failures;
 #define MOST            8                       /* slots this test gives the driver at most */
 
 static volatile uint32_t registers[UFSHC_SIZE / 4];
-static uint32_t utrd[MOST][8], ucd[MOST][(UCD_PRDT + 16 * 8) / 4];
+static uint32_t utrd[MOST][8], ucd[MOST][(UCD_PRDT + 16 * 17) / 4];
 static uint8_t data[MOST][BUFFER];
 static volatile uint32_t take_back;
 static volatile unsigned commands, delay_us, doorbells;
@@ -68,6 +68,7 @@ static volatile bool held;                      /* the controller does nothing (
 static volatile bool run_sticks;                /* the list does not stop when told to */
 static volatile bool list_ignored;              /* the controller keeps the list it has, whatever is written */
 static volatile uint8_t ocs_given;              /* the OCS the controller gives a command (0: success) */
+static volatile bool exynos;                    /* Samsung's controller: it keeps the doorbell bits of what it has done */
 static volatile unsigned clears;                /* writes to UTRLCLR */
 static volatile uint8_t answer_status;          /* the SCSI status the unit answers with (0: good) */
 static volatile uint32_t residual_given;         /* bytes the unit says it did not move (its response's residual, underflow) */
@@ -90,8 +91,14 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		doorbells++;
 		__atomic_or_fetch(&REG(UFSHC_UTRLDBR), value, __ATOMIC_RELEASE);
 		return;
-	case UFSHC_UTRLCLR:                     /* a slot whose bit is written 0 is cleared */
+	case UFSHC_IS:                          /* written with ones: those taken */
+		__atomic_and_fetch(&REG(UFSHC_IS), ~value, __ATOMIC_RELEASE);
+		return;
+	case UFSHC_UTRLCLR:                     /* a slot whose bit is written 0 is cleared (an Exynos': written 1) */
 		clears++;
+		if (exynos) {
+			value = ~value;
+		}
 		__atomic_and_fetch(&REG(UFSHC_UTRLDBR), value, __ATOMIC_RELEASE);
 		return;
 	case UFSHC_UTRLCNR:                     /* written with ones: those notifications taken */
@@ -126,7 +133,12 @@ do_slot(unsigned slot)
 	const uint8_t *u = (const uint8_t *)ucd[slot];
 	uint8_t *r = (uint8_t *)ucd[slot] + UCD_RESPONSE;
 	uint32_t lba = (uint32_t)u[18] << 24 | u[19] << 16 | u[20] << 8 | u[21], blocks = (uint32_t)u[23] << 8 | u[24];
-	uint32_t entries = utrd[slot][7] & 0xffff;
+	uint32_t entries = (utrd[slot][7] & 0xffff) / (exynos ? 16 : 1);
+
+	if (exynos) {
+		CHECK(utrd[slot][6] == (UCD_RESPONSE << 16 | UCD_RESPONSE) && utrd[slot][7] >> 16 == UCD_PRDT, "offsets in bytes: %08x %08x",
+		    utrd[slot][6], utrd[slot][7]);
+	}
 	uint64_t at = (uint64_t)lba * BLOCK;
 
 	if (commands < 64) {
@@ -140,6 +152,7 @@ do_slot(unsigned slot)
 		const uint32_t *prd = ucd[slot] + (UCD_PRDT + 16 * n) / 4;
 		uint8_t *to = (uint8_t *)(uintptr_t)((uint64_t)prd[1] << 32 | prd[0]);
 
+		CHECK(!exynos || prd[3] < 4096, "4 KB an entry at most: %u", prd[3] + 1);
 		for (uint32_t i = 0; i <= prd[3]; i++) {
 			to[i] = made_up(u[2], at++);
 		}
@@ -155,7 +168,7 @@ do_slot(unsigned slot)
 		r[14] = (uint8_t)(residual_given >> 8);
 		r[15] = (uint8_t)residual_given;
 	}
-	utrd[slot][2] = ocs_given;
+	__atomic_store_n(&utrd[slot][2], ocs_given, __ATOMIC_RELEASE);
 }
 
 static void *
@@ -176,8 +189,24 @@ controller(void *unused __unused)
 			usleep(delay_us);       /* (more may be rung meanwhile) */
 			db = __atomic_load_n(&REG(UFSHC_UTRLDBR), __ATOMIC_ACQUIRE);
 		}
+		if (exynos) {
+			/* what is done is told from what is not by its OCS alone: the bits stay until they are cleared */
+			for (unsigned i = 0; i < MOST; i++) {
+				if ((db & 1u << i) && __atomic_load_n(&utrd[i][2], __ATOMIC_ACQUIRE) != OCS_INVALID) {
+					db &= ~(1u << i);
+				}
+			}
+			if (db == 0) {
+				usleep(5);
+				continue;
+			}
+		}
 		slot = backwards ? 31 - (unsigned)__builtin_clz(db) : (unsigned)__builtin_ctz(db);
 		do_slot(slot);
+		if (exynos) {
+			__atomic_or_fetch(&REG(UFSHC_IS), 1, __ATOMIC_RELEASE);
+			continue;
+		}
 		__atomic_and_fetch(&REG(UFSHC_UTRLDBR), ~(1u << slot), __ATOMIC_RELEASE);
 	}
 	return NULL;
@@ -625,6 +654,41 @@ no_read_before_the_proof(void)
 	CHECK(ufshc_read(0, 0, out, sizeof(out)) == 0 && commands == 1, "rung once proven");
 }
 
+/* Samsung's controller: 4 KB a table entry, offsets in bytes, doorbell bits that stay until they are cleared */
+static void
+an_exynos(void)
+{
+	static uint8_t out[40 * BLOCK];
+
+	hc_exynos = exynos = true;
+	in();
+	for (int slow = 0; slow < 2; slow++) {
+		commands = 0;
+		delay_us = slow ? 3000 : 0;     /* (slow: past the waiter's look, so the poller sees it done) */
+		memset(out, 0, sizeof(out));
+		CHECK(ufshc_read(0, 7 * BLOCK, out, sizeof(out)) == 0, "read: %s", log_text);
+		CHECK(is_unit(0, 7 * BLOCK, out, sizeof(out)), "all of it");
+		CHECK(commands == 3, "16, 16 and 8 blocks: %u commands", commands);
+		CHECK(REG(UFSHC_UTRLDBR) == 0 && (REG(UFSHC_IS) & 1) == 0, "nothing left set: doorbell %x, IS %x", REG(UFSHC_UTRLDBR),
+		    REG(UFSHC_IS));
+		CHECK(hc_free == 1 && hc_in_flight == 0, "the slot free again");
+	}
+	CHECK(clears == 6, "each cleared once: %u", clears);
+}
+
+/* ... and going out leaves UTRCS clear: UEFI's next command would never end with it set */
+static void
+an_exynos_goes_out(void)
+{
+	hc_exynos = exynos = true;
+	uefi_has_it();
+	CHECK(ufshc_switch_in(true) == 0, "in: %s", log_text);
+	REG(UFSHC_IS) |= 1;
+	CHECK(ufshc_switch_out("a test") == 0, "out: %s", log_text);
+	CHECK(REG(UFSHC_UTRLBA) == UEFI_LO && REG(UFSHC_UTRLRSR) == 1, "UEFI's list back");
+	CHECK((REG(UFSHC_IS) & 1) == 0 && REG(UFSHC_UTRLDBR) == 0, "IS %x, doorbell %x", REG(UFSHC_IS), REG(UFSHC_UTRLDBR));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -634,6 +698,7 @@ main(int argc, char **argv)
 		{ "the_controller_refuses", the_controller_refuses }, { "proved", proved }, { "stuck_when_going_out", stuck_when_going_out }, { "reads_in_flight", reads_in_flight }, { "two_readers", two_readers }, { "a_slow_controller", a_slow_controller }, { "not_usable", not_usable },
 		{ "lost_when_going_out", lost_when_going_out }, { "a_short_read", a_short_read },
 		{ "cleared_slots_retired", cleared_slots_retired }, { "no_read_before_the_proof", no_read_before_the_proof },
+		{ "an_exynos", an_exynos }, { "an_exynos_goes_out", an_exynos_goes_out },
 	};
 
 	if (argc < 2) {

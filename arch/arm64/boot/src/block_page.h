@@ -108,6 +108,8 @@ struct loader_block {
 		uint64_t area_pa;              /* the list (1 KB, at the start) and command descriptors */
 		uint32_t area_size, ucd_offset, ucd_size, slots;
 		uint32_t uefi_utrlba, uefi_utrlbau;
+		uint32_t exynos, data_size;    /* Samsung's controller; memory below 4 GB for the slots' data */
+		uint64_t data_pa;
 	} native __attribute__((aligned(128)));
 	/* written by the loader during a run: it takes the controller back (a hung kernel); send nothing more */
 	struct {

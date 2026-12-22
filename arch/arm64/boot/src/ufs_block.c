@@ -128,10 +128,12 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
 #define HC_UTMRLDBR        0x78
 #define HC_SLOTS           32
 #define HC_UCD_OFFSET      0x1000
-#define HC_UCD_SIZE        0x800
+#define HC_UCD_SIZE        0x880               /* (an Exynos needs a table entry for each 4 KB: 65 of them, for 256 KB) */
 #define HC_AREA_SIZE       (HC_UCD_OFFSET + HC_SLOTS * HC_UCD_SIZE)
 
 static uint8_t hc_area[HC_AREA_SIZE] __attribute__((aligned(0x2000)));
+static uint64_t hc_data;                /* memory below 4 GB for an Exynos' reads and writes (choose_window), 0: none */
+#define HC_DATA_SIZE       (4u << 20)
 static int hc_requested;                /* ufs_native= on the command line */
 static int hc_known;                    /* UEFI's list address is kept here: check it, put it back */
 static uint32_t hc_uefi_lo, hc_uefi_hi;
@@ -211,7 +213,7 @@ hc_take_back(const char *when)
 		print("ufs: %s: doorbell %x still set after 1 s\n", when, (uint64_t)db);
 		if (hc_rd(HC_UTRLBA) != hc_uefi_lo || hc_rd(HC_UTRLBAU) != hc_uefi_hi) {
 			print("ufs: %s: clearing the kernel's slots (UTRLCLR)\n", when);
-			hc_wr(HC_UTRLCLR, 0);
+			hc_wr(HC_UTRLCLR, PLAT->ufs_exynos ? 0xffffffffu : 0);
 			for (t = READ_SYSREG(CNTVCT_EL0); (db = hc_rd(HC_UTRLDBR)) != 0 && hc_ms_since(t) < 1000;) {
 			}
 			print("ufs: %s: doorbell %x after the clear\n", when, (uint64_t)db);
@@ -235,6 +237,9 @@ hc_take_back(const char *when)
 	hc_wr(HC_UTRLBA, hc_uefi_lo);
 	hc_wr(HC_UTRLBAU, hc_uefi_hi);
 	hc_wr(HC_UTRLRSR, 1);
+	if (PLAT->ufs_exynos) {
+		hc_wr(HC_IS, 1);        /* (UTRCS: left set, the doorbell bit of UEFI's next command would never clear) */
+	}
 	for (t = READ_SYSREG(CNTVCT_EL0); hc_ms_since(t) < 50;) {
 	}
 	hc_print_state(when);

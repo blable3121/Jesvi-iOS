@@ -56,6 +56,27 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL    /* 128 MB: the sound (64 KiB), the Wi-Fi chip's firmware, its memory and rings, the driver's buffers (124 MB from 4 MB on; 60 ran out before the first receive buffers: run wifi22) */
 static uint64_t low_dma;
 
+/* SIZE bytes of memory below 4 GB, clear of the payload; 0: there is none */
+static uint64_t
+low_memory(uint64_t size)
+{
+	uint64_t pay_lo = PAYLOAD_BASE, pay_hi = PAYLOAD_BASE + PAYLOAD_MAX_SIZE, pages = size >> 12;
+	uint64_t at = 0xFFFFFFFFULL;
+
+	if (EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, pages, &at))) {
+		return 0;
+	}
+	if (at < pay_hi && at + (pages << 12) > pay_lo) {
+		/* (over the payload, which UEFI may count as free: the devices would write into the next run's) */
+		BS->free_pages(at, pages);
+		at = pay_lo - 1;
+		if (pay_lo <= pages << 12 || EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, pages, &at))) {
+			return 0;
+		}
+	}
+	return at;
+}
+
 static int
 choose_window(const struct payload_info *pi)
 {
@@ -127,20 +148,7 @@ choose_window(const struct payload_info *pi)
 	 * it as boot-arg lowdma=<address> (LOW_DMA_SIZE bytes).
 	 */
 	if (low_dma == 0) {
-		uint64_t at = 0xFFFFFFFFULL;
-		if (EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, LOW_DMA_SIZE >> 12, &at))) {
-			at = 0;
-		}
-		if (at != 0 && at < pay_hi && at + LOW_DMA_SIZE > pay_lo) {
-			/* (over the payload, which UEFI may count as free: the devices would write into the next run's) */
-			BS->free_pages(at, LOW_DMA_SIZE >> 12);
-			at = pay_lo - 1;
-			if (pay_lo <= LOW_DMA_SIZE ||
-			    EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, LOW_DMA_SIZE >> 12, &at))) {
-				at = 0;
-			}
-		}
-		low_dma = at;
+		low_dma = low_memory(LOW_DMA_SIZE);
 		print("low DMA memory %x\n", low_dma);
 	}
 	return 1;

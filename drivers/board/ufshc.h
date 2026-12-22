@@ -17,6 +17,9 @@ struct ufshc_loader {
 	volatile uint32_t *list_in;             /* this kernel's: its list is in */
 	uint32_t *switched_in, *switched_out;
 	volatile uint32_t *cnr_at_switch;       /* this kernel's: UTRLCNR when its list went in */
+	uint32_t exynos;                        /* Samsung's controller, with its own ways */
+	uint32_t data_size;                     /* the loader's memory below 4 GB for the slots' data ... */
+	uint64_t data_pa;                       /* ... for a controller that reaches no further (Exynos) */
 };
 
 bool ufshc_probe(const struct ufshc_loader *loader, bool only);

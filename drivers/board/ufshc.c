@@ -102,6 +102,7 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 #define CAP_64AS            (1u << 24)
 #define HCS_DP              (1u << 0)
 #define HCS_UTRLRDY         (1u << 1)
+#define IS_UTRCS            (1u << 0)           /* a transfer request is done */
 #define IS_FATAL            ((1u << 2) | (1u << 11) | (1u << 12) | (1u << 16) | (1u << 17))  /* UE, DFES, UTPES, HCFES, SBFES */
 
 /* the request descriptor's first word: command type, data direction */
@@ -126,7 +127,20 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 #define SLOT_PROOF          0
 #define UCD_RESPONSE        512
 #define UCD_PRDT            1024
-#define PRD_MAX             (256u << 10)        /* the most one table entry describes */
+#define PRD_MAX             (hc_exynos ? BLOCK : 256u << 10)    /* the most one table entry describes */
+
+/*
+ * Samsung's controller (ufs-exynos in the SoC file; Linux's ufs-exynos.c), as its UEFI driver leaves it:
+ *  - the request descriptor's offsets and lengths are in bytes, not dwords (UFSHCD_QUIRK_PRDT_BYTE_GRAN), and a
+ *    table entry describes 4 KB at most;
+ *  - a slot is cleared by a one in UTRLCLR (UFSHCI_QUIRK_BROKEN_REQ_LIST_CLR), where the standard has a zero;
+ *  - a slot holds a SCSI command only if its bit in the vendor's nexus register is set (UEFI sets them all);
+ *  - a command that finishes while IS's UTRCS is set keeps its doorbell bit: its OCS says it is done (hc_finished),
+ *    and the bit is taken back by hand (hc_retire);
+ *  - it does not reach memory above 4 GB for data: the slots' buffers are the loader's (ufshc_loader's data_pa).
+ */
+#define EXYNOS_UTRL_NEXUS   0x1140
+static bool hc_exynos;
 #define SLOT_BUFFER_DEFAULT (256u << 10)
 #define BLOCK               4096u               /* the logical block size of every unit here */
 
@@ -153,6 +167,8 @@ static uint32_t hc_list_lo, hc_list_hi;         /* this kernel's list's address 
 static volatile uint32_t *hc_uefi_list;         /* UEFI's list, not cached here, only read */
 static uint64_t hc_uefi_map_pa, hc_uefi_map_size;
 static vm_offset_t hc_uefi_map_va;
+static uint64_t hc_uefi_ucd_pa;                 /* the page of UEFI's command descriptor, where it is not the list's */
+static vm_offset_t hc_uefi_ucd_va;
 static struct hc_slot hc_slots[SLOTS];
 static uint32_t hc_nslots;                      /* slots 1..hc_nslots carry reads */
 static uint32_t hc_free;                        /* bit i: hc_slots[i] free */
@@ -172,6 +188,7 @@ static uint64_t hc_requests, hc_errors, hc_bytes, hc_wait_us, hc_refused, hc_mos
 static uint64_t hc_switch_in_count, hc_switch_out_count;
 static uint32_t hc_in_flight;
 /* where the time goes: doorbell reads while waiting, waits for a free slot, taking hc_lock, how many in flight */
+static uint64_t hc_cleared_by_hand;             /* (Exynos) times finished slots' doorbell bits had to be cleared */
 static uint64_t hc_polls, hc_slot_waits, hc_slot_wait_ticks, hc_lock_ticks, hc_flight_hist[6];
 
 static LCK_GRP_DECLARE(hc_lck_grp, "hakios-ufshc");
@@ -619,8 +636,13 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 	s->utrd[3] = 0;
 	s->utrd[4] = (uint32_t)s->ucd_pa;
 	s->utrd[5] = (uint32_t)(s->ucd_pa >> 32);
-	s->utrd[6] = ((UCD_RESPONSE / 4) << 16) | (UCD_RESPONSE / 4);   /* response: offset, length in dwords */
-	s->utrd[7] = ((UCD_PRDT / 4) << 16) | n;                        /* PRD table: offset in dwords, entries */
+	if (hc_exynos) {
+		s->utrd[6] = (UCD_RESPONSE << 16) | UCD_RESPONSE;       /* the same two, in bytes */
+		s->utrd[7] = (UCD_PRDT << 16) | (n * 16);
+	} else {
+		s->utrd[6] = ((UCD_RESPONSE / 4) << 16) | (UCD_RESPONSE / 4);   /* response: offset, length in dwords */
+		s->utrd[7] = ((UCD_PRDT / 4) << 16) | n;                        /* PRD table: offset in dwords, entries */
+	}
 	hakios_barrier();
 	for (int i = 0; i < 8; i++) {
 		back[i] = s->ucd[i];
@@ -709,11 +731,65 @@ static bool hc_poller_asleep;
 static uint32_t hc_spin_us = 40;                /* boot-arg ufs_native_spin */
 static uint64_t hc_sleeps, hc_poller_polls, hc_poller_rounds;
 
+/*
+ * Which of the slots in MASK are done: their doorbell bit is clear -- or, on an Exynos, which may keep the bit, their
+ * OCS is no longer the "invalid" this kernel wrote.
+ */
+static uint32_t
+hc_finished(uint32_t mask)
+{
+	uint32_t db = hc_read(UFSHC_UTRLDBR), done = mask & ~db;
+
+	if (hc_exynos) {
+		for (uint32_t m = mask & db; m != 0; m &= m - 1) {
+			uint32_t i = (uint32_t)__builtin_ctz(m);
+
+			if ((hc_slots[i].utrd[2] & 0xff) != OCS_INVALID) {
+				done |= 1u << i;
+			}
+		}
+	}
+	return done;
+}
+
+/*
+ * The doorbell bits of finished slots taken back from an Exynos: UTRCS acknowledged (always, or the next command keeps
+ * its bit too), and the bits still there cleared. Every one of them is done, so nothing of theirs can come later.
+ * A bit that will not go keeps its slot from being rung again (hc_ring looks). (hc_lock held)
+ */
+static void
+hc_retire(uint32_t done)
+{
+	uint64_t t;
+
+	if (!hc_exynos) {
+		return;
+	}
+	if (hc_read(UFSHC_IS) & IS_UTRCS) {
+		hc_write(UFSHC_IS, IS_UTRCS);
+	}
+	if ((done &= hc_read(UFSHC_UTRLDBR)) == 0) {
+		return;
+	}
+	hc_write(UFSHC_UTRLCNR, done);
+	for (t = mach_absolute_time(); (hc_read(UFSHC_UTRLDBR) & done) && hc_us_since(t) < 50;) {
+		__builtin_arm_yield();
+	}
+	if ((done &= hc_read(UFSHC_UTRLDBR)) == 0) {
+		return;
+	}
+	hc_write(UFSHC_UTRLCLR, done);
+	for (t = mach_absolute_time(); (hc_read(UFSHC_UTRLDBR) & done) && hc_us_since(t) < 1000;) {
+		__builtin_arm_yield();
+	}
+	hc_cleared_by_hand++;
+}
+
 static void
 hc_poller(__unused void *arg, __unused wait_result_t wr)
 {
 	for (;;) {
-		uint32_t waiting, db, done;
+		uint32_t waiting, done;
 
 		lck_mtx_lock(&hc_lock);
 		while (hc_waiting == 0) {
@@ -725,13 +801,13 @@ hc_poller(__unused void *arg, __unused wait_result_t wr)
 		lck_mtx_unlock(&hc_lock);
 		hc_poller_rounds++;
 		/* until one of them is done, or another waiter comes */
-		while (((db = hc_read(UFSHC_UTRLDBR)) & waiting) == waiting && hc_waiting == waiting) {
+		while ((done = hc_finished(waiting)) == 0 && hc_waiting == waiting) {
 			hc_poller_polls++;
 			__builtin_arm_yield();
 		}
-		done = waiting & ~db;
 		if (done != 0) {
 			lck_mtx_lock(&hc_lock);
+			hc_retire(done);
 			hc_done |= done;
 			hc_waiting &= ~done;
 			for (uint32_t m = done; m != 0; m &= m - 1) {
@@ -758,11 +834,17 @@ hc_complete_spin(struct hc_slot *s, const char *what, bool tur, uint32_t spin_us
 
 	uint64_t polls = 1;
 
-	while ((hc_read(UFSHC_UTRLDBR) & bit) && hc_us_since(started) < spin) {
+	while (hc_finished(bit) == 0 && hc_us_since(started) < spin) {
 		polls++;
 		__builtin_arm_yield();
 	}
-	if (hc_read(UFSHC_UTRLDBR) & bit) {
+	if (hc_finished(bit) != 0) {
+		if (hc_exynos) {
+			lck_mtx_lock(&hc_lock);
+			hc_retire(bit);
+			lck_mtx_unlock(&hc_lock);
+		}
+	} else {
 		struct timespec second = { 1, 0 };
 
 		lck_mtx_lock(&hc_lock);
@@ -1235,10 +1317,13 @@ hc_uefi_slot0(uint8_t *upiu, uint32_t *dw0)
 	volatile const uint8_t *u;
 
 	*dw0 = hc_uefi_list[0];
-	if (ucd < hc_uefi_map_pa || ucd + 32 > hc_uefi_map_pa + hc_uefi_map_size) {
+	if (ucd >= hc_uefi_map_pa && ucd + 32 <= hc_uefi_map_pa + hc_uefi_map_size) {
+		u = (volatile const uint8_t *)(hc_uefi_map_va + (ucd - hc_uefi_map_pa));
+	} else if (hc_uefi_ucd_va != 0 && ucd >= hc_uefi_ucd_pa && ucd + 32 <= hc_uefi_ucd_pa + PAGE_SIZE) {
+		u = (volatile const uint8_t *)(hc_uefi_ucd_va + (ucd - hc_uefi_ucd_pa));
+	} else {
 		return "UEFI's command descriptor is not where it was";
 	}
-	u = (volatile const uint8_t *)(hc_uefi_map_va + (ucd - hc_uefi_map_pa));
 	for (int i = 0; i < 32; i++) {
 		upiu[i] = u[i];
 	}
@@ -1300,7 +1385,7 @@ hc_put_back(struct hc_put_back_result *r)
 		r->cleared = true;
 		hc_retired |= r->db_before;     /* (the device is not told: it may yet finish them) */
 		hc_free &= ~r->db_before;
-		hc_write(UFSHC_UTRLCLR, 0);
+		hc_write(UFSHC_UTRLCLR, hc_exynos ? ~0u : 0);
 		for (t = mach_absolute_time(); (r->db_after_clear = hc_read(UFSHC_UTRLDBR)) != 0 && hc_us_since(t) < 1000000;) {
 			__builtin_arm_yield();
 		}
@@ -1317,6 +1402,10 @@ hc_put_back(struct hc_put_back_result *r)
 	hc_write(UFSHC_UTRLBA, hc_loader.uefi_lo);
 	hc_write(UFSHC_UTRLBAU, hc_loader.uefi_hi);
 	hc_write(UFSHC_UTRLRSR, 1);
+	/* (UEFI's driver waits for its doorbell bit before it clears UTRCS: left set, its next command would never end) */
+	if (hc_exynos && (hc_read(UFSHC_IS) & IS_UTRCS)) {
+		hc_write(UFSHC_IS, IS_UTRCS);
+	}
 	r->lo = hc_read(UFSHC_UTRLBA);
 	r->hi = hc_read(UFSHC_UTRLBAU);
 	r->rsr = hc_read(UFSHC_UTRLRSR);
@@ -1564,7 +1653,8 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	uint32_t cap, ver, hcs, hce, is, ie, iacr, ahit, base, baseu, db, rsr, cnr, tm_base, tm_baseu, tm_db, tm_rsr;
 	uint32_t uefi_dw0 = 0, slots = 31;
 	uint8_t uefi_upiu[32] = { 0 };
-	uint64_t uefi_pa;
+	uint64_t uefi_pa, uefi_ucd;
+	vm_offset_t low = 0;
 	const char *no = NULL;
 	vm_offset_t area;
 
@@ -1587,6 +1677,7 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	PE_parse_boot_argn("ufs_native_leave", &hc_leave, sizeof(hc_leave));
 	PE_parse_boot_argn("ufs_native_hang", &hc_hang_after, sizeof(hc_hang_after));
 	hc_at = loader->hc_pa;
+	hc_exynos = loader->exynos != 0;
 	if (loader->hc_pa == 0 || (loader->hc_pa & 0xfff) || loader->area_pa == 0 || loader->slots != SLOTS || (loader->area_pa & 0x3ff) ||
 	    loader->ucd_size < UCD_PRDT + 16 * (hc_slot_buffer / PRD_MAX + 1) || (loader->ucd_offset & 0x7f) ||
 	    (loader->ucd_size & 0x7f) || loader->ucd_offset < SLOTS * 32 ||
@@ -1647,6 +1738,14 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		no = "a request in flight";
 	} else if (pmap_valid_address(uefi_pa)) {
 		no = "UEFI's transfer list is in memory this kernel manages";
+	} else if (hc_exynos && hc_read(EXYNOS_UTRL_NEXUS) != ~0u) {
+		no = "the Exynos nexus register does not say SCSI command for every slot";
+	} else if (hc_exynos && (loader->data_pa == 0 || (loader->data_pa & PAGE_MASK) != 0 ||
+	    loader->data_pa + loader->data_size > 1ULL << 32 || loader->data_size < hc_slot_buffer)) {
+		no = "the loader offers no buffer below 4 GB, which this controller needs";
+	} else if (hc_exynos && (pmap_valid_address(loader->data_pa) ||
+	    pmap_valid_address(loader->data_pa + loader->data_size - 1))) {
+		no = "the loader's buffer is memory this kernel manages";
 	}
 	if (no == NULL) {
 		/* UEFI's list and command descriptor (the page they are in), not cached here, only read */
@@ -1654,6 +1753,12 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		hc_uefi_map_size = PAGE_SIZE;
 		hc_uefi_map_va = ml_io_map_unmappable((vm_offset_t)hc_uefi_map_pa, PAGE_SIZE, VM_WIMG_WCOMB);
 		hc_uefi_list = (volatile uint32_t *)(hc_uefi_map_va + (uefi_pa - hc_uefi_map_pa));
+		/* (Samsung's driver keeps the command descriptor in a page of its own) */
+		uefi_ucd = (uint64_t)hc_uefi_list[5] << 32 | hc_uefi_list[4];
+		if (uefi_ucd != 0 && uefi_ucd - hc_uefi_map_pa >= hc_uefi_map_size && !pmap_valid_address(uefi_ucd)) {
+			hc_uefi_ucd_pa = uefi_ucd & ~(uint64_t)PAGE_MASK;
+			hc_uefi_ucd_va = ml_io_map_unmappable((vm_offset_t)hc_uefi_ucd_pa, PAGE_SIZE, VM_WIMG_WCOMB);
+		}
 		hc_say("ufs: native: UEFI's slot 0: %08x %08x %08x %08x %08x %08x %08x %08x\n", hc_uefi_list[0], hc_uefi_list[1],
 		    hc_uefi_list[2], hc_uefi_list[3], hc_uefi_list[4], hc_uefi_list[5], hc_uefi_list[6], hc_uefi_list[7]);
 		no = hc_uefi_slot0(uefi_upiu, &uefi_dw0);
@@ -1675,6 +1780,14 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	area = ml_io_map_unmappable((vm_offset_t)(loader->area_pa & ~(uint64_t)PAGE_MASK),
 	    (vm_size_t)round_page((loader->area_pa & PAGE_MASK) + loader->area_size), VM_WIMG_WCOMB) +
 	    (vm_offset_t)(loader->area_pa & PAGE_MASK);
+	if (hc_exynos) {
+		low = ml_io_map_unmappable((vm_offset_t)loader->data_pa, (vm_size_t)loader->data_size, VM_WIMG_DEFAULT);
+		if (slots > loader->data_size / hc_slot_buffer) {
+			slots = loader->data_size / hc_slot_buffer;
+		}
+		hc_say("ufs: native: Exynos: %u slots of %u KB in the loader's buffer at %llx\n", slots, hc_slot_buffer >> 10,
+		    loader->data_pa);
+	}
 	hc_list_lo = (uint32_t)loader->area_pa;
 	hc_list_hi = (uint32_t)(loader->area_pa >> 32);
 	for (uint32_t i = 0; i < SLOTS; i++) {
@@ -1685,7 +1798,11 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		s->utrd = (volatile uint32_t *)(area + 32 * i);
 		s->ucd = (volatile uint32_t *)(area + loader->ucd_offset + i * loader->ucd_size);
 		s->ucd_pa = loader->area_pa + loader->ucd_offset + i * loader->ucd_size;
-		if (i >= 1 && i <= slots) {
+		if (i >= 1 && i <= slots && hc_exynos) {
+			s->data = (uint8_t *)low + (i - 1) * hc_slot_buffer;
+			s->data_pa = loader->data_pa + (i - 1) * hc_slot_buffer;
+			FlushPoC_DcacheRegion((vm_offset_t)s->data, hc_slot_buffer);
+		} else if (i >= 1 && i <= slots) {
 			vm_offset_t data = 0;
 
 			if (kmem_alloc_contig(kernel_map, &data, round_page(hc_slot_buffer), PAGE_MASK, 0, 0,

@@ -235,6 +235,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (battery_requested) {
 		charger_start();
 	}
+	if (ufs_requested >= 2 && hc_requested && PLAT->ufs_exynos && hc_data == 0) {
+		/* (kept for every run; the kernel maps it in pages of 16 KB) */
+		hc_data = low_memory(HC_DATA_SIZE + 0x3000);
+		hc_data = (hc_data + 0x3FFF) & ~0x3FFFULL;
+		print("ufs: native: %x for the controller's reads and writes\n", hc_data);
+	}
 	if (ufs_requested >= 2) {
 		hc_init();              /* (ufs_native=: UEFI's transfer list kept, before anything reads) */
 	}

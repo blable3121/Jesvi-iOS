@@ -240,6 +240,9 @@ block_start(void)
 		block_shared.native.slots = HC_SLOTS;
 		block_shared.native.uefi_utrlba = hc_uefi_lo;
 		block_shared.native.uefi_utrlbau = hc_uefi_hi;
+		block_shared.native.exynos = (uint32_t)PLAT->ufs_exynos;
+		block_shared.native.data_pa = hc_data;
+		block_shared.native.data_size = hc_data != 0 ? HC_DATA_SIZE : 0;
 		print("ufs: the kernel may put its own transfer list in, at %x (this loader's), for the run\n",
 		    (uint64_t)(uintptr_t)hc_area);
 	} else if (hc_requested) {
