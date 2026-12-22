@@ -1,15 +1,20 @@
 /*
  * The Exynos 990's display controller as the display driver uses it (drivers/board/exynos_dpp.c), over made-up registers
  * set as S-Boot leaves them: the window found and fed from the channel with the scaler, a picture's size and address, the
- * light, the way back to the firmware's own, and a controller that is not set that way left alone.
+ * light, the way back to the firmware's own, frames above 4 GB seen through the memory unit, and a controller that is not
+ * set that way left alone.
  */
 #include <stdarg.h>
+#include <time.h>
 
 #include "fakekernel.h"
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define HAKIOS_MMIO_TEST 1
 #define __builtin_arm_dsb(kind)                 ((void)(kind))
+void FlushPoC_DcacheRegion(vm_offset_t va __unused, size_t length __unused) { }
+#define TABLE_PHYS      0x8c0004000ull
+uint64_t kvtophys(vm_offset_t va __unused) { return TABLE_PHYS; }
 #include "board/exynos_dpp.c"
 
 static int failures;
@@ -20,7 +25,7 @@ const struct hakios_board *hakios_board(void) { return &phone; }
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 
 #define FIRST   0x19041000ull
-static uint32_t regs[0x56000 / 4];
+static uint32_t regs[0xc8000 / 4];
 static unsigned writes;
 static uint32_t *reg(vm_offset_t a) { return &regs[(a - FIRST) / 4]; }
 uint32_t hakios_test_rd(vm_offset_t a) { return *reg(a); }
@@ -117,6 +122,57 @@ the_light(void)
 	CHECK(hakios_exynos_scan_errors() == 0);
 }
 
+/* what the unit makes of an address, by its table */
+static uint64_t
+through(uint32_t at)
+{
+	return (table[at >> 20] & 7) == 2 ? (uint64_t)(table[at >> 20] & ~0xffffu) << 4 | (at & 0xfffff) : 0;
+}
+
+static void
+frames_above_4_gb(void)
+{
+	const uint64_t frame = 0x8a5300000ull, second = 0x9c0000000ull;
+	struct timespec before, after;
+	long waited;
+	uint32_t at;
+
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	writes = 0;                                     /* a unit that is not the one known: nothing changed */
+	CHECK(!hakios_exynos_scan_reach(frame, 0x5c4000) && writes == 0);
+	*reg(UNIT + U_CAN) = U_CAN_MORE;
+	*reg(UNIT + U_CAN_1) = U_HAS_VM | 4u << 4;
+	CHECK(!hakios_exynos_scan_reach(frame + 0x4000, 0x5c4000) && writes == 0);
+	CHECK(hakios_exynos_scan_reach(frame, 0x5c4000) && hakios_exynos_scan_reach(second, 0x1200000));
+	CHECK(*reg(UNIT + U_CTRL) == U_ON && *reg(UNIT + U_CTRL_VM) == U_ON);
+	CHECK(*reg(UNIT + U_VM + U_TABLE) == TABLE_PHYS >> 12 && *reg(UNIT + U_VM + U_FORGET) == 1);
+	CHECK(*reg(UNIT + U_TLB(0, 4)) == 0x0a && *reg(UNIT + U_TLB(2, 4)) == 0xaa && *reg(UNIT + U_TLB(2, 8)) == 0x10100);
+	CHECK(*reg(UNIT + U_TLB(3, 0x14)) == 0x1c0014 && *reg(UNIT + U_TLB(4, 0x14)) == 0);     /* (four parts here) */
+	CHECK(through(FB) == FB && through(FB + 1440 * 3088 * 4 - 1) == FB + 1440 * 3088 * 4 - 1);
+	hakios_exynos_scan_show(frame + 0x4000, 828, 1792, 3328, 255);
+	at = *reg(FETCH(5) + F_BASE);
+	CHECK(through(at) == frame + 0x4000 && through(at + 0x5bffff) == frame + 0x5c3fff);
+	hakios_exynos_scan_show(second, 1440, 3088, 5760, 255);
+	CHECK(through(*reg(FETCH(5) + F_BASE)) == second && through(*reg(FETCH(5) + F_BASE) + 0x11fffff) == second + 0x11fffff);
+	at = *reg(FETCH(5) + F_BASE);
+	*reg(DECON + UPDATE_REQ) = 0;
+	hakios_exynos_scan_show(0x880000000ull, 828, 1792, 3328, 255);          /* memory nobody put in reach */
+	CHECK(*reg(FETCH(5) + F_BASE) == at && hakios_exynos_scan_taken());
+	*reg(UNIT + U_FAULTS) = 2;
+	CHECK(hakios_exynos_scan_errors() == FAULT && *reg(UNIT + U_FAULTS_SEEN) == 2);
+	*reg(UNIT + U_FAULTS) = 0;
+	/* the way back: the firmware's framebuffer, waited for, then the unit off */
+	hakios_exynos_scan_show(FB, 1440, 3088, 5760, 255);
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	hakios_exynos_scan_stop();
+	clock_gettime(CLOCK_MONOTONIC, &after);
+	waited = (after.tv_sec - before.tv_sec) * 1000000 + (after.tv_nsec - before.tv_nsec) / 1000;
+	CHECK(*reg(UNIT + U_CTRL) == U_OFF && *reg(UNIT + U_CTRL_VM) == U_OFF && waited >= 50000);
+	writes = 0;
+	hakios_exynos_scan_stop();
+	CHECK(writes == 0);
+}
+
 static void
 left_alone(void)
 {
@@ -135,7 +191,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } all[] = {
 		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light },
-		{ "left_alone", left_alone },
+		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone },
 	};
 
 	for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {

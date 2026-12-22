@@ -16,14 +16,22 @@ extern "C" {
  * SoC, or a controller not set the way this driver takes it for; nothing has been changed then. */
 bool hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height);
 
-/* The picture at PHYS (32 bits a pixel, BGRA, below 4 GB) over the panel from the next refresh on, LIGHT of 255 bright.
+/* The controller's addresses have 32 bits, this phone's memory lies above them: LENGTH bytes at PHYS (whole megabytes) put
+ * where the controller sees them, by its own memory unit. False: that unit is not the one known, or full. */
+bool hakios_exynos_scan_reach(uint64_t phys, uint64_t length);
+
+/* The memory unit off again, once the firmware's framebuffer is back on the panel: before the kernel's memory goes. */
+void hakios_exynos_scan_stop(void);
+
+/* The picture at PHYS (32 bits a pixel, BGRA, below 4 GB or in what was put in reach) over the panel from the next refresh on, LIGHT of 255 bright.
  * The firmware's framebuffer goes back to the channel the firmware had it in. */
 void hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride, uint32_t light);
 
 /* Has the controller taken what was shown last? */
 bool hakios_exynos_scan_taken(void);
 
-/* What went wrong at the scaler's channel since the last look (its interrupts' bits, cleared by it); 0: nothing. */
+/* What went wrong at the scaler's channel since the last look (its interrupts' bits, cleared by it; bit 31: an
+ * address its memory unit does not know); 0: nothing. */
 uint32_t hakios_exynos_scan_errors(void);
 
 #ifdef __cplusplus

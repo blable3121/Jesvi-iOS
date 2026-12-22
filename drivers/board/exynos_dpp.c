@@ -6,8 +6,14 @@
  * cal_9830 (dpp_reg.c, decon_reg.c); all of them are double-buffered and take at the refresh after the controller is
  * asked to look at them, whose request bits read 0 again from then on.
  *
+ * What the two channels fetch goes through a memory unit of their own (SysMMU 7, off as S-Boot leaves it). On, it turns
+ * their 32-bit addresses into any of the phone's: a table of 4096 megabytes, each a word. The firmware's framebuffer keeps
+ * its address in it, this kernel's frames get addresses from REACH on. Registers: Samsung's exynos-iommu-reg.h; how its
+ * TLB is divided among the channels: the phone's device tree (sysmmu@19100000, tlb_property).
+ *
  * The filter is Catmull-Rom over four pixels each way: an enlargement needs no more, and stays sharp.
  */
+#include <kern/clock.h>
 #include <mach/mach_types.h>
 #include <sys/systm.h>
 
@@ -60,10 +66,45 @@
 
 #define SCALER                  5u
 
+#define UNIT                    0x19100000ull           /* the memory unit of channels 0 and 5 */
+#define UNIT_SIZE               0x9000u
+#define U_CTRL                  0x000u
+#define U_CTRL_VM               0x8000u                 /* (a unit for virtual machines has these a second time) */
+#define U_ON                    0x5u
+#define U_BLOCK                 0x7u
+#define U_OFF                   0x3u
+#define U_CFG                   0x004u
+#define U_CFG_VM                0x8004u
+#define U_TABLE                 0x00cu                  /* the table's address / 4096 */
+#define U_FORGET                0x010u                  /* 1: all it remembers of the table */
+#define U_VM                    0x8000u                 /* ...both are here in a unit with virtual machines */
+#define U_FAULTS                0x060u
+#define U_FAULTS_SEEN           0x064u
+#define U_FAULT_AT              0x070u
+#define U_FAULT_AT_VM           0x1000u
+#define U_CAN                   0x870u
+#define U_CAN_MORE              (1u << 11)              /* there is a second word of what it can do */
+#define U_CAN_1                 0x874u                  /* 31:28 how the TLB is divided (0: by port), 11:4 its parts */
+#define U_NO_BLOCK              (1u << 15)
+#define U_HAS_VM                (1u << 14)
+#define U_TLB(n, r)             (0x2000u + 0x20 * (n) + (r))    /* 4 how it reads ahead, 8 which channels, 0x14 their names */
+#define U_TLB_CFG               0x000000eeu
+#define U_TLB_MATCH             0xffff0300u
+#define MEGABYTE                0x100000ull
+#define SECTION(phys)           ((uint32_t)((phys) >> 4) | 2)
+#define REACH                   0x100u                  /* the first of this kernel's frames' megabytes, of 4096 */
+#define FAULT                   (1u << 31)              /* (among a channel's errors) */
+
 static vm_offset_t decon, fetch, scale;
 static uint64_t firmware;                               /* the framebuffer S-Boot left on the panel, its channel and window */
 static uint32_t panel_w, panel_h, window, firmware_channel;
 static uint32_t shown_w, shown_h, shown_pixels, shown_light;
+
+static uint32_t table[4096] __attribute__((aligned(16384)));
+static vm_offset_t unit;
+static uint32_t unit_vm, reached = REACH;               /* where the VM's registers are; the next free megabyte */
+static struct { uint64_t phys, length; uint32_t at; } range[8];
+static unsigned ranges;
 
 static uint32_t
 size(uint32_t w, uint32_t h)
@@ -178,13 +219,115 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
 	return true;
 }
 
+/* The unit switched on, with the firmware's framebuffer (on the panel as this happens) where it was. */
+static bool
+unit_start(void)
+{
+	static const struct { uint32_t cfg, name; } parts[] = {
+		{ 0x10a, 0 }, { 0x1010a, 0x1c0004 }, { 0x101aa, 0x1c0010 }, { 0x101aa, 0x1c0014 }, { 0x1016a, 0x1c0018 }, { 0x1016a, 0x1c001c },
+	};
+	const uint64_t whole = (uint64_t)panel_w * panel_h * 4;
+	const vm_offset_t u = ml_io_map(UNIT, UNIT_SIZE);
+	const uint32_t can = rd(u + U_CAN), can_1 = (can & U_CAN_MORE) != 0 ? rd(u + U_CAN_1) : 0;
+
+	hakios_say("scan: the memory unit: %x, can %x %x, control %x\n", rd(u + 0x34), can, can_1, rd(u + U_CTRL));
+	if ((can & U_CAN_MORE) == 0 || firmware + whole > 1ull << 32 || (firmware & (MEGABYTE - 1)) != 0) {
+		return false;
+	}
+	for (uint64_t at = 0; at < whole; at += MEGABYTE) {
+		table[(firmware + at) / MEGABYTE] = SECTION(firmware + at);
+	}
+	FlushPoC_DcacheRegion((vm_offset_t)table, sizeof(table));
+	__builtin_arm_dsb(0xf);
+	unit_vm = (can_1 & U_HAS_VM) != 0 ? U_VM : 0;
+	if ((can_1 & U_NO_BLOCK) == 0) {
+		wr(u + U_CTRL, U_BLOCK);
+	}
+	for (uint32_t n = 0; can_1 >> 28 == 0 && n < 6 && n < (can_1 >> 4 & 0xff); n++) {
+		wr(u + U_TLB(n, 4), parts[n].cfg & U_TLB_CFG);
+		if (n != 0) {                           /* (the first is everybody's) */
+			wr(u + U_TLB(n, 8), parts[n].cfg & U_TLB_MATCH);
+			wr(u + U_TLB(n, 0x14), parts[n].name);
+		}
+	}
+	wr(u + U_CFG, 0);
+	if (unit_vm != 0) {
+		wr(u + U_CFG_VM, 0);
+	}
+	wr(u + unit_vm + U_TABLE, (uint32_t)(kvtophys((vm_offset_t)table) >> 12));
+	wr(u + unit_vm + U_FORGET, 1);
+	__builtin_arm_dsb(0xf);
+	wr(u + U_CTRL, U_ON);
+	if (unit_vm != 0) {
+		wr(u + U_CTRL_VM, U_ON);
+	}
+	unit = u;
+	return true;
+}
+
+bool
+hakios_exynos_scan_reach(uint64_t phys, uint64_t length)
+{
+	const uint32_t count = (uint32_t)((length + MEGABYTE - 1) / MEGABYTE);
+
+	if ((phys & (MEGABYTE - 1)) != 0 || ranges == sizeof(range) / sizeof(range[0]) || reached + count > firmware / MEGABYTE ||
+	    (unit == 0 && !unit_start())) {
+		return false;
+	}
+	range[ranges].phys = phys;
+	range[ranges].length = length;
+	range[ranges++].at = reached * (uint32_t)MEGABYTE;
+	for (uint32_t i = 0; i < count; i++) {
+		table[reached + i] = SECTION(phys + i * MEGABYTE);
+	}
+	FlushPoC_DcacheRegion((vm_offset_t)&table[reached], count * sizeof(table[0]));
+	__builtin_arm_dsb(0xf);
+	wr(unit + unit_vm + U_FORGET, 1);
+	reached += count;
+	return true;
+}
+
+/* where the controller sees PHYS; 0: nowhere */
+static uint32_t
+seen_at(uint64_t phys)
+{
+	for (unsigned i = 0; i < ranges; i++) {
+		if (phys >= range[i].phys && phys < range[i].phys + range[i].length) {
+			return range[i].at + (uint32_t)(phys - range[i].phys);
+		}
+	}
+	return unit == 0 && phys < 1ull << 32 ? (uint32_t)phys : 0;
+}
+
+void
+hakios_exynos_scan_stop(void)
+{
+	if (unit == 0) {
+		return;
+	}
+	/* (called with everything else stopped: the clock is watched, two refreshes at most) */
+	for (unsigned i = 0; i < 340 && !hakios_exynos_scan_taken(); i++) {
+		delay(100);
+	}
+	delay(17000);                                   /* (the frame it was taken in, fetched to its end) */
+	if (unit_vm != 0) {
+		wr(unit + U_CTRL_VM, U_OFF);
+	}
+	wr(unit + U_CTRL, U_OFF);
+	unit = 0;
+}
+
 void
 hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride, uint32_t light)
 {
 	const bool own = phys == firmware;
-	const uint32_t channel = own ? firmware_channel : SCALER;
+	const uint32_t channel = own ? firmware_channel : SCALER, at = own ? 0 : seen_at(phys);
 
 	if (!own) {
+		if (at == 0) {
+			hakios_say("scan: a frame at %llx, out of the controller's reach: not shown\n", (unsigned long long)phys);
+			return;
+		}
 		if (width != shown_w || height != shown_h || stride / 4 != shown_pixels) {
 			wr(fetch + F_SRC_SIZE, size(stride / 4, height));
 			wr(fetch + F_IMG_SIZE, size(width, height));
@@ -196,7 +339,7 @@ hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t
 			shown_h = height;
 			shown_pixels = stride / 4;
 		}
-		wr(fetch + F_BASE, (uint32_t)phys);
+		wr(fetch + F_BASE, at);
 	}
 	if (light != shown_light) {
 		/* the window laid on black by its own alpha: colour and alpha times alpha 0, nothing of what is under it */
@@ -218,8 +361,15 @@ hakios_exynos_scan_taken(void)
 uint32_t
 hakios_exynos_scan_errors(void)
 {
-	const uint32_t said = rd(fetch + F_IRQ);
+	const uint32_t said = rd(fetch + F_IRQ), faults = unit != 0 ? rd(unit + U_FAULTS) : 0;
+	static unsigned told;
 
 	wr(fetch + F_IRQ, said);
-	return said & F_IRQ_BAD;
+	if (faults != 0) {
+		if (told++ < 8) {
+			hakios_say("scan: the memory unit's fault %x at %x\n", faults, rd(unit + (unit_vm != 0 ? U_FAULT_AT_VM : U_FAULT_AT)));
+		}
+		wr(unit + U_FAULTS_SEEN, faults);
+	}
+	return (said & F_IRQ_BAD) | (faults != 0 ? FAULT : 0);
 }

@@ -1131,7 +1131,7 @@ IOMobileFramebuffer::flipStart(void)
 	 * frame drawn here goes into the firmware's buffer: while one of the window server's is on the panel, at once, or else
 	 * behind the panel's readout, as before flipping.
 	 */
-	unsigned scanSlots = gScanout ? MiniIOSurfaceSetScanout(fWidth, fHeight) : 0;
+	unsigned scanSlots = gScanout ? MiniIOSurfaceSetScanout(fWidth, fHeight, fExynos ? hakios_exynos_scan_reach : NULL) : 0;
 	/*
 	 * (The rest of the firmware's reservation is not this kernel's: the first write into its second frame was an SError,
 	 * 205354-run.log -- the hypervisor maps the framebuffer alone. The other buffers are this kernel's memory, in one piece
@@ -1140,11 +1140,13 @@ IOMobileFramebuffer::flipStart(void)
 	 */
 	for (unsigned i = 1; i < count; i++) {
 		fFlipMemory[i] = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache, frame, 0x00000000fffff000ULL);
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache, frame,
+		    fExynos ? 0x0000000ffff00000ULL : 0x00000000fffff000ULL);
 		fFlipPhys[i] = fFlipMemory[i] != NULL ? fFlipMemory[i]->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
 		fFlipVirt[i] = fFlipMemory[i] != NULL ? (uint8_t *) fFlipMemory[i]->getBytesNoCopy() : NULL;
-		if (fFlipVirt[i] == NULL || fFlipPhys[i] == 0 || fFlipPhys[i] + frame > 0x100000000ULL) {
-			IOLog("MiniIOMobileFramebuffer: flipping: no %zu KB in one piece below 4 GB for buffer %u (%#llx)%s\n", frame >> 10, i,
+		if (fFlipVirt[i] == NULL || fFlipPhys[i] == 0 ||
+		    (fExynos ? !hakios_exynos_scan_reach(fFlipPhys[i], frame) : fFlipPhys[i] + frame > 0x100000000ULL)) {
+			IOLog("MiniIOMobileFramebuffer: flipping: no %zu KB in one piece in the controller's reach for buffer %u (%#llx)%s\n", frame >> 10, i,
 			    (unsigned long long) fFlipPhys[i], scanSlots != 0 ? ": the window server's frames shown as they are, and the firmware's "
 			    "buffer" : ": off");
 			OSSafeReleaseNULL(fFlipMemory[i]);
@@ -1588,6 +1590,7 @@ hakios_display_quiesce(void)
 	if (gFlipping != NULL) {
 		gFlipping->flipQuiesce();
 	}
+	hakios_exynos_scan_stop();
 }
 
 void

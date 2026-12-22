@@ -240,7 +240,7 @@ void            MiniIOSurfaceDrop(MiniIOSurface * surface);
  * in one piece below 4 GB, which the display controller can show directly, scaled to the panel (MiniIOMobileFramebuffer:
  * scanout) -- no copy of the frame by the processor. 0 x 0: none such.
  */
-unsigned        MiniIOSurfaceSetScanout(uint32_t width, uint32_t height);
+unsigned        MiniIOSurfaceSetScanout(uint32_t width, uint32_t height, bool (*reach)(uint64_t phys, uint64_t length));
 /* where the display controller fetches SURFACE's first pixel from, or 0 when it cannot (not such a surface) */
 uint64_t        MiniIOSurfaceScanoutAddress(MiniIOSurface * surface);
 /* A Mach send right for the surface in the task (what IOSurfaceCreateMachPort gives); 0 on failure. */

@@ -429,7 +429,7 @@ MiniIOSurface::free(void)
 }
 
 unsigned
-MiniIOSurfaceSetScanout(uint32_t width, uint32_t height)
+MiniIOSurfaceSetScanout(uint32_t width, uint32_t height, bool (*reach)(uint64_t phys, uint64_t length))
 {
 	/* a frame's rows as the window server lays them out (64-byte aligned, as a rule; 256 here) and room to spare */
 	const vm_size_t bytes = PAGE_SIZE + round_page(((width * 4 + 255) & ~255u) * (vm_size_t) height + 65536);
@@ -441,11 +441,11 @@ MiniIOSurfaceSetScanout(uint32_t width, uint32_t height)
 	gScanoutLock = IOLockAlloc();
 	for (unsigned i = 0; i < SCANOUT_SLOTS; i++) {
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, bytes, 0x00000000fffff000ULL);
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, bytes, reach != NULL ? 0x0000000ffff00000ULL : 0x00000000fffff000ULL);
 		uint64_t phys = memory != NULL ? memory->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
 
-		if (memory == NULL || phys == 0 || phys + bytes > 0x100000000ULL) {
-			IOLog("MiniIOSurface: scanout: no piece %u of %lu KB below 4 GB (%s %#llx)\n", i, (unsigned long) (bytes >> 10),
+		if (memory == NULL || phys == 0 || (reach != NULL ? !reach(phys, bytes) : phys + bytes > 0x100000000ULL)) {
+			IOLog("MiniIOSurface: scanout: no piece %u of %lu KB in the controller's reach (%s %#llx)\n", i, (unsigned long) (bytes >> 10),
 			    memory == NULL ? "none given" : "given at", (unsigned long long) phys);
 			OSSafeReleaseNULL(memory);
 			break;
@@ -454,7 +454,7 @@ MiniIOSurfaceSetScanout(uint32_t width, uint32_t height)
 		gScanoutSlot[i].phys = phys;
 		made++;
 	}
-	IOLog("MiniIOSurface: scanout: %u pieces of %lu KB below 4 GB put aside for the window server's %ux%u frames, the first at %#llx\n",
+	IOLog("MiniIOSurface: scanout: %u pieces of %lu KB put aside for the window server's %ux%u frames, the first at %#llx\n",
 	    made, (unsigned long) (bytes >> 10), width, height, (unsigned long long) gScanoutSlot[0].phys);
 	gScanoutWidth = made != 0 ? width : 0;
 	gScanoutHeight = made != 0 ? height : 0;
