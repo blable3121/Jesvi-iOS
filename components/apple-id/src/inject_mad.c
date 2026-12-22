@@ -114,14 +114,40 @@ new_should_hactivate(id self, SEL _cmd)
 	return 1;
 }
 
+/* Whether the setup assistant is over: what it says of itself in its preferences. */
+static bool
+setup_is_done(void)
+{
+	static bool done;
+	uint8_t text[16384];
+	int fd = done ? -1 : open("/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist", O_RDONLY);
+	ssize_t n = fd >= 0 ? read(fd, text, sizeof(text)) : 0;
+	CFDataRef data = n > 0 ? CFDataCreate(NULL, text, n) : NULL;
+	CFPropertyListRef all = data != NULL ? CFPropertyListCreateWithData(NULL, data, kCFPropertyListImmutable, NULL, NULL) : NULL;
+
+	if (fd >= 0) {
+		close(fd);
+	}
+	if (all != NULL && CFGetTypeID(all) == CFDictionaryGetTypeID()) {
+		done = CFDictionaryGetValue((CFDictionaryRef)all, CFSTR("SetupDone")) == kCFBooleanTrue;
+	}
+	if (all != NULL) {
+		CFRelease(all);
+	}
+	if (data != NULL) {
+		CFRelease(data);
+	}
+	return done;
+}
+
 /*
  * ... and the state the daemon actually hands back to clients: wrap
- * -[MobileActivationDaemon getActivationStateWithCompletionBlock:] to say the string it reports (and, if
- * it is not already "Activated", force it), so there is no doubt what the App Store receives.
+ * -[MobileActivationDaemon getActivationStateWithCompletionBlock:] to say what it reports and make it "Activated".
  *
- * On 27.2 the state is a dictionary and the string read of it ends the daemon at every ask. Left so on
- * purpose for now: with the daemon answering a proper "Activated" dictionary (3f9df847), SpringBoard showed no
- * Hello and Setup drew nothing (runs 145159 to 152330, 3.12); with it ending, both come up (001519, 153403).
+ * 16.5 handed a string; 27 hands a dictionary (its ActivationState among other keys). Read as a string, it ends the
+ * daemon at every ask, and who asked waits for good: identityservicesd, and on it Phone and Messages, whose main
+ * threads ask it. Yet until the setup assistant is over it is left so: with a proper dictionary SpringBoard showed no
+ * Hello and Setup drew nothing (runs 145159 to 152330, 3.12), with the daemon ending both come up (001519, 153403).
  */
 static void (*old_get_state)(id, SEL, void (^)(id, id));
 
@@ -129,8 +155,23 @@ static void
 new_get_state(id self, SEL _cmd, void (^block)(id, id))
 {
 	void (^wrapped)(id, id) = ^(id state, id err) {
+		CFTypeRef st = (CFTypeRef)state;
 		char s[128] = "(nil)";
 
+		if (st != NULL && CFGetTypeID(st) == CFDictionaryGetTypeID() && setup_is_done()) {
+			CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)st);
+			CFTypeRef was = CFDictionaryGetValue(copy, CFSTR("ActivationState"));
+
+			if (was != NULL && CFGetTypeID(was) == CFStringGetTypeID()) {
+				CFStringGetCString((CFStringRef)was, s, sizeof(s), kCFStringEncodingUTF8);
+			}
+			CFDictionarySetValue(copy, CFSTR("ActivationState"), CFSTR("Activated"));
+			say("hakios: mad: getActivationState -> a dictionary of %ld, ActivationState \"%s\" (err %p); \"Activated\"\n",
+			    (long)CFDictionaryGetCount((CFDictionaryRef)st), s, (void *)err);
+			/* (autoreleased: the reply may outlive this call) */
+			block(((id (*)(id, SEL))objc_msgSend)((id)copy, sel_registerName("autorelease")), NULL);
+			return;
+		}
 		if (state != NULL) {
 			CFStringGetCString((CFStringRef)state, s, sizeof(s), kCFStringEncodingUTF8);
 		}
