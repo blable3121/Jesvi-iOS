@@ -435,3 +435,44 @@ exynos_pcie_errors(void)
 	    exynos_pcie_config(0x104), exynos_pcie_config(0x110), exynos_pcie_config(0x11c), exynos_pcie_config(0x120),
 	    exynos_pcie_config(0x124), exynos_pcie_config(0x128));
 }
+
+/*
+ * The phone's hypervisor (Samsung's, started before us) keeps a table of what each device may touch, and what is behind
+ * this port may touch nothing until it is asked: function 0xc6000101 with the guard (its number in the phone's device tree:
+ * "hsi1" is the 25th) and in its upper half the stream (1: this port), then where, how much (whole pieces of 64 KB), and
+ * whether it may read (1) and write (2). 0 is its yes.
+ */
+#define HYPERVISOR_MAY_TOUCH    0xc6000101u
+#define GUARD_HSI1              24u
+#define PIECE                   0x10000u
+
+static uint64_t
+hypervisor(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
+{
+	register uint64_t x0 __asm__("x0") = function;
+	register uint64_t x1 __asm__("x1") = a1;
+	register uint64_t x2 __asm__("x2") = a2;
+	register uint64_t x3 __asm__("x3") = a3;
+	register uint64_t x4 __asm__("x4") = a4;
+
+	__asm__ volatile ("dsb sy\n hvc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3), "+r" (x4) : :
+	    "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+	return x0;
+}
+
+bool
+exynos_pcie_memory(uint64_t physical, uint64_t size, bool open)
+{
+	if ((physical | size) & (PIECE - 1)) {
+		return false;
+	}
+	for (uint64_t at = 0; at < size; at += PIECE) {
+		uint64_t answer = hypervisor(HYPERVISOR_MAY_TOUCH, 1u << 16 | GUARD_HSI1, physical + at, PIECE, open ? 3 : 0);
+
+		if (answer != 0) {
+			hakios_say("pcie: the hypervisor DOES NOT %s %#llx to the port: %#llx\n", open ? "open" : "close", physical + at, answer);
+			return false;
+		}
+	}
+	return true;
+}
