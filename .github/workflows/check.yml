@@ -39,8 +39,16 @@ jobs:
           done
           exit 1
       - name: make check
-        run: make check
+        run: make -k check 2>&1 | tee check.log
+        shell: bash
       - name: The kernel sources assemble and export back unchanged
-        run: kernel/verify.sh
+        if: always()
+        run: kernel/verify.sh 2>&1 | tee verify.log
+        shell: bash
       - name: The kernel files HakiOS adds compile (syntax, types and formats only)
-        run: kernel/syntax-check.sh
+        if: always()
+        run: kernel/syntax-check.sh 2>&1 | tee syntax.log
+        shell: bash
+      - name: What failed
+        if: failure()
+        run: bash tools/ci-say.sh check.log verify.log syntax.log

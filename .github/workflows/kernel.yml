@@ -44,7 +44,7 @@ jobs:
       - name: What failed
         if: failure()
         run: |
-          grep -nE 'error:|Error [0-9]|undefined symbol' build.log ../xnu-12377-hakios-deps/*.log | head -80 || true
+          bash tools/ci-say.sh build.log $(ls -t ../xnu-12377-hakios-deps/*.log ../xnu-12377-hakios-deps/stage1/*.log 2> /dev/null | head -2)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -87,14 +87,16 @@ jobs:
       - name: The loader
         run: arch/arm64/boot/build.sh
       - name: Boot on two processors
-        run: workbench/qemu_boot_test.sh "$PWD/mach.development.bcm2837"
+        run: workbench/qemu_boot_test.sh "$PWD/mach.development.bcm2837" 2>&1 | tee boot-test.log
+        shell: bash
       - name: Boot on four, and on one
         if: always()
-        run: workbench/qemu_smp_test.sh "$PWD/mach.development.bcm2837"
+        run: workbench/qemu_smp_test.sh "$PWD/mach.development.bcm2837" 2>&1 | tee smp-test.log
+        shell: bash
       - name: The serial log of a plain boot
         if: failure()
         run: |
           tools/qemu-root.sh root.img || true
           tools/qemu-kernel.sh --cpus 2 --ramdisk root.img --boot-args rd=md0 --until 'a shell on the console|panic\(' \
             --seconds 240 --log serial.log mach.development.bcm2837 || true
-          tail -150 serial.log
+          bash tools/ci-say.sh boot-test.log smp-test.log serial.log
