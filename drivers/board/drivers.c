@@ -29,6 +29,7 @@ extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_keys_init(void);
+extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
 extern void hakios_usb_init(void);              /* bsd/dev/board/dwc3.c */
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
@@ -42,7 +43,14 @@ touch_controller_init(void)
 {
 	int32_t asked = 0;
 
-	if (hakios_board_has(HAKIOS_HAS_TOUCH_FT3658U)) {
+	if (hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
+		/* (these phones have one controller, on the same pins: nothing for a board to list) */
+		if (CONFIG_TOUCH_SEC_TS) {
+			hakios_sec_ts_init();
+		} else {
+			hakios_say("touch: this board's Samsung touch screen has no driver in this kernel (CONFIG_TOUCH_SEC_TS)\n");
+		}
+	} else if (hakios_board_has(HAKIOS_HAS_TOUCH_FT3658U)) {
 		if (CONFIG_TOUCH_FTS) {
 			hakios_fts_init();
 		} else {

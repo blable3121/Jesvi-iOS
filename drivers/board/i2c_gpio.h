@@ -9,12 +9,21 @@
  * is not at rest when it is taken, nothing is driven. 100 kHz at most; a device may hold the clock
  * low until it is ready.
  *
- * The file that includes this one has rd() and wr() (board/mmio.h) and the pins (board/tlmm.h).
+ * The file that includes this one has rd() and wr() (board/mmio.h) and the pins: board/tlmm.h, or another SoC's
+ * (I2C_GPIO_OWN_PINS: board/exynos_pins.h), which then brings i2c_gpio_line(), i2c_gpio_level(), i2c_gpio_found() and
+ * i2c_gpio_put_back(). A part that is quicker, or that holds the clock for longer, is said before the include too.
  */
 #ifndef HAKIOS_I2C_GPIO_H
 #define HAKIOS_I2C_GPIO_H
 
 #include "time.h"
+
+#ifndef I2C_GPIO_HALF_US
+#define I2C_GPIO_HALF_US        5       /* 100 kHz at most */
+#endif
+#ifndef I2C_GPIO_STRETCH_US
+#define I2C_GPIO_STRETCH_US     500     /* how long a device may hold the clock low */
+#endif
 
 struct i2c_gpio {
 	unsigned sda, scl;              /* the two pins, by number */
@@ -24,9 +33,10 @@ struct i2c_gpio {
 static inline void
 i2c_gpio_half_bit(void)
 {
-	spin_us(5);                     /* 100 kHz at most */
+	spin_us(I2C_GPIO_HALF_US);
 }
 
+#ifndef I2C_GPIO_OWN_PINS
 /* a line let go (high, unless the other side holds it) or driven low */
 static inline void
 i2c_gpio_line(unsigned pin, bool high)
@@ -40,6 +50,26 @@ i2c_gpio_level(unsigned pin)
 {
 	return rd(GPIO_IO(pin)) & 1;
 }
+
+/* the two pins as they are, noted; and back as they were noted */
+static inline void
+i2c_gpio_found(struct i2c_gpio *bus)
+{
+	bus->found_cfg[0] = rd(GPIO_CFG(bus->sda));
+	bus->found_cfg[1] = rd(GPIO_CFG(bus->scl));
+	bus->found_io[0] = rd(GPIO_IO(bus->sda));
+	bus->found_io[1] = rd(GPIO_IO(bus->scl));
+}
+
+static inline void
+i2c_gpio_put_back(const struct i2c_gpio *bus)
+{
+	wr(GPIO_IO(bus->sda), bus->found_io[0] & 2);
+	wr(GPIO_IO(bus->scl), bus->found_io[1] & 2);
+	wr(GPIO_CFG(bus->sda), bus->found_cfg[0]);
+	wr(GPIO_CFG(bus->scl), bus->found_cfg[1]);
+}
+#endif /* I2C_GPIO_OWN_PINS */
 
 static inline void
 i2c_gpio_start(const struct i2c_gpio *bus)
@@ -73,7 +103,7 @@ i2c_gpio_bit(const struct i2c_gpio *bus, bool out)
 	i2c_gpio_line(bus->sda, out);
 	i2c_gpio_half_bit();
 	i2c_gpio_line(bus->scl, true);
-	for (unsigned stretched = 0; !i2c_gpio_level(bus->scl) && stretched < 100; stretched++) {
+	for (unsigned stretched = 0; !i2c_gpio_level(bus->scl) && stretched < I2C_GPIO_STRETCH_US / I2C_GPIO_HALF_US; stretched++) {
 		i2c_gpio_half_bit();    /* (a device may hold the clock low until it is ready) */
 	}
 	i2c_gpio_half_bit();
@@ -109,10 +139,7 @@ i2c_gpio_read(const struct i2c_gpio *bus, bool more)
 static inline void
 i2c_gpio_give_back(const struct i2c_gpio *bus)
 {
-	wr(GPIO_IO(bus->sda), bus->found_io[0] & 2);
-	wr(GPIO_IO(bus->scl), bus->found_io[1] & 2);
-	wr(GPIO_CFG(bus->sda), bus->found_cfg[0]);
-	wr(GPIO_CFG(bus->scl), bus->found_cfg[1]);
+	i2c_gpio_put_back(bus);
 }
 
 /*
@@ -122,10 +149,7 @@ i2c_gpio_give_back(const struct i2c_gpio *bus)
 static inline bool
 i2c_gpio_take(struct i2c_gpio *bus)
 {
-	bus->found_cfg[0] = rd(GPIO_CFG(bus->sda));
-	bus->found_cfg[1] = rd(GPIO_CFG(bus->scl));
-	bus->found_io[0] = rd(GPIO_IO(bus->sda));
-	bus->found_io[1] = rd(GPIO_IO(bus->scl));
+	i2c_gpio_found(bus);
 	i2c_gpio_line(bus->sda, true);
 	i2c_gpio_line(bus->scl, true);
 	i2c_gpio_half_bit();
@@ -149,10 +173,7 @@ i2c_gpio_take(struct i2c_gpio *bus)
 static inline bool
 i2c_gpio_unwedge(struct i2c_gpio *bus, unsigned *clocks)
 {
-	bus->found_cfg[0] = rd(GPIO_CFG(bus->sda));
-	bus->found_cfg[1] = rd(GPIO_CFG(bus->scl));
-	bus->found_io[0] = rd(GPIO_IO(bus->sda));
-	bus->found_io[1] = rd(GPIO_IO(bus->scl));
+	i2c_gpio_found(bus);
 	i2c_gpio_line(bus->sda, true);
 	i2c_gpio_line(bus->scl, true);
 	i2c_gpio_half_bit();

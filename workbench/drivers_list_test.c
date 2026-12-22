@@ -24,6 +24,7 @@ STARTS(hakios_ufs_init) STARTS(hakios_net_init) STARTS(hakios_adreno_init) START
 STARTS(hakios_thermal_init) STARTS(hakios_wifi_init) STARTS(hakios_adsp_init) STARTS(hakios_mpss_init) STARTS(hakios_audio_init)
 STARTS(hakios_virtio_sound_init) STARTS(hakios_speaker_init) STARTS(hakios_haptic_init) STARTS(hakios_imu_init) STARTS(hakios_torch_init)
 STARTS(hakios_camera_init) STARTS(hakios_virtio_blk_init) STARTS(hakios_sparse_init) STARTS(hakios_apfs_check_init)
+STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_sec_ts_init)
 
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
@@ -69,6 +70,7 @@ all_once(const char *touch)
 		"hakios_backlight_init ", "hakios_thermal_init ", "hakios_wifi_init ", "hakios_adsp_init ", "hakios_mpss_init ", "hakios_audio_init ",
 		"hakios_virtio_sound_init ", "hakios_speaker_init ", "hakios_haptic_init ", "hakios_imu_init ", "hakios_torch_init ", "hakios_camera_init ",
 		"hakios_virtio_blk_init ", "hakios_sparse_init ", "hakios_apfs_check_init ", "hakios_bt_wcn6750_init ", "hakios_hid_init ",
+		"hakios_usb_init ", "hakios_exynos_keys_init ",
 	};
 
 	for (unsigned i = 0; i < sizeof(every) / sizeof(every[0]); i++) {
@@ -77,6 +79,7 @@ all_once(const char *touch)
 	CHECK(times("hakios_fts_init ") == (strcmp(touch, "hakios_fts_init ") == 0), "the FT3658U's driver: %s", started);
 	CHECK(times("hakios_goodix_init ") == (strcmp(touch, "hakios_goodix_init ") == 0), "the Goodix driver: %s", started);
 	CHECK(times("hakios_ft5x06_init ") == (strcmp(touch, "hakios_ft5x06_init ") == 0), "the FT5x06 family's driver: %s", started);
+	CHECK(times("hakios_sec_ts_init ") == 0, "Samsung's, on a phone that is not one of theirs: %s", started);
 	/* what the order is for */
 	before("hakios_input_init ", "hakios_virtio_input_init ");    /* the queue before whoever feeds it */
 	before("hakios_input_init ", "hakios_buttons_init ");
@@ -127,6 +130,19 @@ board_with_goodix(void)
 	boot_args = "";
 	hakios_drivers_init();
 	all_once("hakios_goodix_init ");
+}
+
+/* the Note20 Ultra: Samsung's controller, which no board lists, and none of the others */
+static void
+galaxy_with_sec_ts(void)
+{
+	board = "c2s";
+	boot_args = "touchscreen=1";
+	hakios_drivers_init();
+	CHECK(times("hakios_sec_ts_init ") == 1, "%s", started);
+	CHECK(times("hakios_fts_init ") + times("hakios_goodix_init ") + times("hakios_ft5x06_init ") == 0, "%s", started);
+	before("hakios_board_init ", "hakios_sec_ts_init ");
+	CHECK(!logged("touch:"), "nothing is said of a phone that has its driver: %s", log_text);
 }
 
 /* a board without a touch controller: no touch driver, and that is said when one was asked for */
@@ -186,7 +202,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "board_with_ft3658u", board_with_ft3658u }, { "board_with_goodix", board_with_goodix },
-		{ "board_with_ft5x06", board_with_ft5x06 },
+		{ "board_with_ft5x06", board_with_ft5x06 }, { "galaxy_with_sec_ts", galaxy_with_sec_ts },
 		{ "board_without_touch", board_without_touch }, { "board_without_touch_looked_at", board_without_touch_looked_at }, { "board_without_touch_not_asked", board_without_touch_not_asked },
 		{ "board_without_touch_turned_off", board_without_touch_turned_off },
 		{ "unknown_board", unknown_board },
