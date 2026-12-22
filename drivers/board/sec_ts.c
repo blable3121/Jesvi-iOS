@@ -20,6 +20,7 @@
  *   touch_scan=N       how often it looks for fingers: 0 60 a second, 2 120 (for a panel that runs at 120)
  */
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
