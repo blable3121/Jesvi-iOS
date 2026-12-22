@@ -90,7 +90,7 @@ written_at_all(const char *name)
 
 static int this_cpu = 1;
 #define cpu_number()                            this_cpu
-static struct { uint64_t cpu_decrementer; } cpu_data;
+static struct { uint64_t cpu_decrementer; uint32_t cpu_phys_id; } cpu_data;
 #define getCpuDatap()                           (&cpu_data)
 static unsigned timer_ticks, signals, stops;
 static void rtclock_intr(int user) { (void)user; timer_ticks++; }
@@ -142,6 +142,7 @@ static uint64_t gicr_mem[FRAMES * 0x20000 / 8];
 static uint64_t dt_reg[4] = { GICD_PHYS, sizeof(gicd_mem), GICR_PHYS, sizeof(gicr_mem) };
 static uint64_t dt_stride;
 static bool dt_has_stride;
+static bool dt_v2;                      /* the controller is a GICv2, its CPU interface where the redistributors are */
 
 static vm_offset_t
 ml_io_map(uint64_t phys, uint64_t size)
@@ -172,6 +173,11 @@ dt_property(const DTEntry entry, const char *name, void const **value, unsigned 
 	if (strcmp(name, "reg") == 0) {
 		*value = dt_reg;
 		*size = sizeof(dt_reg);
+		return kSuccess;
+	}
+	if (strcmp(name, "compatible") == 0 && dt_v2) {
+		*value = "arm,gic-400";
+		*size = sizeof("arm,gic-400");
 		return kSuccess;
 	}
 	if (strcmp(name, "redistributor-stride") == 0 && dt_has_stride) {
@@ -343,6 +349,48 @@ distributor_too_small(void)
 	CHECK(gicd_base == 0, "nothing mapped");
 }
 
+/*
+ * A GICv2: brought up through its CPU interface in memory, no system register touched; a signal goes to the CPU
+ * interface the core said it is, by the id the kernel knows the core by; a driver's interrupt to this core's.
+ */
+static void
+v2(void)
+{
+	dt_v2 = true;
+	dt_reg[1] = dt_reg[3] = 0x1000;
+	cpu_data.cpu_phys_id = 0x101;
+	set32(gicd_mem, GICD_TYPER, 0xf);
+	for (unsigned intid = 0; intid < 32; intid += 4) {
+		set32(gicd_mem, GICD_ITARGETSR(intid), 0x80808080);     /* CPU interface 7 */
+	}
+	set32(gicr_mem, GICC_IAR, 1023);
+	CHECK(init(), "bring-up panicked: %s", panic_text);
+	CHECK(nwrites == 0, "no system register written (%u were)", nwrites);
+	CHECK(reg32(gicr_mem, GICC_CTLR) == 1 && reg32(gicr_mem, GICC_PMR) == 0xff, "its CPU interface on");
+	CHECK(reg32(gicd_mem, GICD_CTLR) & 1, "the distributor on");
+	CHECK(reg32(gicd_mem, GICD_ISENABLER(0)) == (1u << GIC_INTID_VTIMER | 3), "the timer and the signals on");
+	gic_v3_irq_signal(0x101);
+	CHECK(reg32(gicd_mem, GICD_SGIR) == 0x800000, "signal to interface 7: 0x%x", reg32(gicd_mem, GICD_SGIR));
+	set32(gicd_mem, GICD_SGIR, 0);
+	gic_v3_irq_signal(1);
+	CHECK(reg32(gicd_mem, GICD_SGIR) == 0, "none to a core that has not come up");
+	CHECK(gic_v3_spi_attach(332, false, (void (*)(void *, uint32_t))v2, NULL) == KERN_SUCCESS, "attached");
+	CHECK(((uint8_t *)gicd_mem)[GICD_ITARGETSR(332)] == 0x80, "the driver's interrupt comes here");
+	take_interrupts();
+	gic_v3_irq_cpu_shutdown();
+	CHECK(reg32(gicr_mem, GICC_CTLR) == 0, "its CPU interface off");
+	CHECK(nwrites == 0, "still no system register written");
+}
+
+/* a GICv2 whose distributor does not say which CPU interface this is: said, not guessed */
+static void
+v2_unknown_interface(void)
+{
+	dt_v2 = true;
+	set32(gicd_mem, GICD_TYPER, 0xf);
+	CHECK(!init() && strstr(panic_text, "which CPU interface") != NULL, "%s", panic_text);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -350,6 +398,7 @@ main(int argc, char **argv)
 		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
+		{ "v2", v2 }, { "v2_unknown_interface", v2_unknown_interface },
 	};
 
 	if (argc < 2) {

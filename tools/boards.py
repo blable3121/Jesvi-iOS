@@ -88,7 +88,7 @@ SOC_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True)},
     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
-                 'ufs': (U64, False),
+                 'ufs': (U64, False), 'gic_version': (int, False), 'core_ids': ([int], False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
@@ -887,6 +887,11 @@ def load(problems=None):
         if isinstance(cores, int) and not 1 <= cores <= 8:
             # (the loader keeps a table of eight cores' MPIDRs, arch/arm64/boot/src/run.c, and HAKIOS's boards have eight)
             problems.add(rel, f'soc.dtsi [platform]: cores is {cores}: one to eight')
+        if soc.get('platform', {}).get('gic_version', 3) not in (2, 3):
+            problems.add(rel, 'soc.dtsi [platform]: gic_version is 2 or 3')
+        ids = soc.get('platform', {}).get('core_ids')
+        if isinstance(ids, list) and (len(ids) != cores or len(set(ids)) != len(ids)):
+            problems.add(rel, f'soc.dtsi [platform]: core_ids gives each of the {cores} cores its own MPIDR')
         groups = soc.get('cpufreq', {}).get('domain_cores', [])
         if groups and (not 1 <= len(groups) <= 4 or any(not 1 <= n <= 255 for n in groups)):
             problems.add(rel, 'soc.dtsi [cpufreq]: domain_cores is one to four groups of at least one core')
@@ -1267,7 +1272,8 @@ def platforms_text(socs, boards):
             continue
         loader, platform = board['loader'], socs[name]['platform']
         symbol = 'platform_' + name.replace('-', '_')
-        fields = [f'.name = {c_string(name)}',
+        ids = platform.get('core_ids')
+        fields = [f'.name = {c_string(name)}', f'.gic_version = {platform.get("gic_version", 3)}',
                   f'.io_base = {platform["io_base"]:#010x}', f'.io_size = {platform["io_size"]:#010x}',
                   f'.gic_dist = {platform["gic_dist"]:#010x}', f'.gic_redist = {platform["gic_redist"]:#010x}']
         for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs'):
@@ -1277,6 +1283,7 @@ def platforms_text(socs, boards):
                    f'.log_other_cpu = {int(loader.get("log_other_cpu", False))}',
                    f'.uefi_charger = {int(loader.get("uefi_charger", False))}',
                    f'.cores = {platform["cores"]}', f'.core_shift = {platform["core_shift"]}',
+                   f'.core_ids = {symbol + "_core_ids" if ids else 0}',
                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
@@ -1285,8 +1292,10 @@ def platforms_text(socs, boards):
             fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'
                           f'\t\t.first_lba = {own["first_lba"]}ULL, .last_lba = {own["last_lba"]}ULL, '
                           f'.write_first = {own["write_first"]}ULL }}')
-        out += [f'/* {board["description"]} ({board["soc"]}) */',
-                f'static const struct platform {symbol} = {{']
+        out.append(f'/* {board["description"]} ({board["soc"]}) */')
+        if ids:
+            out.append(f'static const uint64_t {symbol}_core_ids[] = {{ ' + ', '.join(f'{core:#x}' for core in ids) + ' };')
+        out += [f'static const struct platform {symbol} = {{']
         out += [f'\t{field},' for field in fields]
         out += ['};', '']
         if 'fb_base' in loader:
@@ -1393,7 +1402,7 @@ def show_text(data, depth=0):
     return '\n'.join(line for line in out if line) + '\n'
 
 
-COUNTS = ('cores', 'core_shift', 'ee', 'bus', 'timeout_scale', 'domain_cores')     # numbers a person counts in
+COUNTS = ('cores', 'core_shift', 'gic_version', 'ee', 'bus', 'timeout_scale', 'domain_cores')     # numbers a person counts in
 
 
 def soc_number(key, value):

@@ -5,7 +5,8 @@
 struct platform {
 	const char *name;
 	uint64_t io_base, io_size;       /* one window covering the SoC peripherals */
-	uint64_t gic_dist, gic_redist;   /* GICv3 */
+	int gic_version;                 /* 2: a GICv2 (GIC-400), whose CPU interface is memory; else a GICv3 */
+	uint64_t gic_dist, gic_redist;   /* the distributor; the redistributors, or a GICv2's CPU interface */
 	uint64_t gic_redist_size;        /* the redistributors' region, 0 = 1 MB (8 GICv3 frames of 128 KB) */
 	uint64_t gic_redist_stride;      /* the distance between redistributors, 0 = as GICR_TYPER says */
 	uint64_t uart;                   /* PL011, 0 if none */
@@ -15,6 +16,7 @@ struct platform {
 	int uefi_charger;                /* the firmware has Qualcomm's charger protocols: the battery is read through them */
 	int cores;                       /* at most this many processor cores, numbered from 0 ... */
 	int core_shift;                  /* ... in this bit of MPIDR: the phone numbers them in the second affinity field */
+	const uint64_t *core_ids;        /* ... or each core's MPIDR, where no one shift says it (an Exynos), NULL if it does */
 	uint32_t timeout_scale;          /* a kernel on several cores gets this much longer to wait for a lock, 0: as it is */
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
@@ -39,3 +41,21 @@ struct platform {
  * (bsd/dev/board/board.c).
  */
 #include "platforms.h"
+
+/* the MPIDR of a core by its number, and the number of a core by its MPIDR (-1: not one of the board's) */
+static uint64_t
+core_mpidr(const struct platform *plat, int core)
+{
+	return plat->core_ids ? plat->core_ids[core] : (uint64_t)core << plat->core_shift;
+}
+
+static int
+core_number(const struct platform *plat, uint64_t mpidr)
+{
+	for (int core = 0; core < plat->cores; core++) {
+		if (core_mpidr(plat, core) == mpidr) {
+			return core;
+		}
+	}
+	return -1;
+}

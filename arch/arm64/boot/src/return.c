@@ -31,7 +31,7 @@ enum {
 	CTX_X18, CTX_X19, /* ... x30 */
 	CTX_LOG_PA = CTX_X19 + 12, CTX_LOG_LEN, CTX_REASON, CTX_ESR, CTX_ELR, CTX_FAR, CTX_LR, CTX_KSP,
 	CTX_TPIDR_EL1, CTX_TPIDR_EL0, CTX_TPIDRRO_EL0, CTX_SP_EL0, CTX_CONTEXTIDR, CTX_MDSCR, CTX_FPCR, CTX_FPSR,
-	CTX_ICC_PMR, CTX_ICC_IGRPEN1, CTX_ICC_BPR1, CTX_COUNT
+	CTX_ICC_PMR, CTX_ICC_IGRPEN1, CTX_ICC_BPR1, CTX_GIC_V2, CTX_COUNT
 };
 uint64_t loader_ctx[CTX_COUNT];
 int loader_save_ctx(void);
@@ -65,10 +65,13 @@ __asm__ (
         "  mrs x9, mdscr_el1\n     str x9, [x10, #320]\n"
         "  mrs x9, s3_3_c4_c4_0\n          str x9, [x10, #328]\n"
         "  mrs x9, s3_3_c4_c4_1\n          str x9, [x10, #336]\n"
-        /* GICv3 CPU interface: the kernel reprograms it for its own interrupts */
+        /* GICv3 CPU interface: the kernel reprograms it for its own interrupts. (A GICv2 has not got these registers:
+         * CTX_GIC_V2, and gic_v2_save() below.) */
+        "  ldr x9, [x10, #368]\n     cbnz x9, 3f\n"
         "  mrs x9, icc_pmr_el1\n     str x9, [x10, #344]\n"
         "  mrs x9, icc_igrpen1_el1\n str x9, [x10, #352]\n"
         "  mrs x9, icc_bpr1_el1\n    str x9, [x10, #360]\n"
+        "3:\n"
         "  mrs x9, spsel\n"
         "  cbz x9, 1f\n"                  /* SP_EL0 is only accessible while running on SP_EL1 */
         "  mrs x9, sp_el0\n        str x9, [x10, #304]\n"
@@ -125,9 +128,11 @@ __asm__ (
         "  ldr x9, [x10, #296]\n msr tpidrro_el0, x9\n"
         "  ldr x9, [x10, #312]\n msr contextidr_el1, x9\n"
         "  ldr x9, [x10, #320]\n msr mdscr_el1, x9\n"
+        "  ldr x9, [x10, #368]\n cbnz x9, 3f\n"
         "  ldr x9, [x10, #344]\n msr icc_pmr_el1, x9\n"
         "  ldr x9, [x10, #360]\n msr icc_bpr1_el1, x9\n"
         "  ldr x9, [x10, #352]\n msr icc_igrpen1_el1, x9\n"
+        "3:\n"
         "  ldr x9, [x10, #328]\n msr s3_3_c4_c4_0, x9\n"
         "  ldr x9, [x10, #336]\n msr s3_3_c4_c4_1, x9\n"
         "  ldr x9, [x10, #104]\n msr cntkctl_el1, x9\n"
@@ -148,6 +153,45 @@ __asm__ (
         "  mov x0, #1\n"
         "  ret\n"
         );
+
+_Static_assert(CTX_GIC_V2 * 8 == 368 && CTX_ICC_PMR * 8 == 344, "the offsets in the assembly above");
+
+/*
+ * What a GICv2's kernel changes of the firmware's interrupts on this core: its CPU interface (PMR, BPR, then CTLR) and
+ * which of the core's own interrupts are on. Kept before the kernel starts and put back once it has returned: without
+ * it the firmware's timer never comes again.
+ */
+static uint32_t gic_v2_kept[4];
+
+static volatile uint32_t *
+gic_v2_register(uint64_t base, uint64_t offset)
+{
+	return (volatile uint32_t *)(uintptr_t)(base + offset);
+}
+
+static void
+gic_v2_save(const struct platform *plat)
+{
+	if (plat->gic_version == 2) {
+		gic_v2_kept[0] = *gic_v2_register(plat->gic_redist, 0x04);
+		gic_v2_kept[1] = *gic_v2_register(plat->gic_redist, 0x08);
+		gic_v2_kept[2] = *gic_v2_register(plat->gic_redist, 0x00);
+		gic_v2_kept[3] = *gic_v2_register(plat->gic_dist, 0x100);
+	}
+}
+
+static void
+gic_v2_restore(const struct platform *plat)
+{
+	if (plat->gic_version == 2) {
+		*gic_v2_register(plat->gic_dist, 0x180) = ~gic_v2_kept[3];
+		*gic_v2_register(plat->gic_dist, 0x100) = gic_v2_kept[3];
+		*gic_v2_register(plat->gic_redist, 0x04) = gic_v2_kept[0];
+		*gic_v2_register(plat->gic_redist, 0x08) = gic_v2_kept[1];
+		*gic_v2_register(plat->gic_redist, 0x00) = gic_v2_kept[2];
+		__asm__ volatile ("dsb sy\n\tisb");
+	}
+}
 
 __attribute__((noreturn)) static void
 jump_to_kernel(uint64_t entry, uint64_t boot_args_pa)

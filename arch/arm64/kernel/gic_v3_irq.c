@@ -23,6 +23,13 @@
  *
  * Registers come from the device tree node /arm-io/gic:
  *   reg = <distributor offset, size, redistributor offset, size>
+ *
+ * A GICv2 (compatible "arm,gic-400": the Exynos 990) is driven by the same code; the differences are gic_v2's:
+ *   reg = <distributor offset, size, CPU interface offset, size>
+ *   - the CPU interface is memory (GICC), each processor seeing its own at the one address
+ *   - there is no redistributor: interrupts 0 to 31 are the distributor's first words, banked the same way
+ *   - an interrupt is sent to a CPU interface's number, which is the SoC's wiring and not the MPIDR: each
+ *     processor reads its own (gic_v2_self()) when it comes up
  */
 #include <mach/mach_types.h>
 #include <kern/debug.h>
@@ -84,6 +91,25 @@
 #define GIC_PRIORITY_DEFAULT    0xa0
 
 static vm_offset_t gicd_base, gicr_base;
+
+/* GICv2: the CPU interface, and what of the distributor is its alone */
+#define GICD_V2_CTLR_ENABLE     (1u << 0)   /* the non-secure view: Group 1 forwarded */
+#define GICD_ITARGETSR(n)       (0x0800 + (n))  /* a byte an interrupt: the CPU interfaces it goes to */
+#define GICD_SGIR               0x0f00      /* [23:16] the CPU interfaces, [3:0] the interrupt */
+#define GICD_CPENDSGIR0         0x0f10      /* SGIs 0 to 3 no longer pending: a byte each, a bit a sender */
+#define GICD_V2_SIZE_LEAST      0x1000
+#define GICC_CTLR               0x0000
+#define GICC_CTLR_ENABLE        (1u << 0)   /* the non-secure view: Group 1 signalled, ended by one write to EOIR */
+#define GICC_PMR                0x0004
+#define GICC_BPR                0x0008
+#define GICC_IAR                0x000c      /* [9:0] the interrupt, [12:10] who sent it, if it is an SGI */
+#define GICC_EOIR               0x0010      /* ... written back whole */
+#define GICC_SIZE_LEAST         0x1000      /* every register above; GICC_DIR, not used, is past it */
+
+static bool        gic_v2;
+static vm_offset_t gicc_base;
+static uint8_t     gic_v2_target[MAX_CPUS]; /* each processor's CPU interface, as a bit; 0: it has not come up */
+static uint32_t    gic_v2_phys_id[MAX_CPUS];    /* ... and the id cpu_signal() names it by */
 #define GICD_TYPER              0x0004  /* [4:0] ITLinesNumber: SPIs up to 32 * (N + 1) - 1 */
 #define GICD_TYPER_ESPI         (1u << 8)   /* extended SPIs, up to 32 * (ESPI_range [31:27] + 1) + 4095 */
 static uint32_t gic_intid_most = 1019;  /* the last INTID the distributor has, from GICD_TYPER */
@@ -149,11 +175,95 @@ gic_write32(vm_offset_t addr, uint32_t value)
 	*(volatile uint32_t *)addr = value;
 }
 
+/* The next interrupt for this processor, now active; 1020 to 1023 in [23:0]: none. */
+static uint64_t
+gic_acknowledge(void)
+{
+	return gic_v2 ? gic_read32(gicc_base + GICC_IAR) : __builtin_arm_rsr64("ICC_IAR1_EL1");
+}
+
+/* ... whose number is this (GICv2 puts an SGI's sender above it) */
+static uint32_t
+gic_intid(uint64_t iar)
+{
+	return (uint32_t)(iar & (gic_v2 ? 0x3ff : 0xffffff));
+}
+
+/* ... and it is done with */
+static void
+gic_end(uint64_t iar)
+{
+	if (gic_v2) {
+		/* (device memory is not ordered against the rest: what the handler wrote comes first) */
+		__builtin_arm_dsb(DSB_SY);
+		gic_write32(gicc_base + GICC_EOIR, (uint32_t)iar);
+		__builtin_arm_dsb(DSB_SY);
+	} else {
+		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+	}
+	__builtin_arm_isb(ISB_SY);
+}
+
+/* Only interrupts of a higher priority (a lower number) than this reach the processor. */
+static void
+gic_priority_mask(uint32_t mask)
+{
+	__builtin_arm_dsb(DSB_SY);
+	if (gic_v2) {
+		gic_write32(gicc_base + GICC_PMR, mask);
+		__builtin_arm_dsb(DSB_SY);
+	} else {
+		__builtin_arm_wsr64("ICC_PMR_EL1", mask);
+	}
+	__builtin_arm_isb(ISB_SY);
+}
+
+static void
+gic_group_enable(bool on)
+{
+	if (gic_v2) {
+		gic_write32(gicc_base + GICC_CTLR, on ? GICC_CTLR_ENABLE : 0);
+		__builtin_arm_dsb(DSB_SY);
+	} else {
+		__builtin_arm_wsr64("ICC_IGRPEN1_EL1", on);
+	}
+	__builtin_arm_isb(ISB_SY);
+}
+
+/*
+ * Where this processor's own interrupts (0 to 31) are set up: the second frame of its redistributor, whose registers
+ * have the offsets of the distributor's. 0: it has none yet.
+ */
+static vm_offset_t
+gic_own_base(int cpu)
+{
+	return gic_v2 ? gicd_base : gicr_cpu_base[cpu] != 0 ? gicr_cpu_base[cpu] + GICR_SGI_BASE : 0;
+}
+
+/*
+ * This processor's CPU interface, as a bit: the targets of an interrupt that is its own read as that. (Some
+ * controllers answer for some of the 32 only: the first that does is taken, as Linux's gic_get_cpumask() does.)
+ */
+static uint8_t
+gic_v2_self(void)
+{
+	for (unsigned intid = 0; intid < 32; intid += 4) {
+		uint32_t targets = gic_read32(gicd_base + GICD_ITARGETSR(intid));
+
+		targets |= targets >> 16;
+		targets |= targets >> 8;
+		if ((targets & 0xff) != 0) {
+			return (uint8_t)targets;
+		}
+	}
+	panic("gic: v2: the distributor does not say which CPU interface cpu %d is", cpu_number());
+}
+
 static void
 gic_mask(uint32_t intid)
 {
 	if (intid < 32) {
-		gic_write32(gicr_cpu_base[cpu_number()] + GICR_ICENABLER0, 1u << intid);
+		gic_write32(gic_own_base(cpu_number()) + GICD_ICENABLER(0), 1u << intid);
 	} else if (intid < GIC_INTID_SPURIOUS_MIN) {
 		gic_write32(gicd_base + GICD_ICENABLER(intid / 32), 1u << (intid % 32));
 	} else if (intid >= GIC_INTID_ESPI_MIN && intid <= gic_espi_most) {
@@ -176,6 +286,19 @@ gic_send_sgi(uint32_t phys_id, uint32_t sgi)
 {
 	uint64_t aff0 = phys_id & 0xff, aff1 = (phys_id >> 8) & 0xff, aff2 = (phys_id >> 16) & 0xff;
 
+	if (gic_v2) {
+		/* (one that has not come up has no number yet, and nothing it could take the signal with) */
+		for (unsigned i = 0; i < MAX_CPUS; i++) {
+			uint8_t target = os_atomic_load(&gic_v2_target[i], acquire);
+
+			if (target != 0 && gic_v2_phys_id[i] == phys_id) {
+				__builtin_arm_dsb(DSB_SY);      /* what the signal is about is written first */
+				gic_write32(gicd_base + GICD_SGIR, (uint32_t)target << 16 | sgi);
+				return;
+			}
+		}
+		return;
+	}
 	/* (Aff2 in [39:32]: cluster affinity level 2) */
 	/* (an Aff0 of 16 or more: its range of sixteen in RS, else the signal goes to another core, or to none) */
 	__builtin_arm_wsr64("ICC_SGI1R_EL1", ((aff0 >> 4) << 44) | ((uint64_t)sgi << 24) | (aff2 << 32) | (aff1 << 16) |
@@ -290,12 +413,18 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	gic_write32(gicd_base + GICD_ICPENDR(intid / 32), 1u << (intid % 32));
 	gic_write32(gicd_base + GICD_ICACTIVER(intid / 32), 1u << (intid % 32));
 	gic_write32(gicd_base + GICD_IGROUPR(intid / 32), gic_read32(gicd_base + GICD_IGROUPR(intid / 32)) | 1u << (intid % 32));
-	gic_write32(gicd_base + GICD_IGRPMODR(intid / 32), gic_read32(gicd_base + GICD_IGRPMODR(intid / 32)) & ~(1u << (intid % 32)));
+	if (!gic_v2) {
+		gic_write32(gicd_base + GICD_IGRPMODR(intid / 32), gic_read32(gicd_base + GICD_IGRPMODR(intid / 32)) & ~(1u << (intid % 32)));
+	}
 	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(intid)) = GIC_PRIORITY_DEFAULT;
 	config = gic_read32(gicd_base + GICD_ICFGR(intid / 16)) & ~(3u << (intid % 16 * 2));
 	gic_write32(gicd_base + GICD_ICFGR(intid / 16), config | (edge ? 2u : 0u) << (intid % 16 * 2));
-	/* GICD_IROUTER: Aff3 in [39:32], Aff2.Aff1.Aff0 in [23:0]; bit 31 (any processor) clear */
-	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = (mpidr & 0xff00000000ull) | (mpidr & 0xffffff);
+	if (gic_v2) {
+		*(volatile uint8_t *)(gicd_base + GICD_ITARGETSR(intid)) = gic_v2_self();
+	} else {
+		/* GICD_IROUTER: Aff3 in [39:32], Aff2.Aff1.Aff0 in [23:0]; bit 31 (any processor) clear */
+		*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = (mpidr & 0xff00000000ull) | (mpidr & 0xffffff);
+	}
 	simple_unlock(&gic_spi_lock);
 	gic_distributor_settle();
 	gic_v3_spi_unmask(intid);
@@ -338,8 +467,8 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 	int cpu = cpu_number();
 
 	for (;;) {
-		uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
-		uint32_t intid = (uint32_t)(iar & 0xffffff);
+		uint64_t iar = gic_acknowledge();
+		uint32_t intid = gic_intid(iar);
 
 		/*
 		 * (only 1020 to 1023 mean there is nothing to take: an extended SPI or an LPI above them has
@@ -369,8 +498,7 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 			gic_last_unhandled = intid;
 		}
 
-		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
-		__builtin_arm_isb(ISB_SY);
+		gic_end(iar);
 		gic_active_iar[cpu] = 0;
 	}
 }
@@ -399,8 +527,7 @@ gic_v3_irq_quiesce(void)
 		}
 	}
 	if (gic_active_iar[cpu] != 0) {
-		__builtin_arm_wsr64("ICC_EOIR1_EL1", gic_active_iar[cpu] & ~GIC_IAR_TAKEN);
-		__builtin_arm_isb(ISB_SY);
+		gic_end(gic_active_iar[cpu] & ~GIC_IAR_TAKEN);
 		gic_active_iar[cpu] = 0;
 	}
 }
@@ -420,7 +547,7 @@ gic_v3_irq_quiesce(void)
 void
 gic_v3_irq_cpu_shutdown(void)
 {
-	vm_offset_t gicr;
+	vm_offset_t own;
 	int cpu;
 
 	if (gicd_base == 0) {
@@ -428,18 +555,16 @@ gic_v3_irq_cpu_shutdown(void)
 	}
 	cpu = cpu_number();
 	if (gic_active_iar[cpu] != 0) {
-		__builtin_arm_wsr64("ICC_EOIR1_EL1", gic_active_iar[cpu] & ~GIC_IAR_TAKEN);
-		__builtin_arm_isb(ISB_SY);
+		gic_end(gic_active_iar[cpu] & ~GIC_IAR_TAKEN);
 		gic_active_iar[cpu] = 0;
 	}
-	gicr = gicr_cpu_base[cpu];
-	if (gicr != 0) {
-		gic_write32(gicr + GICR_ICENABLER0, 0xffffffffu);
-		gic_write32(gicr + GICR_ICPENDR0, 0xffffffffu);
-		gic_write32(gicr + GICR_ICACTIVER0, 0xffffffffu);
+	own = gic_own_base(cpu);
+	if (own != 0) {
+		gic_write32(own + GICD_ICENABLER(0), 0xffffffffu);
+		gic_write32(own + GICD_ICPENDR(0), 0xffffffffu);
+		gic_write32(own + GICD_ICACTIVER(0), 0xffffffffu);
 	}
-	__builtin_arm_wsr64("ICC_IGRPEN1_EL1", 0);
-	__builtin_arm_isb(ISB_SY);
+	gic_group_enable(false);
 	gic_cpu_up[cpu_number()] = false;      /* started again (the system's wake), it is set up again */
 }
 
@@ -459,27 +584,23 @@ static uint64_t gicr_stride;
 void
 gic_v3_irq_sleep_enter(void)
 {
-	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
+	vm_offset_t own = gic_own_base(cpu_number());
 
-	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
+	if (own != 0) {
+		*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
 	}
-	__builtin_arm_dsb(DSB_SY);
-	__builtin_arm_wsr64("ICC_PMR_EL1", GIC_PRIORITY_SLEEP_MASK);
-	__builtin_arm_isb(ISB_SY);
+	gic_priority_mask(GIC_PRIORITY_SLEEP_MASK);
 }
 
 void
 gic_v3_irq_sleep_exit(void)
 {
-	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
+	vm_offset_t own = gic_own_base(cpu_number());
 
-	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	if (own != 0) {
+		*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
 	}
-	__builtin_arm_dsb(DSB_SY);
-	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
-	__builtin_arm_isb(ISB_SY);
+	gic_priority_mask(0xff);
 }
 
 static vm_offset_t
@@ -514,7 +635,7 @@ void
 gic_v3_irq_cpu_init(void)
 {
 	int cpu = cpu_number();
-	vm_offset_t gicr;
+	vm_offset_t gicr = 0, own;
 	uint32_t mine = 1u << GIC_INTID_VTIMER;
 
 	/*
@@ -535,22 +656,28 @@ gic_v3_irq_cpu_init(void)
 		uint64_t const *reg = prop;
 		uint64_t soc_base = pe_arm_get_soc_base_phys(), gicd_phys, gicr_phys, end;
 
+		gic_v2 = SecureDTGetProperty(entry, "compatible", &prop, &prop_size) == kSuccess &&
+		    prop_size >= sizeof("arm,gic-400") && strncmp(prop, "arm,gic-400", sizeof("arm,gic-400")) == 0;
+
 		/*
 		 * (a distributor smaller than its registers, or a place that wraps around, is refused rather than
 		 * written past; a stride that is not a whole number of 64 KB frames, at least the two every
 		 * redistributor has, would have the walk read in the middle of frames: it is not used)
 		 */
-		if (reg[1] < GICD_SIZE_LEAST || __builtin_add_overflow(soc_base, reg[0], &gicd_phys) ||
+		if (reg[1] < (gic_v2 ? GICD_V2_SIZE_LEAST : GICD_SIZE_LEAST) || (gic_v2 && reg[3] < GICC_SIZE_LEAST) || __builtin_add_overflow(soc_base, reg[0], &gicd_phys) ||
 		    __builtin_add_overflow(gicd_phys, reg[1], &end) || __builtin_add_overflow(soc_base, reg[2], &gicr_phys) ||
 		    __builtin_add_overflow(gicr_phys, reg[3], &end)) {
 			panic("gic: the device tree's /arm-io/gic reg is unusable: distributor 0x%llx size 0x%llx, "
-			    "redistributors 0x%llx size 0x%llx", reg[0], reg[1], reg[2], reg[3]);
+			    "redistributors or CPU interface 0x%llx size 0x%llx", reg[0], reg[1], reg[2], reg[3]);
 		}
 		simple_lock_init(&gic_spi_lock, 0);
 		gicd_base = ml_io_map(gicd_phys, reg[1]);
 		gicr_base = ml_io_map(gicr_phys, reg[3]);
 		gicr_size = reg[3];
-		if (SecureDTGetProperty(entry, "redistributor-stride", &prop, &prop_size) == kSuccess &&
+		if (gic_v2) {
+			gicc_base = gicr_base;
+		}
+		if (!gic_v2 && SecureDTGetProperty(entry, "redistributor-stride", &prop, &prop_size) == kSuccess &&
 		    prop_size >= sizeof(uint64_t)) {
 			uint64_t stride = *(uint64_t const *)prop;
 
@@ -562,18 +689,22 @@ gic_v3_irq_cpu_init(void)
 			}
 		}
 		if (gicd_base == 0 || gicr_base == 0) {
-			panic("gic: cannot map the distributor/redistributor");
+			panic("gic: cannot map the distributor and the redistributors or CPU interface");
 		}
 		{
 			uint32_t typer = gic_read32(gicd_base + GICD_TYPER), lines = typer & 0x1f, most = 32 * (lines + 1) - 1;
 
 			gic_intid_most = most < GIC_INTID_SPURIOUS_MIN - 1 ? most : GIC_INTID_SPURIOUS_MIN - 1;
-			if (typer & GICD_TYPER_ESPI) {
+			if (!gic_v2 && (typer & GICD_TYPER_ESPI)) {
 				gic_espi_most = GIC_INTID_ESPI_MIN - 1 + 32 * ((typer >> 27) + 1);
 			}
 		}
 	} else if (gic_cpu_up[cpu]) {
 		return;                 /* already set up, and not shut down since */
+	}
+
+	if (gic_v2) {
+		goto own_interrupts;    /* no system registers, no redistributor */
 	}
 
 	/* System-register CPU interface */
@@ -594,6 +725,9 @@ gic_v3_irq_cpu_init(void)
 		}
 	}
 
+own_interrupts:
+	own = gic_own_base(cpu);
+
 	/*
 	 * The interrupts between processors, where there is more than one. A core that an earlier
 	 * kernel switched off in the middle of one (a return to the boot loader, started again
@@ -602,22 +736,27 @@ gic_v3_irq_cpu_init(void)
 	if (ml_get_cpu_count() > 1) {
 		uint32_t sgis = (1u << GIC_SGI_SIGNAL) | (1u << GIC_SGI_STOP);
 
-		gic_write32(gicr + GICR_ICACTIVER0, sgis);
-		gic_write32(gicr + GICR_ICPENDR0, sgis);        /* ... or one that it never took */
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_SGI_SIGNAL)) = GIC_PRIORITY_DEFAULT;
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_SGI_STOP)) = GIC_PRIORITY_DEFAULT;
+		gic_write32(own + GICD_ICACTIVER(0), sgis);
+		/* ... or one that it never took (a GICv2's SGIs have registers of their own for that, a byte each) */
+		gic_write32(own + (gic_v2 ? GICD_CPENDSGIR0 : GICD_ICPENDR(0)), gic_v2 ? 0xffffffffu : sgis);
+		*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_SGI_SIGNAL)) = GIC_PRIORITY_DEFAULT;
+		*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_SGI_STOP)) = GIC_PRIORITY_DEFAULT;
 		mine |= sgis;
 	}
 
 	/* Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled */
-	gic_write32(gicr + GICR_IGROUPR0, gic_read32(gicr + GICR_IGROUPR0) | mine);
-	gic_write32(gicr + GICR_IGRPMODR0, gic_read32(gicr + GICR_IGRPMODR0) & ~mine);
-	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
-	gic_write32(gicr + GICR_ISENABLER0, mine);
+	gic_write32(own + GICD_IGROUPR(0), gic_read32(own + GICD_IGROUPR(0)) | mine);
+	if (!gic_v2) {
+		gic_write32(own + GICD_IGRPMODR(0), gic_read32(own + GICD_IGRPMODR(0)) & ~mine);
+	}
+	*(volatile uint8_t *)(own + GICD_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	gic_write32(own + GICD_ISENABLER(0), mine);
 
 	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
 	uint32_t ctlr = gic_read32(gicd_base + GICD_CTLR);
-	if ((ctlr & (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) != (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) {
+	if (gic_v2) {
+		gic_write32(gicd_base + GICD_CTLR, ctlr | GICD_V2_CTLR_ENABLE);
+	} else if ((ctlr & (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) != (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) {
 		gic_write32(gicd_base + GICD_CTLR, ctlr | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS);
 		while (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
 			/* wait for the write to take effect */
@@ -630,14 +769,24 @@ gic_v3_irq_cpu_init(void)
 	 * kernel that left in the middle of an interrupt without ending it would leave this one
 	 * waiting for an end that never comes.
 	 */
-	__builtin_arm_wsr64("ICC_AP1R0_EL1", 0);
-	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
-	__builtin_arm_wsr64("ICC_BPR1_EL1", 0);
-	__builtin_arm_wsr64("ICC_IGRPEN1_EL1", 1);
-	__builtin_arm_isb(ISB_SY);
+	if (gic_v2) {
+		gic_write32(gicc_base + GICC_BPR, 0);
+		gic_v2_phys_id[cpu] = getCpuDatap()->cpu_phys_id;
+		os_atomic_store(&gic_v2_target[cpu], gic_v2_self(), release);
+	} else {
+		__builtin_arm_wsr64("ICC_AP1R0_EL1", 0);
+		__builtin_arm_wsr64("ICC_BPR1_EL1", 0);
+	}
+	gic_priority_mask(0xff);
+	gic_group_enable(true);
 	gic_cpu_up[cpu] = true;
 
 	ml_install_interrupt_handler(NULL, 0, NULL, gic_irq_handler, NULL);
+	if (gic_v2) {
+		kprintf("gic: v2, distributor %p, cpu %d is CPU interface bit 0x%x, virtual timer on PPI %d\n",
+		    (void *)gicd_base, cpu, gic_v2_target[cpu], GIC_INTID_VTIMER);
+		return;
+	}
 	kprintf("gic: v3, distributor %p, cpu %d's redistributor %p, virtual timer on PPI %d\n",
 	    (void *)gicd_base, cpu, (void *)gicr, GIC_INTID_VTIMER);
 }

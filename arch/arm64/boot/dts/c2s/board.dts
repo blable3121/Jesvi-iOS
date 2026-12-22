@@ -1,0 +1,22 @@
+/dts-v1/;
+
+// Samsung Galaxy Note20 Ultra 5G (SM-N986B). What the phone has beyond its SoC.
+/ {
+	name = "c2s";
+	description = "Samsung Galaxy Note20 Ultra 5G";
+	soc = "exynos990";
+
+	// Nothing yet: a feature is listed once its driver has been seen to work on this phone under this kernel. The
+	// drivers here are Qualcomm's; the Exynos ones (UFS, touch, Mali-G77, DPU ...) come one at a time.
+	features = <>;
+
+	// An AMOLED panel (S6E3HAC, 1440x3088), left as S-Boot set it: the display driver darkens the picture itself.
+	backlight {
+		type = "soft";
+	};
+
+	loader {
+		fb-base = <0xF1000000>;         // s3cfb.bootloaderfb: where S-Boot left the screen, and Mu-Silicium's GOP
+		log-other-cpu;
+	};
+};

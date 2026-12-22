@@ -1,0 +1,98 @@
+# The kernel built on GitHub's Linux runners with LLVM's tools, then booted in QEMU to its own first process: once on a
+# machine with a GICv3, and once with a GICv2 (GIC-400), which is what the Exynos 990 has. Nothing of Apple's closed
+# software is used or kept: the root is this repository's (tools/qemu-root.sh).
+name: kernel
+
+on:
+  push:
+    branches: [ios27-c2s]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential git curl clang lld python3 perl xz-utils flex bison m4 autoconf \
+            automake gawk clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev
+      - name: The iPhoneOS 16.5 SDK's headers
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks ../sdks
+          git -C ../sdks sparse-checkout set iPhoneOS16.5.sdk
+      - name: Build
+        run: |
+          set -o pipefail
+          DARWIN_SDK=$PWD/../sdks/iPhoneOS16.5.sdk BUILD_CONFIG=build.config.arm64.llvm XNU_WARNINGS=1 \
+            kernel/build.sh 2>&1 | tee build.log | grep -vE '^ *(CC|C\+\+|CXX|AS|MIG|GENASSYM|INSTALLHDR|LDFILELIST) ' | tail -400
+      - name: The loader
+        run: arch/arm64/boot/build.sh
+      - name: What failed
+        if: failure()
+        run: |
+          grep -nE 'error:|Error [0-9]|undefined symbol' build.log ../xnu-12377-hakios-deps/*.log | head -80 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel
+          path: |
+            build.log
+            arch/arm64/boot/loader.efi
+          if-no-files-found: ignore
+      - name: The kernel beside the checkout
+        run: cp ../xnu-12377-hakios/BUILD/obj/mach.development.bcm2837 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mach.development.bcm2837
+          path: mach.development.bcm2837
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        gic: [3, 2]
+        test: [boot, smp]
+    env:
+      QEMU_GIC: ${{ matrix.gic }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev qemu-system-arm qemu-efi-aarch64
+      - uses: actions/download-artifact@v5
+        with:
+          name: mach.development.bcm2837
+      - name: The emulator's board with a GICv2
+        if: matrix.gic == 2
+        run: |
+          sed -i 's/gic-redist = <0x080A0000>;/gic-version = <2>;\n\t\tgic-redist = <0x08010000>;/' arch/arm64/boot/dts/qemu-virt/soc.dtsi
+          grep -n gic- arch/arm64/boot/dts/qemu-virt/soc.dtsi
+      - name: The loader
+        run: arch/arm64/boot/build.sh
+      - name: Boot
+        run: |
+          workbench/qemu_${{ matrix.test }}_test.sh "$PWD/mach.development.bcm2837"
+      - name: The serial log of a plain boot
+        if: failure()
+        run: |
+          tools/qemu-root.sh root.img || true
+          tools/qemu-kernel.sh --cpus 2 --ramdisk root.img --boot-args rd=md0 --until 'a shell on the console|panic\(' \
+            --seconds 240 --log serial.log mach.development.bcm2837 || true
+          tail -150 serial.log

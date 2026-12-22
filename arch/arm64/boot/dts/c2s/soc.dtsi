@@ -1,0 +1,23 @@
+/dts-v1/;
+
+// Samsung Exynos 990 (S5E9830), from the device tree of an SM-N986B (bootloader N986BXXSIHYH3), read 2026-12-21.
+/ {
+	name = "exynos990";
+	description = "Samsung Exynos 990 (4 Cortex-A55, 2 Cortex-A76, 2 Mongoose M5)";
+
+	platform {
+		// One window over the peripherals: from the IRAM (0x02000000) to past the display's (0x190e0000).
+		io-base = <0x02000000>;
+		io-size = <0x19000000>;
+		// interrupt-controller@10100000, a GIC-400: its distributor and its CPU interface
+		gic-version = <2>;
+		gic-dist = <0x10101000>;
+		gic-redist = <0x10102000>;
+		psci = "smc";
+		// The A55s 0 to 3 and the A76s 4 and 5 are one cluster to MPIDR, the M5s the other: no shift says that.
+		cores = <8>;
+		core-shift = <0>;
+		core-ids = <0x0 0x1 0x2 0x3 0x4 0x5 0x100 0x101>;
+		small-cores = <0x0f>;
+	};
+};
