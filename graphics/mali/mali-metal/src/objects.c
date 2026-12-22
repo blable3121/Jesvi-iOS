@@ -320,6 +320,7 @@ struct NmbQueue {
    NmbCommandBuffer *cmp_head, *cmp_tail;
    uint64_t next_ticket;
    unsigned in_complete; /* handed to the completion thread and not yet retired (their GPU work not waited for) */
+   bool submitting; /* a command buffer is off the list and not yet with the completion thread: the next waits (one order) */
    bool threads_started, threads_failed, stopping;
    pthread_t sub_thread, cmp_thread;
    unsigned threads_alive;
@@ -5628,16 +5629,60 @@ mo_run_synced_cb(NmbCommandBuffer *cb)
    cb->ran_synced = true;
 }
 
+/* A command buffer that asks nothing of the CPU between its passes: they go to the kernel one after another. */
+static void
+mo_run_plain_cb(NmbCommandBuffer *cb)
+{
+   NmbQueue *q = cb->queue;
+   struct mm_gpu *gpu = q->device->gpu;
+   cb->gpu_start = mo_now();
+   const uint32_t limit = mm_switch_pass_limit();
+   const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
+   mo_sync_segment(cb, gpu, 0, sync_end, false);
+   for (unsigned i = 0; i < cb->nr_passes; i++) {
+      if (i >= limit)
+         continue;
+      uint64_t seqno = 0;
+      if (!mo_submit_pass(cb, gpu, i, &seqno)) {
+         cb->submit_failed = true;
+         break;
+      }
+      cb->last_seqno = seqno;
+      cb->has_gpu_wait = true;
+      cb->submitted_passes = i + 1;
+      mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
+   }
+   mo_scheduled(cb);
+}
+
+/* From here the completion thread owns it (it may destroy it, released, after its handlers). */
+static void
+mo_hand_over(NmbQueue *q, NmbCommandBuffer *cb)
+{
+   pthread_mutex_lock(&q->lock);
+   q->in_complete++;
+   if (q->cmp_tail)
+      q->cmp_tail->qnext = cb;
+   else
+      q->cmp_head = cb;
+   q->cmp_tail = cb;
+   mo_state(q, MO_ROLE_SUBMIT, MO_IDLE, 0);
+   q->submitting = false;
+   if (q->sub_head)
+      pthread_cond_signal(&q->sub_cond);
+   pthread_cond_signal(&q->cmp_cond);
+   pthread_mutex_unlock(&q->lock);
+}
+
 static void *
 mo_submit_thread(void *arg)
 {
    NmbQueue *q = arg;
-   struct mm_gpu *gpu = q->device->gpu;
    mo_tls_queue = q;
    mo_tls_role = MO_ROLE_SUBMIT;
    for (;;) {
       pthread_mutex_lock(&q->lock);
-      while (!q->sub_head && !q->stopping)
+      while (q->submitting || (!q->sub_head && !q->stopping))
          pthread_cond_wait(&q->sub_cond, &q->lock);
       NmbCommandBuffer *cb = q->sub_head;
       if (!cb && q->stopping) {
@@ -5648,6 +5693,7 @@ mo_submit_thread(void *arg)
       if (!q->sub_head)
          q->sub_tail = NULL;
       cb->qnext = NULL;
+      q->submitting = true;
       cb->signals_after = mo_cb_signals_only(cb);
       const bool synced = !cb->signals_after && mo_cb_needs_sync_steps(cb);
       const double flow_t0 = mo_now();
@@ -5681,41 +5727,33 @@ mo_submit_thread(void *arg)
          mo_cpu.synced_run_us += (uint64_t)((mo_now() - run_t0) * 1e6);
          pthread_mutex_unlock(&mo_cpu.lock);
       } else {
-         cb->gpu_start = mo_now();
-         const uint32_t limit = mm_switch_pass_limit();
-         const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
-         mo_sync_segment(cb, gpu, 0, sync_end, false);
-         for (unsigned i = 0; i < cb->nr_passes; i++) {
-            if (i >= limit)
-               continue;
-            uint64_t seqno = 0;
-            if (!mo_submit_pass(cb, gpu, i, &seqno)) {
-               cb->submit_failed = true;
-               break;
-            }
-            cb->last_seqno = seqno;
-            cb->has_gpu_wait = true;
-            cb->submitted_passes = i + 1;
-            mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
-         }
-         mo_scheduled(cb);
+         mo_run_plain_cb(cb);
       }
-      /* from here the completion thread owns it (it may destroy it, released, after its handlers) */
-      pthread_mutex_lock(&q->lock);
-      q->in_complete++;
-      if (q->cmp_tail)
-         q->cmp_tail->qnext = cb;
-      else
-         q->cmp_head = cb;
-      q->cmp_tail = cb;
-      pthread_cond_signal(&q->cmp_cond);
-      pthread_mutex_unlock(&q->lock);
+      mo_hand_over(q, cb);
       mo_tls_ticket = 0;
-      mo_state(q, MO_ROLE_SUBMIT, MO_IDLE, 0);
    }
    mo_tls_queue = NULL;
    mo_thread_leaves(q);
    return NULL;
+}
+
+/* A queue's threads do a few hundred microseconds of work that a frame waits for. Made plain they rank below the
+ * threads that ask for the frame (31 against 46 and more), and a phone that opens an app has work of that rank on every
+ * core: the window server slept 20 to 170 ms of a frame in "wait until scheduled" while its submit thread waited for a
+ * core. So they rank as the interface does. */
+static int
+mo_thread_new(pthread_t *t, void *(*run)(void *), void *arg)
+{
+#ifdef __APPLE__
+   pthread_attr_t a;
+   if (pthread_attr_init(&a) == 0) {
+      (void)pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+      const int r = pthread_create(t, &a, run, arg);
+      pthread_attr_destroy(&a);
+      return r;
+   }
+#endif
+   return pthread_create(t, NULL, run, arg);
 }
 
 /* With the queue's lock */
@@ -5727,13 +5765,13 @@ mo_queue_start_threads(NmbQueue *q)
    if (q->threads_failed)
       return false;
    q->threads_alive = 1;
-   if (pthread_create(&q->sub_thread, NULL, mo_submit_thread, q) != 0) {
+   if (mo_thread_new(&q->sub_thread, mo_submit_thread, q) != 0) {
       q->threads_alive = 0;
       q->threads_failed = true;
       return false;
    }
    q->threads_alive = 2;
-   if (pthread_create(&q->cmp_thread, NULL, mo_complete_thread, q) != 0) {
+   if (mo_thread_new(&q->cmp_thread, mo_complete_thread, q) != 0) {
       q->threads_alive = 1;
       q->stopping = true;
       pthread_cond_broadcast(&q->sub_cond);
@@ -5748,8 +5786,8 @@ mo_queue_start_threads(NmbQueue *q)
    return true;
 }
 
-bool
-mmd_command_buffer_commit(NmbCommandBuffer *cb)
+static bool
+mo_commit(NmbCommandBuffer *cb, bool here)
 {
    if (cb->committed || cb->open) {
       MMD_REFUSE("mali-metal: commit of a committed command buffer or one with an open encoder");
@@ -5784,6 +5822,18 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
    }
    cb->ticket = ++q->next_ticket; /* from 1: a queue thread between command buffers works on ticket 0 */
    cb->qnext = NULL;
+   if (here && mo_tls_queue != q && !(mm_queue_mutation & MM_QM_COMMIT_THERE) && !q->submitting && !q->sub_head &&
+       q->in_complete < MO_MAX_INFLIGHT_CBS) {
+      cb->signals_after = mo_cb_signals_only(cb);
+      if (cb->signals_after || !mo_cb_needs_sync_steps(cb)) {
+         q->submitting = true;
+         pthread_mutex_unlock(&q->lock);
+         mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
+         mo_run_plain_cb(cb);
+         mo_hand_over(q, cb);
+         return true;
+      }
+   }
    if (q->sub_tail)
       q->sub_tail->qnext = cb;
    else
@@ -5792,6 +5842,21 @@ mmd_command_buffer_commit(NmbCommandBuffer *cb)
    pthread_cond_signal(&q->sub_cond);
    pthread_mutex_unlock(&q->lock);
    return true;
+}
+
+bool
+mmd_command_buffer_commit(NmbCommandBuffer *cb)
+{
+   return mo_commit(cb, false);
+}
+
+/* A commit by a thread that goes on only once it is scheduled: its passes go to the kernel from here, without a wait for
+ * the submit thread to get a core, when nothing before it is still to go and it needs no steps by the CPU (else as any
+ * commit). Its scheduled handlers run here, then. The caller holds the command buffer until this returns. */
+bool
+mmd_command_buffer_commit_here(NmbCommandBuffer *cb)
+{
+   return mo_commit(cb, true);
 }
 
 /* With cb->lock: whether the command buffer is scheduled (or further), completed, or finished (its completed handlers

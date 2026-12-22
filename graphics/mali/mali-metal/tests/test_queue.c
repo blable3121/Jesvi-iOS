@@ -388,7 +388,8 @@ tp_producer(void *arg)
       pthread_mutex_unlock(&tp_encode);
       t->refs = 2;
       if (!t->cb || !mmd_command_buffer_on_scheduled(t->cb, qt_nothing, NULL) ||
-          !mmd_command_buffer_on_completed(t->cb, qt_completed_last, t) || !mmd_command_buffer_commit(t->cb)) {
+          !mmd_command_buffer_on_completed(t->cb, qt_completed_last, t) ||
+          !(r % 3 ? mmd_command_buffer_commit_here(t->cb) : mmd_command_buffer_commit(t->cb))) {
          qt_fail("a producer's commit");
          return NULL;
       }
@@ -416,6 +417,91 @@ case_two_producers(void)
    mmd_queue_release(c.q);
    mmd_device_release(c.dev);
    return qt_queues_gone() && !qt_bad ? 0 : 1;
+}
+
+/* commit_here: with nothing before it a command buffer's passes go to the GPU on the thread that commits; mixed with
+ * plain commits and synced ones, all complete in the order of their commits. */
+static const struct mm_gpu_ops *ch_real;
+static void *ch_impl;
+static pthread_t ch_caller;
+static unsigned ch_here, ch_there, ch_next;
+
+static void
+ch_note(void)
+{
+   __atomic_fetch_add(pthread_equal(pthread_self(), ch_caller) ? &ch_here : &ch_there, 1, __ATOMIC_SEQ_CST);
+}
+
+static bool
+ch_give(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+{
+   (void)impl;
+   ch_note();
+   return ch_real->give(ch_impl, pass, vtc_jc, frag_jc, seqno);
+}
+
+static bool
+ch_submit(void *impl, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+{
+   (void)impl;
+   ch_note();
+   return ch_real->submit(ch_impl, vtc_jc, frag_jc, seqno);
+}
+
+static void
+ch_completed(void *context)
+{
+   if (ch_next++ != (unsigned)(uintptr_t)context)
+      qt_fail("completed out of the order of the commits");
+   qt_count();
+}
+
+static int
+case_commit_here(void)
+{
+   struct qctx c;
+   if (!qt_open(&c))
+      return 1;
+   struct mm_gpu *gpu = mm_objects_gpu(c.dev);
+   static struct mm_gpu_ops ops;
+   ops = *gpu->ops;
+   ch_real = gpu->ops;
+   ch_impl = gpu->impl;
+   if (ops.give)
+      ops.give = ch_give;
+   ops.submit = ch_submit;
+   gpu->ops = &ops;
+   ch_caller = pthread_self();
+   unsigned n = 0;
+   int elsewhere = 0;
+   for (; n < 12; n++) { /* one at a time: here, and scheduled when the commit returns */
+      NmbCommandBuffer *cb = qt_cb(&c, c.q, 1 + n % 3, false);
+      if (!mmd_command_buffer_on_completed(cb, ch_completed, (void *)(uintptr_t)n) || !mmd_command_buffer_commit_here(cb) ||
+          !mmd_command_buffer_wait_scheduled(cb))
+         return 1;
+      qt_wait_completed(n + 1);
+      mmd_command_buffer_release(cb);
+   }
+   if (ch_there || ch_here != 24) {
+      fprintf(stderr, "queue case: %u passes on the thread that commits (want 24), %u elsewhere (want 0)\n", ch_here, ch_there);
+      elsewhere = 3;
+   }
+   for (; n < 400; n++) { /* as they come */
+      const unsigned r = n * 2654435761u >> 16;
+      NmbCommandBuffer *cb = qt_cb(&c, c.q, 1 + r % 3, r % 7 == 0);
+      const bool here = r % 3 != 0;
+      if (!mmd_command_buffer_on_completed(cb, ch_completed, (void *)(uintptr_t)n) ||
+          !(here ? mmd_command_buffer_commit_here(cb) : mmd_command_buffer_commit(cb)) ||
+          (r % 5 && !mmd_command_buffer_wait_scheduled(cb)))
+         return 1;
+      mmd_command_buffer_release(cb);
+   }
+   qt_wait_completed(n);
+   qt_close_objects(&c);
+   mmd_queue_release(c.q);
+   gpu->ops = ch_real;
+   mmd_device_release(c.dev);
+   return qt_queues_gone() && !qt_bad ? elsewhere : 1;
 }
 
 /* The queue and the device released from handlers: cb1's completed handler lets go of cb1, the queue and the device
@@ -549,6 +635,7 @@ mm_test_queue_child(int argc, char **argv)
       {"handler-commits", case_handler_commits},     {"handler-waits", case_handler_waits},
       {"two-producers", case_two_producers},         {"queue-release", case_queue_release},
       {"watchdog-progress", case_watchdog_progress}, {"watchdog-stays", case_watchdog_stays},
+      {"commit-here", case_commit_here},
    };
    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
       if (!strcmp(cases[i].name, name))
@@ -631,6 +718,10 @@ mm_test_queue(void)
       CHECK(r.status == 128 + SIGALRM, "queue case %s, its mutation twin (0x%x): hangs until the alarm: exit %d in %.1f s:\n%s",
             cases[i].name, cases[i].mutation, r.status, r.seconds, r.out);
    }
+   qt_run("commit-here", 0, "5", 60, false, &r);
+   CHECK(r.status == 0, "queue case commit-here: exit %d in %.1f s:\n%s", r.status, r.seconds, r.out);
+   qt_run("commit-here", MM_QM_COMMIT_THERE, "5", 60, false, &r);
+   CHECK(r.status == 3, "queue case commit-here, its mutation twin: the submit thread's passes are seen: exit %d:\n%s", r.status, r.out);
    /* the same cases with the watchdog at its default: it never fires on them */
    qt_run("two-producers", 0, "5", 60, false, &r);
    CHECK(r.status == 0 && !strstr(r.out, "watchdog"), "two producers under the default watchdog: exit %d:\n%s", r.status,

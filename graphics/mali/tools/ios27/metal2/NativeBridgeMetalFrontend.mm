@@ -1093,6 +1093,7 @@ static void notified(void *context,uint64_t value) {callbackPoolRun(callbackPool
 @property(nonatomic,strong) NSMutableSet *resourceOwners,*lazyTextures;   // lazyTextures: LazySurface.h
 @property(nonatomic,strong) dispatch_group_t handlers;
 @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
+@property(nonatomic) BOOL submitHere;   // commitAndWaitUntilSubmitted: the runtime may submit on the calling thread
 @property(nonatomic) BOOL schedulingDelivered;
 @property(nonatomic,strong) NSMutableDictionary *userDict;
 - (void)refuse:(NSString *)what;
@@ -1750,7 +1751,11 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
 // The kernel driver's own submission times are not recorded: 0 is Metal's answer where they are unavailable.
 - (CFTimeInterval)kernelStartTime {return 0;}
 - (CFTimeInterval)kernelEndTime {return 0;}
-- (BOOL)commitAndWaitUntilSubmitted {[(id<MTLCommandBuffer>)self commit];[self waitUntilScheduled];return !self.failedLocally;}
+// The caller goes on only once this is submitted: it submits it itself, unless handlers of its own would then run on it.
+- (BOOL)commitAndWaitUntilSubmitted {
+ @synchronized(self){_submitHere=_scheduledHandlers.count==0;}
+ [(id<MTLCommandBuffer>)self commit];[self waitUntilScheduled];return !self.failedLocally;
+}
 - (CFTimeInterval)GPUStartTime {return nmb_command_buffer_gpu_time(_handle,false);}
 - (CFTimeInterval)GPUEndTime {return nmb_command_buffer_gpu_time(_handle,true);}
 - (id)refuseEncoder:(NBEncoder *)encoder why:(NSString *)why {
@@ -1916,7 +1921,8 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
   // Completion owns this reference; the runtime orders the non-owning scheduled callback before it.
   void *context=(__bridge_retained void *)self;
   if(nmb_command_buffer_on_completed(_handle,completed,context) &&
-     nmb_command_buffer_on_scheduled(_handle,scheduled,context) && nmb_command_buffer_commit(_handle))return;
+     nmb_command_buffer_on_scheduled(_handle,scheduled,context) &&
+     (_submitHere?nmb_command_buffer_commit_here(_handle):nmb_command_buffer_commit(_handle)))return;
   (void)CFBridgingRelease(context);   // refused registration/commit cannot call the registered handlers
   [self refuse:[@"commit: " stringByAppendingString:lastError()]];
  }

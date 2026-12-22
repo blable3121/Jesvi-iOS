@@ -308,6 +308,7 @@ enum {
    MM_QM_FLOW_AFTER_HANDLERS = 8,  /* a command buffer is retired for the submit thread only after its handlers */
    MM_QM_SKIP_GPU_WAIT = 16,       /* retirement does not wait for the GPU (the in-flight guard's twin) */
    MM_QM_SIGNALS_SYNCED = 32,      /* a command buffer whose only steps are event signals runs synced (P7's) */
+   MM_QM_COMMIT_THERE = 64,        /* commit_here leaves every command buffer to the submit thread */
 };
 extern unsigned mm_queue_mutation;
 
