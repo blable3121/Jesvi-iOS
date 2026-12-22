@@ -211,7 +211,8 @@ static void switches(void)
 	size_t length = sizeof(args) - 1;
 	sysctlbyname("kern.bootargs", args, &length, NULL, 0);
 	while (char *arg = strsep(&rest, " ")) {
-		char *value = strncmp(arg, "MM_", 3) == 0 ? strchr(arg, '=') : NULL;
+		/* (MM_: this driver's own; CA_: CoreAnimation's, CA_LOG_TRIPLE_BUFFERING=1 ...) */
+		char *value = strncmp(arg, "MM_", 3) == 0 || strncmp(arg, "CA_", 3) == 0 ? strchr(arg, '=') : NULL;
 		if (value) {
 			*value++ = 0;
 			setenv(arg, value, 1);
