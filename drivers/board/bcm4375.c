@@ -78,6 +78,10 @@
 #define CORE_CONFIG_DATA        (PCIE_CORE + 0x124)
 #define BELL_REQUESTS           (PCIE_CORE + 0xa20)                     /* "there is something in a ring" */
 #define BELL_READY              (PCIE_CORE + 0xa24)                     /* "the rings are there" */
+#define POWER                   (PCIE_CORE + 0xa0c)                     /* what of the chip is to stay on: asked for, and so */
+#define POWER_ASKED(domains)    ((domains) << 8)
+#define POWER_IS(domains)       ((domains) << 16)
+#define POWER_BUS               3u                                      /* the PCI Express core, and the ARM's side of the bus */
 #define MAILBOX                 (PCIE_CORE + 0xc30)
 #define MAILBOX_MASK            (PCIE_CORE + 0xc34)
 #define MAILBOX_BELLS           0xffffu
@@ -260,6 +264,29 @@ static void
 tcm_write_index(uint32_t address, uint16_t value)
 {
 	*(volatile uint16_t *)(tcm + address) = value;
+}
+
+/*
+ * The chip turns its own bus off when it has nothing to do, within milliseconds of the firmware's start: what is written
+ * to its memory then is lost, and what is read is all ones. Asked for here, it stays on.
+ */
+static bool
+bus_stays_on(void)
+{
+	uint32_t is = rd(registers + POWER);
+
+	if ((is & POWER_ASKED(POWER_BUS)) != POWER_ASKED(POWER_BUS)) {
+		wr(registers + POWER, is | POWER_ASKED(POWER_BUS));
+	}
+	for (unsigned i = 0; i < 1000; i++) {
+		is = rd(registers + POWER);
+		if ((is & POWER_IS(POWER_BUS)) == POWER_IS(POWER_BUS)) {
+			return true;
+		}
+		spin_us(10);
+	}
+	hakios_say("bcm4375: ITS BUS DOES NOT STAY ON: %#x\n", is);
+	return false;
 }
 
 static void
@@ -539,6 +566,7 @@ firmware_start(const char *settings_name)
 	tcm_write(0, first);
 	hakios_say("bcm4375: it is there after %u ms, with %lu bytes of settings (%s); started\n", ((uint32_t)now_us() - begun) / 1000,
 	    (unsigned long)packed, settings_name);
+	(void)bus_stays_on();
 	arm_reset(CONTROL_HALT, 0);
 	for (unsigned i = 0; i < 500; i++) {
 		shared = tcm_read(last);
@@ -717,6 +745,20 @@ ring_tell(struct ring *r)
 	wr(registers + BELL_REQUESTS, 1);
 }
 
+/* How far the chip has written a ring of its own; false: not a number that can be. */
+static bool
+ring_look(struct ring *r)
+{
+	uint32_t write = tcm_read_index(r->write_at);
+
+	if (write >= r->count) {
+		hakios_say("bcm4375: a ring's index reads %#x\n", write);
+		return false;
+	}
+	r->write = (uint16_t)write;
+	return true;
+}
+
 static void
 address_set(struct address *a, uint64_t physical)
 {
@@ -805,7 +847,9 @@ control_messages(void)
 {
 	struct ring *r = &rings[FROM_CONTROL];
 
-	r->write = (uint16_t)tcm_read_index(r->write_at);
+	if (!ring_look(r)) {
+		return;
+	}
 	while (r->read != r->write) {
 		uint8_t item[40];
 		const struct head *h = (const struct head *)(const void *)item;
@@ -851,7 +895,9 @@ receive_messages(void)
 	uint32_t ids[32];
 	unsigned count = 0;
 
-	r->write = (uint16_t)tcm_read_index(r->write_at);
+	if (!ring_look(r)) {
+		return;
+	}
 	while (r->read != r->write) {
 		struct received m;
 		unsigned n;
@@ -874,8 +920,8 @@ receive_messages(void)
 			tcm_write_index(r->read_at, r->read);
 			receive_buffers_post(ids, count);
 			count = 0;
-			if (r->read == r->write) {
-				r->write = (uint16_t)tcm_read_index(r->write_at);
+			if (r->read == r->write && !ring_look(r)) {
+				return;
 			}
 		}
 	}
@@ -887,8 +933,7 @@ send_messages(void)
 	struct ring *r = &rings[FROM_SEND];
 	unsigned done = 0;
 
-	r->write = (uint16_t)tcm_read_index(r->write_at);
-	if (r->read == r->write) {
+	if (!ring_look(r) || r->read == r->write) {
 		return;
 	}
 	lck_mtx_lock(&send_lock);
@@ -1245,6 +1290,10 @@ chip_start(void)
 	if (!firmware_start(settings) || !rings_make()) {
 		return false;
 	}
+	if (!bus_stays_on()) {
+		return false;
+	}
+	hakios_say("bcm4375: the bus: %#x\n", rd(registers + POWER));
 	running = true;
 	wr(registers + MAILBOX_MASK, 0);
 	if (!exynos_pcie_interrupt(rang, NULL)) {
