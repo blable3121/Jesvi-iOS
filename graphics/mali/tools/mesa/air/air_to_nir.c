@@ -255,6 +255,45 @@ slot_base(struct air_ctx *c, const struct air_val *v, unsigned *index)
 
 static struct air_val *air_val_agg(struct air_ctx *c, unsigned n);
 
+/* Is the local ALLOCA reached by an index this translator cannot read? */
+static bool
+indexed_at_run_time(const struct air_ctx *c, const struct air_value *alloca)
+{
+   for (unsigned b = 0; c->fn && b < c->fn->num_blocks; b++) {
+      for (unsigned i = 0; i < c->fn->blocks[b].num_insts; i++) {
+         const struct air_inst *in = c->fn->blocks[b].insts[i];
+         if (in->op != AIR_OP_GEP)
+            continue;
+         const struct air_value *root = in->operands[0];
+         for (const struct air_inst *up = air_value_as_inst(root); up && up->op == AIR_OP_GEP;
+              up = air_value_as_inst(root))
+            root = up->operands[0];
+         if (root != alloca)
+            continue;
+         for (unsigned k = 1; k < in->num_operands; k++)
+            if (!air_value_as_constant(in->operands[k]))
+               return true;
+      }
+   }
+   return false;
+}
+
+/* A number of a backed slot (air_private.h): *mem is where it is in scratch. */
+static bool
+slot_in_memory(struct air_ctx *c, const struct air_val *v, const struct air_type *type, struct air_val **mem)
+{
+   if (!v || v->kind != AIR_VAL_PTR || v->ptr.class != AIR_PTR_SLOT || v->ptr.binding >= c->num_slots ||
+       !c->slots[v->ptr.binding].backed || type_has_pointer(type, 8))
+      return false;
+   nir_def *at = nir_imm_int(&c->b, c->slots[v->ptr.binding].at);
+   *mem = air_val_ptr(c, (struct air_ptr){
+      .class = AIR_PTR_SCRATCH,
+      .offset = v->ptr.offset ? nir_iadd(&c->b, at, nir_u2u32(&c->b, v->ptr.offset)) : at,
+      .pointee = type,
+   });
+   return true;
+}
+
 /* A pointer into a slot at a byte offset the translator knows: class SLOT, a
  * binding in range, and an offset that is constant or absent.
  */
@@ -3584,6 +3623,10 @@ store_value(struct air_ctx *c, const struct air_value *ptr_op, struct air_val *p
 {
    unsigned sslot;
    uint64_t soff;
+   if (!slot_in_memory(c, p, stype, &p) && p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT &&
+       p->ptr.binding < c->num_slots && c->slots[p->ptr.binding].backed && stype->kind != AIR_TYPE_POINTER)
+      return air_error(c, "instruction: a store of a whole struct with a pointer in it, into a local indexed at run "
+                          "time");
    if (slot_base(c, p, &sslot) &&
        stype == c->slots[sslot].type) {
       if (c->slots[sslot].init)
@@ -3971,6 +4014,12 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
             .binding = new_slot(c, in->aux_type, NULL),
             .pointee = in->aux_type,
          };
+         if (indexed_at_run_time(c, &in->base)) {
+            c->scratch_size = ALIGN_POT(c->scratch_size, MAX3(in->align, air_type_abi_align(c->m, in->aux_type), 1));
+            c->slots[sp.binding].backed = true;
+            c->slots[sp.binding].at = c->scratch_size;
+            c->scratch_size += air_type_alloc_size(c->m, in->aux_type);
+         }
          air_set(c, &in->base, air_val_ptr(c, sp));
          return true;
       }
@@ -4004,6 +4053,11 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       if (!p)
          return false;
       unsigned slot;
+      if (!slot_in_memory(c, p, in->base.type, &p) && p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SLOT &&
+          p->ptr.binding < c->num_slots && c->slots[p->ptr.binding].backed &&
+          in->base.type->kind != AIR_TYPE_POINTER)
+         return air_error(c, "instruction: a load of a whole struct with a pointer in it, from a local indexed at run "
+                             "time");
       if (slot_base(c, p, &slot)) {
          struct air_val *v = slot_at_zero(c->slots[slot].val, in->base.type);
          if (!v)
@@ -4981,8 +5035,13 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
 
    /* this function's own globals, built in its own builder */
    materialise_globals(c);
+   /* A linked function's module has initializers of its own (a function constant into the variable its body reads):
+    * run as its body begins, which is before it on every path. They write what its constants say, each time the same. */
+   for (unsigned i = 0; i < c->num_linked; i++)
+      if (c->linked[i].f == f)
+         run_static_initializers(c);
 
-   bool ok = true;
+   bool ok = !c->error[0];
    /* The caller passes each deref's own def and the callee casts it back, which
     * is the convention nir_functions.c documents: load_param is replaced by the
     * call's source at inline time and nir_opt_deref removes the cast afterwards.
@@ -5046,6 +5105,8 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
                .pointee = argv[i]->ptr.pointee ? argv[i]->ptr.pointee : st,
             };
             c->slots[sp.binding].val = inner;
+            c->slots[sp.binding].backed = c->slots[argv[i]->ptr.binding].backed; /* the numbers: the same bytes */
+            c->slots[sp.binding].at = c->slots[argv[i]->ptr.binding].at;
             air_set(c, &f->args[i], air_val_ptr(c, sp));
             continue;
          }
@@ -5159,13 +5220,6 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
     * read with these in the shader's place. */
    if (!air_fc_resolve_linked(c, lm.m, src, &lm.fc, &lm.num_fc))
       return false;
-   /* An initializer would have to run before the first call on every path, not at whichever call is translated
-    * first: refused, as nothing seen yet has one. */
-   for (unsigned i = 0; i < lm.m->num_functions; i++) {
-      const struct air_function *g = lm.m->functions[i];
-      if (!g->is_declaration && g->section && !strcmp(g->section, "air.static_init"))
-         return air_error(c, "intrinsic: the linked function %s has a static initializer", src->name);
-   }
 
    const struct air_module *saved_m = c->m;
    struct air_global_plan *saved_plan = c->global_plan;

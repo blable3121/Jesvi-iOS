@@ -283,6 +283,11 @@ struct air_ctx {
       struct air_val *val;
       const struct air_type *type;      /* what a whole load of it yields */
       const struct air_value *init;     /* a read-only global's initialiser, or NULL */
+      /* a local whose numbers are reached by an index computed at run time (RenderBox's Layer: a texture and five
+       * points, filled in a loop): its numbers are in scratch, laid out as the type is, from `at`; its pointers alone
+       * are in `val` */
+      bool backed;
+      unsigned at;
    } *slots;
    unsigned num_slots;
 
