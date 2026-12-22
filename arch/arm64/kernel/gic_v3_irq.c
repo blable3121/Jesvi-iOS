@@ -664,7 +664,8 @@ gic_v3_irq_cpu_init(void)
 		 * written past; a stride that is not a whole number of 64 KB frames, at least the two every
 		 * redistributor has, would have the walk read in the middle of frames: it is not used)
 		 */
-		if (reg[1] < (gic_v2 ? GICD_V2_SIZE_LEAST : GICD_SIZE_LEAST) || (gic_v2 && reg[3] < GICC_SIZE_LEAST) || __builtin_add_overflow(soc_base, reg[0], &gicd_phys) ||
+		if (reg[1] < (gic_v2 ? GICD_V2_SIZE_LEAST : GICD_SIZE_LEAST) || (gic_v2 && reg[3] < GICC_SIZE_LEAST) ||
+		    __builtin_add_overflow(soc_base, reg[0], &gicd_phys) ||
 		    __builtin_add_overflow(gicd_phys, reg[1], &end) || __builtin_add_overflow(soc_base, reg[2], &gicr_phys) ||
 		    __builtin_add_overflow(gicr_phys, reg[3], &end)) {
 			panic("gic: the device tree's /arm-io/gic reg is unusable: distributor 0x%llx size 0x%llx, "
