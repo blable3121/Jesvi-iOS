@@ -61,6 +61,7 @@ extern void hakios_goodix_quiesce(void);
 extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
 extern void hakios_torch_quiesce(void);
+extern void hakios_usb_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
 extern void hakios_display_quiesce(void);   /* iokit/Kernel/MiniIOMobileFramebuffer.cpp: flipping undone */
@@ -113,6 +114,12 @@ static uint32_t loader_log_lock;
 static bool     loader_log_lock_broken;
 
 static void loader_log_put_locked(char c);
+
+/*
+ * A driver that carries the log out of the phone while the kernel runs (bsd/dev/board/dwc3.c): called with every
+ * character, under the log's lock and with interrupts off.
+ */
+static void (*loader_log_tap)(char c);
 
 /* With interrupts off. true: taken, to be let go of; false: the log is written without it. */
 static bool
@@ -334,6 +341,9 @@ loader_log_put_locked(char c)
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
+	if (loader_log_tap != NULL) {
+		loader_log_tap(c);
+	}
 	if (loader_log_linear || loader_log_len < LOADER_LOG_HEAD) {
 		if (loader_log_len < LOADER_LOG_SIZE) {
 			loader_log[loader_log_len++] = c;
@@ -348,6 +358,36 @@ loader_log_put_locked(char c)
 			loader_log_len = LOADER_LOG_HEAD + loader_log_ring_at;
 		}
 	}
+}
+
+/* The tap set, or with NULL taken away; it is first given what the log holds already. */
+void loader_log_tap_set(void (*tap)(char c));
+
+void
+loader_log_tap_set(void (*tap)(char c))
+{
+	uint64_t daif = __builtin_arm_rsr64("DAIF");
+	bool locked;
+
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	locked = loader_log_lock_take();
+	if (tap != NULL) {
+		uint32_t ring = loader_log_wrapped ? LOADER_LOG_RING : loader_log_ring_at;
+		uint32_t oldest = loader_log_wrapped ? loader_log_ring_at : 0;
+		uint32_t start = loader_log_len < LOADER_LOG_HEAD ? loader_log_len : LOADER_LOG_HEAD;
+
+		for (uint32_t i = 0; i < start; i++) {
+			tap(loader_log[i]);
+		}
+		for (uint32_t i = 0; i < ring; i++) {
+			tap(loader_log[LOADER_LOG_HEAD + (oldest + i) % LOADER_LOG_RING]);
+		}
+	}
+	loader_log_tap = tap;
+	if (locked) {
+		os_atomic_store(&loader_log_lock, 0, release);
+	}
+	__builtin_arm_wsr64("DAIF", daif);
 }
 
 /* Oldest first: the head, a note about what was dropped, then the ring from its oldest character. */
@@ -610,6 +650,7 @@ loader_return(void)
 	(void) ml_set_interrupts_enabled(FALSE);
 	/* (a panic in one of them comes back here: the rest is not tried again, the loader is gone back to) */
 	if (quiescing) {
+		hakios_usb_quiesce();
 		loader_jump(0, 0);
 		return;
 	}
@@ -660,6 +701,7 @@ loader_return(void)
 			loader_log_putc(*c);
 		}
 	}
+	hakios_usb_quiesce();          /* the rest of the log sent, this text with it; the USB controller stopped */
 	loader_jump(0, 0);
 }
 

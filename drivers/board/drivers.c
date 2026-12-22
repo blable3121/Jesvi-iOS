@@ -28,6 +28,7 @@
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
+extern void hakios_usb_init(void);              /* bsd/dev/board/dwc3.c */
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
 extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
@@ -77,6 +78,10 @@ hakios_drivers_init(void)
 		hakios_hid_init();     /* /dev/hakios-hid: the HID devices programs make (board/hid.c, MiniIOHIDResource.cpp) */
 	}
 	hakios_board_init();            /* which board this is and what it has, in the log (board/board.c) */
+
+	if (CONFIG_USB_DWC3) {
+		hakios_usb_init();      /* boot-arg usb_gadget=N: the log over USB, before what may go wrong */
+	}
 
 	/* the processor */
 	if (CONFIG_QCOM_SCMI_PERF) {

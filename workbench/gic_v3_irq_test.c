@@ -392,7 +392,7 @@ v2_one_interface(void)
 	set32(gicd_mem, GICD_TYPER, 0xf);
 	set32(gicr_mem, GICC_IAR, 1023);
 	CHECK(init(), "bring-up panicked: %s", panic_text);
-	CHECK(gic_v2_target[0] == 1, "interface 0");
+	CHECK(gic_v2_target[this_cpu] == 1, "interface 0: %x", gic_v2_target[this_cpu]);
 }
 
 /* a GICv2 whose distributor does not say which CPU interface this is: said, not guessed */

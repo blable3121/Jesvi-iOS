@@ -98,6 +98,13 @@ config QCOM_UFS
 	  driver has the controller, or through this kernel's own UFS host controller driver (board/ufshc.c, ufs_native=1):
 	  UFS 2.x and 3.x hosts as JEDEC lays them out.
 
+config USB_DWC3
+	bool "The kernel's log over USB, on a DesignWare DWC3"
+	default y
+	help
+	  The USB port as a serial port of the computer it is plugged into: the kernel's log from its first line, and a few
+	  commands (board/dwc3.c, usb_gadget=N). The PHY is each SoC's own: the Exynos 990's (board/exynos990_usb.c).
+
 config QCOM_BUTTONS
 	bool "The power and volume keys on the PMIC"
 	default y
