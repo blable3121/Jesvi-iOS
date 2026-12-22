@@ -245,7 +245,8 @@ gic_own_base(int cpu)
 
 /*
  * This processor's CPU interface, as a bit: the targets of an interrupt that is its own read as that. (Some
- * controllers answer for some of the 32 only: the first that does is taken, as Linux's gic_get_cpumask() does.)
+ * controllers answer for some of the 32 only: the first that does is taken, as Linux's gic_get_cpumask() does.) A
+ * controller with one CPU interface has no targets, they read as 0: GICD_TYPER's CPUNumber, [7:5], says that it is one.
  */
 static uint8_t
 gic_v2_self(void)
@@ -258,6 +259,9 @@ gic_v2_self(void)
 		if ((targets & 0xff) != 0) {
 			return (uint8_t)targets;
 		}
+	}
+	if (((gic_read32(gicd_base + GICD_TYPER) >> 5) & 7) == 0) {
+		return 1;
 	}
 	panic("gic: v2: the distributor does not say which CPU interface cpu %d is", cpu_number());
 }

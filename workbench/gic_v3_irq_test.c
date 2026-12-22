@@ -384,12 +384,23 @@ v2(void)
 	CHECK(nwrites == 0, "still no system register written");
 }
 
+/* a GICv2 with one CPU interface has no targets to read: it is the first */
+static void
+v2_one_interface(void)
+{
+	dt_v2 = true;
+	set32(gicd_mem, GICD_TYPER, 0xf);
+	set32(gicr_mem, GICC_IAR, 1023);
+	CHECK(init(), "bring-up panicked: %s", panic_text);
+	CHECK(gic_v2_target[0] == 1, "interface 0");
+}
+
 /* a GICv2 whose distributor does not say which CPU interface this is: said, not guessed */
 static void
 v2_unknown_interface(void)
 {
 	dt_v2 = true;
-	set32(gicd_mem, GICD_TYPER, 0xf);
+	set32(gicd_mem, GICD_TYPER, 7u << 5 | 0xf);
 	CHECK(!init() && strstr(panic_text, "which CPU interface") != NULL, "%s", panic_text);
 }
 
@@ -400,7 +411,7 @@ main(int argc, char **argv)
 		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
-		{ "v2", v2 }, { "v2_unknown_interface", v2_unknown_interface },
+		{ "v2", v2 }, { "v2_one_interface", v2_one_interface }, { "v2_unknown_interface", v2_unknown_interface },
 	};
 
 	if (argc < 2) {

@@ -655,6 +655,7 @@ check "threads take turns under one lock, asleep in the kernel meanwhile (ulock_
 	grep -aqE "^locks: 4 threads added 800000 of 800000 under one lock, waited in the kernel [1-9][0-9]* times" "$log"
 check "no panic" bash -c "! grep -aq 'panic(' '$log'"
 if [ $failed != 0 ]; then
+	grep -a 'xattr' "$log" | head -20 | sed 's/^/    /'
 	echo "    (the serial log's last lines)"
 	tail -15 "$log" | sed 's/^/    /'
 fi

@@ -38,8 +38,11 @@ check() {
 }
 check "all four processors start, and programs are told so (hw.ncpu, hw.activecpu)" bash -c "grep -qx 'hw.ncpu: 4' '$W/log' && grep -qx 'hw.activecpu: 4' '$W/log'"
 # (four threads side by side take well under the time of one doing it all -- where this computer has the four
-# processors to run them on; on fewer, that they run at all)
-if [ "$(nproc)" -ge 4 ]; then
+# processors to run them on, cores and not the threads of two, as a hired machine's four are; on fewer, that they run
+# at all)
+cores=$(lscpu -p=CORE,SOCKET 2> /dev/null | grep -v '^#' | sort -u | wc -l)
+[ "$cores" -gt 0 ] || cores=$(nproc)
+if [ "$cores" -ge 4 ]; then
 	check "four threads run on four processors at once" bash -c "grep -oE '^threads: 4 threads on 4 processors did in [0-9]+ ms what one does in [0-9]+ ms' '$W/log' |
 		awk '{ exit !(\$9 * 2 < \$15) }'"
 else
@@ -70,7 +73,7 @@ check "on one processor: two threads take turns on it, and four under one lock l
 	grep -qE '^threads: 2 threads on 1 processor did in' '$W/log1' &&
 	grep -qE '^locks: 4 threads added 800000 of 800000 under one lock' '$W/log1' && ! grep -aq 'panic(' '$W/log1'"
 if [ $failed != 0 ]; then
-	echo "    this computer has $(nproc) processors"
+	echo "    this computer has $(nproc) processors, $cores cores"
 	grep -ah '^threads: ' "$W/log" "$W/log1" | sed 's/^/    /'
 	tail -15 "$W/log" | sed 's/^/    /'
 	tail -15 "$W/log1" | sed 's/^/    /'
