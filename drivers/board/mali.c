@@ -1115,6 +1115,7 @@ bring_up(void)
 	    !hakios_mali_map(own, own_address, kvtophys(own_page), PAGE_SIZE, 0)) {
 		return false;
 	}
+	hakios_mali_mapped(own, own_address, PAGE_SIZE);
 	own_jobs();
 	if (gic_v3_spi_attach(INTID_JOB, false, job_interrupt, NULL) != KERN_SUCCESS ||
 	    gic_v3_spi_attach(INTID_MMU, false, mmu_interrupt, NULL) != KERN_SUCCESS) {

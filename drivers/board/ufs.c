@@ -1573,9 +1573,13 @@ ufs_native_map(bool all_units)
 		}
 		if (e->block_size != 4096 || ufs_read_mailbox(i, 4096, theirs + n * 4096, 4096) != 0 ||
 		    memcmp(theirs + n * 4096, "EFI PART", 8) != 0) {
-			printf("ufs: native: %s: no GPT header to know it by (block size %u)\n", e->name, e->block_size);
-			good = false;
-			break;
+			/* (an Exynos 990's LUNs 1, 2 and 4: no table, so no partitions; it stays the loader's to read) */
+			printf("ufs: native: %s: no GPT header to know it by (block size %u): not read here\n", e->name, e->block_size);
+			if (darwin != BLOCK_MAX_PARTS && e->unit == ufs_page->part[darwin].unit) {
+				good = false;
+				break;
+			}
+			continue;
 		}
 		units[n++] = i;
 		mask |= 1u << e->unit;

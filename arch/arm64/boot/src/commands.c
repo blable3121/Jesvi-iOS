@@ -376,6 +376,11 @@ fb_command(char *cmd)
 				compose_logs(NULL, 0);
 			}
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem again") && PLAT->exynos_pmu != 0) {
+			/* a restart that ends here again, not in the recovery system: every core fresh from the firmware */
+			fb_reply("OKAY", "");
+			BS->stall(200000);
+			restart(2);
 		} else if (starts_with(cmd, "reboot-bootloader") || starts_with(cmd, "oem reboot-bootloader")) {
 			/*
 			 * Into the phone's own fastboot, as its bootloader does it (Qualcomm ABL, RebootDevice(FASTBOOT_MODE)):

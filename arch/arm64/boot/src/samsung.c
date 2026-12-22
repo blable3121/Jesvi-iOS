@@ -13,6 +13,7 @@
 #define PMU_SWRESET             0x3a00
 #define INFORM3_DOWNLOAD        0x12345601u
 #define INFORM3_RECOVERY        0x12345604u
+#define INFORM3_BOOT            0x12345670u     /* a plain restart: what is in the boot partition */
 
 /* the watchdog of cluster 0 (Linux's s3c2410_wdt.c, "exynos9-v3"): 16 bits, counted down */
 #define WDT_CON                 0x00
@@ -58,12 +59,12 @@ exynos_start_into(uint32_t what)
 	exynos_wr(PLAT->exynos_pmu + PMU_INFORM3, what);
 }
 
-/* A restart now: into the phone's download mode if the host asked for its bootloader, else as this machine restarts. */
+/* A restart now: 1 into the phone's download mode, 2 into its boot partition again, 0 as this machine restarts. */
 static void
-restart(int bootloader)
+restart(int into)
 {
 	if (PLAT != NULL && PLAT->exynos_pmu != 0) {
-		exynos_start_into(bootloader ? INFORM3_DOWNLOAD : INFORM3_RECOVERY);
+		exynos_start_into(into == 1 ? INFORM3_DOWNLOAD : into == 2 ? INFORM3_BOOT : INFORM3_RECOVERY);
 		exynos_wr(PLAT->exynos_pmu + PMU_RST_STAT, 0);
 		exynos_wr(PLAT->exynos_pmu + PMU_SWRESET, 1u << 1);
 		BS->stall(1000000);
