@@ -81,7 +81,7 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-tweaks.dylib -framework Cor
 # ... and a tweak to check that path with (components/tweaks/tweak_test.c: Settings, hooked through ElleKit)
 $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/hakios-tweaktest.dylib -lobjc -o "$O/hakios-tweaktest.dylib" "$RN/../components/tweaks/tweak_test.c"
 # device motion mixed in the application, for the Compass (darwin/userland/motion_caps.c)
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-motion.dylib -o "$O/libhakios-motion.dylib" "$RN/userland/motion_caps.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-motion.dylib -o "$O/libhakios-motion.dylib" "$RN/userland/motion_caps.c" -lobjc
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-console.dylib -o "$O/libhakios-console.dylib" "$RN/userland/console_log.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-poster.dylib" "$RN/../components/wallpaper/inject_poster.c"
 # (WALLPAPER_PNG=FILE: that picture built into it, shown over the poster: inject_wallpaper.m's own_picture)

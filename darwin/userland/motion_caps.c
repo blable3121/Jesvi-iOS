@@ -11,13 +11,16 @@
  *
  * The word is computed once (dispatch_once) and lies in the shared cache's data, this process's copy. It is computed
  * here, by CoreMotion's own function, before the application asks, and the bits are taken away. The code around it is
- * compared first: another build of the cache is left alone. Boot-arg motion_caps=1: left as it is.
+ * compared first: another build of the cache is left alone. Boot-arg motion_caps=1: left as it is; motion_say=1: what
+ * the application is given is said on the console, once a second (a motion counts from the flag at 131 on; the
+ * magnetometer's calibration at 76, the heading at 84 as CMDeviceMotion reads them).
  * After the iOS 16 port of the Galaxy S20 (blable3121/Jesvi-iOS, userland/src/inject_location.c).
  */
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <objc/runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,72 @@
 #define CAPS_PROCESSOR  (1ULL << 4 | 1ULL << 5 | 1ULL << 6 | 1ULL << 7 | 1ULL << 9)
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
+
+static IMP motion_was, started_was;
+static unsigned int motions, asked, asked_yes;
+
+static void
+motion_said(const char *what, const uint8_t *m)
+{
+	static double last;
+	double at, words[4];
+	float f[9];
+	int level, fd;
+
+	memcpy(&at, m, sizeof(at));
+	if (at - last < 1 && at >= last) {
+		return;
+	}
+	last = at;
+	memcpy(words, m + 8, sizeof(words));
+	memcpy(f, m + 40, sizeof(f));
+	memcpy(&level, m + 76, sizeof(level));
+	if ((fd = open("/dev/console", O_WRONLY | O_NOCTTY)) < 0) {
+		return;
+	}
+	dprintf(fd, "hakios: motion %s (%u came, asked %u, %u good): at %.3f q %.3f %.3f %.3f %.3f level %d started %u |", what, motions,
+	    asked, asked_yes, at, words[0], words[1], words[2], words[3], level, m[131]);
+	for (unsigned int i = 40; i < 136; i += 4) {
+		float x;
+
+		memcpy(&x, m + i, sizeof(x));
+		dprintf(fd, " %.3g", (double)x);
+	}
+	dprintf(fd, " | %02x %02x %02x %02x %02x %02x %02x %02x\n", m[128], m[129], m[130], m[131], m[132], m[133], m[134], m[135]);
+	close(fd);
+}
+
+static void
+motion_came(id self, SEL name, const uint8_t *motion)
+{
+	motions++;
+	motion_said("came", motion);
+	((void (*)(id, SEL, const uint8_t *))motion_was)(self, name, motion);
+}
+
+static BOOL
+motion_started(id self, SEL name, const uint8_t *motion)
+{
+	const BOOL yes = ((BOOL (*)(id, SEL, const uint8_t *))started_was)(self, name, motion);
+
+	asked++;
+	asked_yes += yes;
+	motion_said(yes ? "asked, good" : "asked, not started", motion);
+	return yes;
+}
+
+static void
+motion_say(void)
+{
+	Class manager = objc_getClass("CMMotionManager");
+	Method came = class_getInstanceMethod(manager, sel_registerName("onDeviceMotion:"));
+	Method started = class_getClassMethod(manager, sel_registerName("deviceMotionInitialized:"));
+
+	if (came != NULL && started != NULL) {
+		motion_was = method_setImplementation(came, (IMP)motion_came);
+		started_was = method_setImplementation(started, (IMP)motion_started);
+	}
+}
 
 static void
 motion_caps(void *unused __attribute__((unused)))
@@ -50,7 +119,13 @@ motion_caps(void *unused __attribute__((unused)))
 	    memcmp((const void *)(CAPS_FUNCTION + slide), code, sizeof(code)) != 0) {
 		return;
 	}
-	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "motion_caps=1") != NULL) {
+	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) {
+		args[0] = 0;
+	}
+	if (strstr(args, "motion_say=1") != NULL) {
+		motion_say();
+	}
+	if (strstr(args, "motion_caps=1") != NULL) {
 		return;
 	}
 	began = mach_absolute_time();
