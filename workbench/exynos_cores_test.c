@@ -9,15 +9,11 @@
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define HAKIOS_MMIO_TEST 1
-#define decl_simple_lock_data(kind, name)       int name
-#define LCK_GRP_NULL                            NULL
-#define simple_lock_init(l, tag)                (*(l) = 0)
-#define simple_lock(l, group)                   (*(l) += 1)
-#define simple_unlock(l)                        (*(l) -= 1)
 #define __builtin_arm_dsb(kind)                 ((void)(kind))
+#undef __builtin_arm_yield
+#define __builtin_arm_yield()                   abort()         /* (one thread: nobody else can hold it) */
 static bool interrupts_on = true;
-static boolean_t ml_set_interrupts_enabled(boolean_t on) { boolean_t was = interrupts_on; interrupts_on = on; return was; }
-extern void (*psci_smp_core_power)(uint32_t phys_id, bool off);
+boolean_t ml_set_interrupts_enabled(boolean_t on) { boolean_t was = interrupts_on; interrupts_on = on; return was; }
 #include "board/exynos_cores.c"
 
 void (*psci_smp_core_power)(uint32_t phys_id, bool off);
@@ -79,7 +75,7 @@ main(int argc, char **argv __unused)
 		core_power(mpidr[n], false);
 		CHECK(gen[GROUP2_ENABLE / 4] == 0xffff0000);
 		CHECK(gen[GROUP2_PENDING / 4] == ~(1u << n));
-		CHECK(lock == 0 && interrupts_on);
+		CHECK(busy == 0 && interrupts_on);
 		CHECK(alive[int_en[n] / 4] == 0x10);
 	}
 	phone.soc = "sm7325";

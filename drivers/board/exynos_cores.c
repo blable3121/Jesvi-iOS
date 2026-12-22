@@ -6,8 +6,6 @@
  *
  * The core itself says so, last thing before CPU_OFF and first thing once it runs again (psci_smp.c).
  */
-#include <arm64/psci_smp.h>
-#include <kern/simple_lock.h>
 #include <mach/mach_types.h>
 #include <sys/systm.h>
 
@@ -15,6 +13,9 @@
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
+
+extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
+extern void (*psci_smp_core_power)(uint32_t phys_id, bool off);         /* osfmk/arm64/psci_smp.c */
 
 #define PMU_ALIVE               0x15860000ull
 #define CPU_INFORM(n)           (0x860u + 4 * (n))      /* why the core goes; 1: to have its power taken away */
@@ -29,7 +30,7 @@
 #define CORES                   8
 
 static vm_offset_t pmu, intr;
-static decl_simple_lock_data(, lock);                   /* the groups' registers are all cores' */
+static uint32_t busy;                                   /* the groups' registers are all cores' */
 
 static void
 core_power(uint32_t mpidr, bool off)
@@ -37,7 +38,9 @@ core_power(uint32_t mpidr, bool off)
 	unsigned n = mpidr & 0x100 ? 6 + (mpidr & 1) : mpidr & 7;       /* (the M5s are MPIDR's second cluster) */
 	boolean_t were_on = ml_set_interrupts_enabled(FALSE);
 
-	simple_lock(&lock, LCK_GRP_NULL);
+	while (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE) != 0) {
+		__builtin_arm_yield();
+	}
 	if (off) {
 		wr(pmu + CPU_INFORM(n), 1);
 		wr(intr + GROUP2_ENABLE, rd(intr + GROUP2_ENABLE) | 1u << n);
@@ -50,7 +53,7 @@ core_power(uint32_t mpidr, bool off)
 		wr(pmu + CPU_INT_EN(n), rd(pmu + CPU_INT_EN(n)) & ~CPU_INT_POWER_DOWN);
 	}
 	__builtin_arm_dsb(0xf);
-	simple_unlock(&lock);
+	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 	ml_set_interrupts_enabled(were_on);
 }
 
@@ -64,11 +67,10 @@ hakios_exynos_cores_init(void)
 	}
 	pmu = ml_io_map(PMU_ALIVE, 0x2000);
 	intr = ml_io_map(PMU_INTR_GEN, 0x1000);
-	simple_lock_init(&lock, 0);
 	hakios_say("cores: the PMU watches for %02x, their interrupts %x %x %x\n", rd(intr + GROUP2_ENABLE), rd(pmu + CPU_INT_EN(0)),
 	    rd(pmu + CPU_INT_EN(4)), rd(pmu + CPU_INT_EN(6)));
 	for (unsigned n = 0; n < CORES; n++) {
 		core_power(n < 6 ? n : 0x100 | (n - 6), false);         /* (what the run before left said) */
 	}
-	os_atomic_store(&psci_smp_core_power, core_power, release);
+	__atomic_store_n(&psci_smp_core_power, core_power, __ATOMIC_RELEASE);
 }
