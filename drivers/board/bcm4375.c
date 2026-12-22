@@ -1383,6 +1383,7 @@ chip_start(void)
 		return false;
 	}
 	hakios_say("bcm4375: the bus: %#x\n", rd(registers + POWER));
+	hakios_say("bcm4375: rings at %#llx, frames at %#llx\n", uncached_physical, frames_physical);
 	reads_check("the firmware runs");
 	running = true;
 	wr(registers + MAILBOX_MASK, 0);
