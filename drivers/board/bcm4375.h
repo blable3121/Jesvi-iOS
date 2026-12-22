@@ -57,6 +57,7 @@ struct bcm_event {
 	size_t length;
 };
 void     bcm_sta_start(bool trial);             /* the firmware answers: on a thread of its own; `trial`: say what it can and scan once */
+void     bcm_sta_again(void);                    /* the chip was silent and has been started again: it has forgotten all of it */
 void     bcm_sta_event(const struct bcm_event *event);
 void     bcm_sta_frame(const uint8_t *frame, size_t length);
 

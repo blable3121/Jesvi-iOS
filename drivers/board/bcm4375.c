@@ -34,6 +34,8 @@
  *              0: nothing is touched.
  *   wifi=1     all of it, without that word
  *   bcm_log=1  what the firmware writes to its own console, to the log
+ *   bcm_trial=ROUNDS   the chip started that often in each of several ways (trial() below), and no Wi-Fi
+ *   bcm_way=BITS       one of those ways for good (WAY_..., the bits together)
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
@@ -71,13 +73,18 @@
 /* the device's configuration space */
 #define CONFIG_WINDOW           0x80
 #define CONFIG_MEMORY_WINDOW    0x84
+#define CONFIG_INTERRUPT        0x90
+#define CONFIG_INTERRUPT_MASK   0x94
 
 /* the PCI Express core, in BAR 0 */
 #define PCIE_CORE               0x2000
 #define CORE_CONFIG_ADDRESS     (PCIE_CORE + 0x120)
 #define CORE_CONFIG_DATA        (PCIE_CORE + 0x124)
-#define BELL_REQUESTS           (PCIE_CORE + 0xa20)                     /* "there is something in a ring" */
-#define BELL_READY              (PCIE_CORE + 0xa24)                     /* "the rings are there" */
+#define BELL_REQUESTS           (PCIE_CORE + ((way & WAY_OLD_BELLS) ? 0x140 : 0xa20))   /* "there is something in a ring" */
+#define BELL_READY              (PCIE_CORE + ((way & WAY_OLD_BELLS) ? 0x144 : 0xa24))   /* "the rings are there" */
+#define HANG_GUARD              (PCIE_CORE + 0x03c)                     /* a read of the chip's own bus given up after so long */
+#define HANG_ERROR              (PCIE_CORE + 0x040)
+#define HANG_ADDRESS            (PCIE_CORE + 0x044)
 #define POWER                   (PCIE_CORE + 0xa0c)                     /* what of the chip is to stay on: asked for, and so */
 #define POWER_ASKED(domains)    ((domains) << 8)
 #define POWER_IS(domains)       ((domains) << 16)
@@ -189,6 +196,15 @@ static vm_offset_t registers, tcm;
 static uint32_t tcm_size, window_at, ram_size, shared, shared_version, most_receive, receive_offset;
 static uint32_t arm_registers, arm_wrapper, pcie_revision, chip_revision;
 static unsigned stage;
+
+/* the ways of going about the first messages, tried against each other by bcm_trial= */
+#define WAY_OLD_BELLS           1u      /* the bells at 0x140, not those at 0xa20 */
+#define WAY_NO_POWER            2u      /* the chip is not asked to keep its bus on */
+#define WAY_QUIET               4u      /* 100 ms of silence after "ready" */
+#define WAY_TOGETHER            8u      /* buffers are given many at a time: one index, one bell */
+#define WAY_NO_READY            16u     /* "ready" neither promised nor rung */
+#define WAY_GUARD               32u     /* the chip's own guard against a bus that hangs */
+static unsigned way;
 static uint32_t index_size, flow_write_at, flow_read_at;
 
 /* memory the chip reads and writes: one piece past the caches for rings and control, one with them for frames */
@@ -214,9 +230,10 @@ static volatile uint32_t bell_count, bell;
 static volatile int flow_state;                         /* 0 none, 1 asked for, 2 open, -1 refused */
 static uint16_t send_free[SEND_BUFFERS], send_free_count, receive_posted;
 static uint64_t sent_frames, received_frames, dropped_frames;
-/* (whether the firmware runs) */
-static bool running, console_wanted;
+static bool running, gone, console_wanted;        /* the firmware runs; the chip answers nothing any more */
+static const char *doing = "";                    /* at what, for the log */
 static uint32_t console_read;
+static bool runner;                             /* bcm_runs() does */
 
 /* ---- the chip's bus ---- */
 
@@ -243,50 +260,35 @@ bus_write(uint32_t address, uint32_t value)
 	wr(window(address), value);
 }
 
-/* TRIAL: what is so when a read comes back as all ones */
-static unsigned bad_told;
+/*
+ * Whether a read of all ones is an answer: a chip that has gone silent gives that for everything, its number included, each
+ * read holding up the processor for the 50 ms the port waits. From the first of them on it is not asked again.
+ */
 static uint32_t
-bad_read(uint32_t address, unsigned width, uint64_t took)
+all_ones(uint32_t address, uint32_t is)
 {
-	uint32_t ones = width == 4 ? 0xffffffffu : width == 2 ? 0xffffu : 0xffu, is = ones;
-	uint32_t power, clock, state, device;
-	uint64_t again_took, began;
-	unsigned again = 0;
-
-	if (!running || bad_told >= 60) {
-		return ones;
+	if (!gone && exynos_pcie_config(0) == 0xffffffff) {
+		gone = true;
+		hakios_say("bcm4375: SILENT at %#x (%s)\n", address, doing);
+		thread_wakeup((event_t)&gone);
 	}
-	power = rd(registers + PCIE_CORE + 0xa0c);
-	clock = rd(registers + PCIE_CORE + 0x1e0);
-	state = exynos_pcie_state();
-	device = exynos_pcie_config(0xac + 8);
-	began = mach_absolute_time();
-	for (again = 0; again < 200 && is == ones; again++) {
-		is = width == 4 ? rd(tcm + address) : width == 2 ? *(volatile uint16_t *)(tcm + address) : *(volatile uint8_t *)(tcm + address);
-	}
-	again_took = mach_absolute_time() - began;
-	bad_told++;
-	hakios_say("bcm4375: BAD %u at %#x on %d after %llu: power %#x clock %#x link %#x device %#x; then %#x after %u in %llu\n", width,
-	    address, cpu_number(), took, power, clock, state, device, is, again, again_took);
 	return is;
 }
 
 static uint32_t
 tcm_read(uint32_t address)
 {
-	uint64_t began = mach_absolute_time();
-	uint32_t is = rd(tcm + address);
+	uint32_t is = gone ? 0xffffffffu : rd(tcm + address);
 
-	return is == 0xffffffffu ? bad_read(address, 4, mach_absolute_time() - began) : is;
+	return is == 0xffffffffu ? all_ones(address, is) : is;
 }
 
 static uint8_t
 tcm_read_byte(uint32_t address)
 {
-	uint64_t began = mach_absolute_time();
-	uint8_t is = *(volatile uint8_t *)(tcm + address);
+	uint8_t is = gone ? 0xff : *(volatile uint8_t *)(tcm + address);
 
-	return is == 0xff ? (uint8_t)bad_read(address, 1, mach_absolute_time() - began) : is;
+	return is == 0xff ? (uint8_t)all_ones(address, is) : is;
 }
 
 static void
@@ -298,10 +300,9 @@ tcm_write(uint32_t address, uint32_t value)
 static uint32_t
 tcm_read_index(uint32_t address)
 {
-	uint64_t began = mach_absolute_time();
-	uint16_t is = *(volatile uint16_t *)(tcm + address);
+	uint16_t is = gone ? 0xffff : *(volatile uint16_t *)(tcm + address);
 
-	return is == 0xffff ? bad_read(address, 2, mach_absolute_time() - began) : is;
+	return is == 0xffff ? all_ones(address, is) : is;
 }
 
 static void
@@ -344,49 +345,6 @@ tcm_put(uint32_t address, const uint8_t *from, size_t length)
 	}
 }
 
-/* ---- TRIAL: which reads of the chip's memory come back wrong ---- */
-#include <kern/processor.h>
-extern processor_t thread_bind(processor_t processor);
-static uint32_t known_word;
-#define KNOWN_AT (RAM_BASE + 4)
-
-static unsigned
-bad_reads(unsigned width, unsigned count, uint64_t *slowest)
-{
-	unsigned bad = 0;
-
-	for (unsigned i = 0; i < count; i++) {
-		uint64_t began = mach_absolute_time(), took;
-		uint32_t is, want = width == 4 ? known_word : width == 2 ? known_word & 0xffff : known_word & 0xff;
-
-		is = width == 4 ? tcm_read(KNOWN_AT) : width == 2 ? tcm_read_index(KNOWN_AT) : *(volatile uint8_t *)(tcm + KNOWN_AT);
-		took = mach_absolute_time() - began;
-		bad += is != want;
-		if (took > *slowest) {
-			*slowest = took;
-		}
-	}
-	return bad;
-}
-
-static void
-reads_check(const char *when)
-{
-	static char line[240];
-	size_t used = 0;
-	uint64_t slowest = 0;
-
-	for (int cpu = 0; cpu < 7; cpu++) {
-		(void)thread_bind(cpu_to_processor(cpu));
-		thread_block(THREAD_CONTINUE_NULL);
-		used += (size_t)snprintf(line + used, sizeof(line) - used, " %d: %u %u %u", cpu_number(), bad_reads(4, 1000, &slowest),
-		    bad_reads(2, 1000, &slowest), bad_reads(1, 1000, &slowest));
-	}
-	(void)thread_bind(PROCESSOR_NULL);
-	thread_block(THREAD_CONTINUE_NULL);
-	hakios_say("bcm4375: check %s: bad of 1000:%s; slowest %llu ticks\n", when, line, slowest);
-}
-
 /* ---- finding out what is there ---- */
 
 /* The device's memory given its places; true: both windows are as big as they are thought to be. */
@@ -411,8 +369,10 @@ place_memory(void)
 		hakios_say("bcm4375: NOT THE WINDOWS EXPECTED\n");
 		return false;
 	}
-	registers = ml_io_map(REGISTERS_AT, REGISTERS_SIZE);
-	tcm = ml_io_map(TCM_AT, tcm_size);
+	if (registers == 0) {
+		registers = ml_io_map(REGISTERS_AT, REGISTERS_SIZE);
+		tcm = ml_io_map(TCM_AT, tcm_size);
+	}
 	return registers != 0 && tcm != 0;
 }
 
@@ -653,9 +613,10 @@ firmware_start(const char *settings_name)
 	tcm_write(0, first);
 	hakios_say("bcm4375: it is there after %u ms, with %lu bytes of settings (%s); started\n", ((uint32_t)now_us() - begun) / 1000,
 	    (unsigned long)packed, settings_name);
-	memcpy(&known_word, code + 4, 4);
-	reads_check("before the ARM runs");
-	(void)bus_stays_on();
+	doing = "the firmware starts";
+	if (!(way & WAY_NO_POWER)) {
+		(void)bus_stays_on();
+	}
 	arm_reset(CONTROL_HALT, 0);
 	for (unsigned i = 0; i < 500; i++) {
 		shared = tcm_read(last);
@@ -726,6 +687,11 @@ memory_get(void)
 {
 	vm_offset_t cached, cached_frames;
 
+	uncached_used = 0;
+	if (uncached != NULL) {
+		bzero(uncached, UNCACHED_SIZE);         /* (the chip is started again) */
+		return true;
+	}
 	if (kmem_alloc_contig(kernel_map, &cached, UNCACHED_SIZE, 0xffff, 0, atop(0xffff), KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
 	    kmem_alloc_contig(kernel_map, &cached_frames, FRAMES_SIZE, 0xffff, 0, atop(0xffff), KMA_KOBJECT | KMA_ZERO | KMA_DATA,
@@ -771,13 +737,15 @@ rings_make(void)
 	if (shared_version < 5 || shared_version > 7 || !memory_get()) {
 		return false;
 	}
-	can = shared_version | CAN_NO_WAKE_LINE | ((flags & FLAG_HOST_READY) ? CAN_HOST_READY : 0);
+	can = shared_version | CAN_NO_WAKE_LINE | ((flags & FLAG_HOST_READY) && !(way & WAY_NO_READY) ? CAN_HOST_READY : 0);
 	tcm_write(shared + SHARED_HOST_CAN, can);
 	tcm_write(shared + SHARED_HOST_CAN2, 0);
 	for (unsigned i = 0; i < RINGS; i++) {
 		struct ring *r = &rings[i];
 		unsigned from_chip = i >= FROM_CONTROL, n = from_chip ? i - FROM_CONTROL : i;
 
+		r->write = r->read = 0;
+		r->epoch = 0;
 		r->count = ring_shape[i].count;
 		r->size = shared_version < 7 ? ring_shape[i].size_before_7 : ring_shape[i].size;
 		if ((r->items = piece((size_t)r->count * r->size, &r->physical)) == NULL) {
@@ -855,23 +823,24 @@ address_set(struct address *a, uint64_t physical)
 	a->high = (uint32_t)(physical >> 32);
 }
 
-/* A buffer for an answer or for an event, given to the firmware. */
+/* Buffers for answers or for events, given to the firmware: `count` from `id` on. */
 static void
-control_buffer_post(uint32_t id)
+control_buffers_post(uint32_t id, unsigned count)
 {
 	struct control_buffer *b;
-	unsigned n = id & 0xffff;
 
 	lck_mtx_lock(&ring_lock);
-	if ((b = ring_next(&rings[TO_CONTROL])) != NULL) {
+	for (unsigned i = 0; i < count; i++, id++) {
+		if ((b = ring_next(&rings[TO_CONTROL])) == NULL) {
+			hakios_say("bcm4375: NO ROOM to give a buffer back (%#x)\n", id);
+			break;
+		}
 		b->h.type = id >= ID_EVENT ? MSG_EVENT_BUFFER : MSG_ANSWER_BUFFER;
 		b->h.id = id;
 		b->length = CONTROL_BUFFER;
-		address_set(&b->at, (id >= ID_EVENT ? event_physical : answer_physical) + (uint64_t)n * CONTROL_BUFFER);
-		ring_tell(&rings[TO_CONTROL]);
-	} else {
-		hakios_say("bcm4375: NO ROOM to give a buffer back (%#x)\n", id);
+		address_set(&b->at, (id >= ID_EVENT ? event_physical : answer_physical) + (uint64_t)(id & 0xffff) * CONTROL_BUFFER);
 	}
+	ring_tell(&rings[TO_CONTROL]);
 	lck_mtx_unlock(&ring_lock);
 }
 
@@ -913,7 +882,7 @@ event_arrived(const struct event *e)
 		return;
 	}
 	memcpy(copy, b, length);
-	control_buffer_post(e->h.id);
+	control_buffers_post(e->h.id, 1);
 	/* an Ethernet frame of Broadcom's own type: 14 and 10 bytes of headers, 48 of what happened, then its details */
 	if (length < 72 || copy[12] != 0x88 || copy[13] != 0x6c) {
 		return;
@@ -1061,10 +1030,14 @@ bcm_runs(__unused void *parameter, __unused wait_result_t result)
 		uint32_t what = rd(registers + MAILBOX);
 
 		bell = 0;
-		if (what == 0xffffffff && !exynos_pcie_up()) {
-			hakios_say("bcm4375: THE LINK IS GONE\n");
+		if (what == 0xffffffff) {
+			(void)all_ones(MAILBOX, what);
+		}
+		if (gone || !running) {
 			running = false;
-			return;
+			runner = false;
+			thread_wakeup((event_t)&runner);
+			thread_terminate(current_thread());
 		}
 		if (what != 0) {
 			wr(registers + MAILBOX, what);
@@ -1123,7 +1096,7 @@ bcm4375_command(uint32_t command, void *buffer, size_t length)
 	address_set(&q->in, request_physical);
 	ring_tell(&rings[TO_CONTROL]);
 	lck_mtx_unlock(&ring_lock);
-	for (unsigned waited = 0; answered.done == 0 && waited < 40; waited++) {
+	for (unsigned waited = 0; answered.done == 0 && !gone && waited < 40; waited++) {
 		assert_wait_timeout((event_t)&answered, THREAD_UNINT, 100, NSEC_PER_MSEC);
 		if (answered.done != 0) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
@@ -1134,7 +1107,9 @@ bcm4375_command(uint32_t command, void *buffer, size_t length)
 		hakios_say("bcm4375: NO ANSWER to request %u (%.30s); trap %#x, %u bells\n", command,
 		    command >= WLC_GET_VAR && command <= WLC_SET_VAR ? (const char *)buffer : "", tcm_read(shared + SHARED_FLAGS) & 0x400,
 		    bell_count);
-		exynos_pcie_errors();
+		if (!gone) {
+			exynos_pcie_errors();
+		}
 		for (unsigned i = 0; i < RINGS; i++) {
 			hakios_say("bcm4375: ring %u at %#llx: %u written, %u read; the chip says %u, %u\n", i, rings[i].physical, rings[i].write,
 			    rings[i].read, tcm_read_index(rings[i].write_at), tcm_read_index(rings[i].read_at));
@@ -1147,7 +1122,7 @@ bcm4375_command(uint32_t command, void *buffer, size_t length)
 			if (refusal == 0) {
 				memcpy(buffer, answer_buffers + (size_t)n * CONTROL_BUFFER, answered.length < length ? answered.length : length);
 			}
-			control_buffer_post(answered.id);
+			control_buffers_post(answered.id, 1);
 		}
 		error = refusal == 0 ? 0 : EIO;
 	}
@@ -1334,18 +1309,10 @@ static bool
 chip_start(void)
 {
 	uint32_t id;
-	char version[160] = { 0 };
 	const char *settings;
-	thread_t thread;
 
-	exynos_pcie_survey();
-	if (stage < 2) {
-		return false;
-	}
-	if (!exynos_pins_map()) {
-		return false;
-	}
-	hakios_say("bcm4375: power (it was %s)\n", exynos_pin_level(PIN_WLAN_POWER) ? "on" : "off");
+	gone = false;
+	doing = "the link";
 	power(false);
 	sleep_ms(20);
 	power(true);
@@ -1355,11 +1322,12 @@ chip_start(void)
 	}
 	id = exynos_pcie_config(0);
 	hakios_say("bcm4375: on the link: vendor %#x, device %#x\n", id & 0xffff, id >> 16);
-	if (stage < 3 || (id & 0xffff) != 0x14e4) {
+	if (stage < 3 || (id & 0xffff) != 0x14e4 || !place_memory()) {
 		return false;
 	}
-	if (!place_memory()) {
-		return false;
+	if (way & WAY_GUARD) {
+		exynos_pcie_config_set(CONFIG_INTERRUPT_MASK, 1u << 16 | 1u << 2);
+		wr(registers + HANG_GUARD, 1u << 31 | 0xau << 24 | 0x58000);
 	}
 	window_at = 1;
 	id = bus_read(CHIPCOMMON);
@@ -1379,49 +1347,60 @@ chip_start(void)
 	if (!firmware_start(settings) || !rings_make()) {
 		return false;
 	}
-	if (!bus_stays_on()) {
+	if (!(way & WAY_NO_POWER) && !bus_stays_on()) {
 		return false;
 	}
-	hakios_say("bcm4375: the bus: %#x\n", rd(registers + POWER));
-	hakios_say("bcm4375: rings at %#llx, frames at %#llx\n", uncached_physical, frames_physical);
-	reads_check("the firmware runs");
-	running = true;
+	return !gone;
+}
+
+/* The first messages: the firmware told that there are rings, buffers given to it, and one question. */
+static bool
+chip_talks(void)
+{
+	char version[160] = { 0 };
+	unsigned each = (way & WAY_TOGETHER) ? 64 : 1;
+	uint32_t ids[64];
+	thread_t thread;
+
+	doing = "the first messages";
+	console_read = 0;
+	running = runner = true;
 	wr(registers + MAILBOX_MASK, 0);
 	if (!exynos_pcie_interrupt(rang, NULL)) {
 		hakios_say("bcm4375: no interrupt\n");
 	}
 	if (kernel_thread_start(bcm_runs, NULL, &thread) != KERN_SUCCESS) {
-		running = false;
+		running = runner = false;
 		return false;
 	}
 	thread_deallocate(thread);
-	wr(registers + BELL_READY, 1);
-	for (unsigned i = 0; i < ANSWERS; i++) {
-		control_buffer_post(ID_ANSWER | i);
+	if (!(way & WAY_NO_READY)) {
+		wr(registers + BELL_READY, 1);
 	}
-	for (unsigned i = 0; i < EVENTS; i++) {
-		control_buffer_post(ID_EVENT | i);
+	if (way & WAY_QUIET) {
+		sleep_ms(100);
+	}
+	for (unsigned i = 0; i < ANSWERS; i += each) {
+		control_buffers_post(ID_ANSWER | i, each < ANSWERS ? each : ANSWERS);
+	}
+	for (unsigned i = 0; i < EVENTS; i += each) {
+		control_buffers_post(ID_EVENT | i, each < EVENTS ? each : EVENTS);
 	}
 	if (most_receive == 0 || most_receive > RECEIVE_BUFFERS) {
 		most_receive = most_receive == 0 ? 255 : RECEIVE_BUFFERS;
 	}
-	for (uint32_t i = 0; i < most_receive; i++) {
-		uint32_t one = ID_RECEIVE | i;
+	for (uint32_t i = 0; i < most_receive;) {
+		unsigned n = 0;
 
-		receive_buffers_post(&one, 1);
-	}
-	reads_check("buffers posted");
-	if (bcm4375_get("ver", version, sizeof(version)) != 0) {
-		exynos_pcie_try(0);
-		(void)bus_stays_on();
-		for (unsigned i = 0; i < RINGS; i++) {
-			tcm_write_index(i < FROM_CONTROL ? rings[i].write_at : rings[i].read_at, i < FROM_CONTROL ? rings[i].write : rings[i].read);
+		while (n < each && i < most_receive) {
+			ids[n++] = ID_RECEIVE | i++;
 		}
-		wr(registers + BELL_REQUESTS, 1);
-		hakios_say("bcm4375: once more: %d\n", bcm4375_get("ver", version, sizeof(version)));
+		receive_buffers_post(ids, n);
+	}
+	doing = "its first answer";
+	if (bcm4375_get("ver", version, sizeof(version)) != 0) {
 		return false;
 	}
-	reads_check("it answers");
 	version[sizeof(version) - 1] = 0;
 	for (char *p = version; *p != 0; p++) {
 		if (*p == '\n') {
@@ -1429,18 +1408,118 @@ chip_start(void)
 		}
 	}
 	hakios_say("bcm4375: IT ANSWERS (%u bells): %s\n", bell_count, version);
+	doing = "at work";
 	return true;
+}
+
+/* Off again, and nobody left that would ask it something. */
+static void
+chip_stop(void)
+{
+	running = false;
+	for (unsigned i = 0; i < 40 && runner; i++) {
+		thread_wakeup((event_t)&bell);
+		sleep_ms(50);
+	}
+	if (runner) {
+		hakios_say("bcm4375: ITS THREAD DOES NOT END\n");
+	}
+	exynos_pcie_stop();
+	power(false);
+	flow_state = 0;
+}
+
+/*
+ * bcm_trial=ROUNDS: the chip is started again and again, each of the ways in turn, and asked a few things at once and after
+ * a rest; then what became of each. Nothing else of the Wi-Fi is started.
+ */
+static void
+trial(unsigned rounds)
+{
+	static const uint8_t ways[] = { 0, WAY_OLD_BELLS | WAY_NO_POWER, WAY_QUIET, WAY_TOGETHER, WAY_NO_READY, WAY_GUARD,
+		WAY_OLD_BELLS | WAY_NO_POWER | WAY_TOGETHER, WAY_OLD_BELLS | WAY_NO_POWER | WAY_TOGETHER | WAY_GUARD };
+	enum { WAYS = sizeof(ways) };
+	unsigned good[WAYS] = { 0 }, silent[WAYS] = { 0 };
+
+	for (unsigned round = 0; round < rounds; round++) {
+		for (unsigned w = 0; w < WAYS; w++) {
+			char version[160];
+			uint64_t began = now_us();
+			bool fine;
+
+			way = ways[w];
+			fine = chip_start() && chip_talks();
+			for (unsigned i = 0; i < 60 && fine; i++) {
+				bzero(version, sizeof(version));
+				fine = bcm4375_get("ver", version, sizeof(version)) == 0;
+				if (i >= 50) {
+					sleep_ms(20);
+				}
+			}
+			good[w] += fine;
+			silent[w] += gone;
+			hakios_say("bcm4375: TRIAL %u way %#x: %s after %llu ms (%s)\n", round, way, fine ? "good" : gone ? "SILENT" : "BAD",
+			    (now_us() - began) / 1000, doing);
+			if (!fine && (way & WAY_GUARD)) {
+				hakios_say("bcm4375: the guard: %#x, error %#x at %#x, interrupt %#x\n", rd(registers + HANG_GUARD),
+				    rd(registers + HANG_ERROR), rd(registers + HANG_ADDRESS), exynos_pcie_config(CONFIG_INTERRUPT));
+			}
+			chip_stop();
+		}
+	}
+	for (unsigned w = 0; w < WAYS; w++) {
+		hakios_say("bcm4375: TRIAL way %#x: %u of %u good, %u silent\n", ways[w], good[w], rounds, silent[w]);
+	}
 }
 
 static void
 start_runs(__unused void *parameter, __unused wait_result_t result)
 {
-	if (chip_start() && stage >= 5) {
-		bcm_sta_start(stage == 5);
-	} else if (stage >= 2 && !running) {
-		exynos_pcie_stop();
-		power(false);
-		hakios_say("bcm4375: switched off again\n");
+	int32_t rounds = 0;
+	bool fine = false, before = false;
+
+	exynos_pcie_survey();
+	if (stage < 2 || !exynos_pins_map()) {
+		thread_terminate(current_thread());
+	}
+	hakios_say("bcm4375: its power was %s\n", exynos_pin_level(PIN_WLAN_POWER) ? "on" : "off");
+	(void)PE_parse_boot_argn("bcm_way", &way, sizeof(way));
+	if (PE_parse_boot_argn("bcm_trial", &rounds, sizeof(rounds)) && rounds > 0) {
+		stage = 4;
+		trial((unsigned)rounds);
+		thread_terminate(current_thread());
+	}
+	for (;;) {
+		for (unsigned i = 0; i < 8 && !fine; i++) {
+			fine = chip_start() && chip_talks();
+			if (!fine) {
+				chip_stop();
+				hakios_say("bcm4375: start %u came to nothing\n", i + 1);
+				if (stage < 4) {
+					break;
+				}
+			}
+		}
+		if (!fine || stage < 5) {
+			break;
+		}
+		if (before) {
+			bcm_sta_again();
+		} else {
+			bcm_sta_start(stage == 5);
+		}
+		before = true;
+		/* and should it fall silent at work: from the beginning, a second later */
+		while (!gone) {
+			assert_wait_timeout((event_t)&gone, THREAD_UNINT, 5, NSEC_PER_SEC);
+			if (gone) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+			}
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+		fine = false;
+		chip_stop();
+		sleep_ms(1000);
 	}
 	thread_terminate(current_thread());
 }

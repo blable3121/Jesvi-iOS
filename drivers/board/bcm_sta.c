@@ -880,11 +880,41 @@ channels_ask(void)
 	hakios_say("bcm_sta: %u channels; the rules of %.2s/%d\n", channel_count, country.name, country.revision);
 }
 
+/* What a firmware that has just started is told, and its radio switched on. */
+static int
+radio_start(void)
+{
+	uint32_t zero = 0;
+	int error = rules_load();
+
+	if (error == 0) {
+		(void)events_wanted();
+		(void)bcm4375_set_number("roam_off", 1);        /* (another access point would want another handshake) */
+		error = bcm4375_command(WLC_UP, &zero, sizeof(zero));
+	}
+	hakios_say("bcm_sta: the radio is %s\n", error == 0 ? "on" : "NOT ON");
+	return error;
+}
+
+void
+bcm_sta_again(void)
+{
+	/* (whoever is joined learns from station_runs() that this network is lost, and joins again) */
+	link_reason = 0;
+	link = -1;
+	if (radio_start() != 0) {
+		phase_set(HAKIOS_STA_OFF, 0);
+	} else if (station.phase == HAKIOS_STA_OFF) {
+		phase_set(HAKIOS_STA_IDLE, 0);
+	}
+	station_bell++;
+	thread_wakeup((event_t)&station_bell);
+}
+
 void
 bcm_sta_start(bool trial)
 {
 	struct hakios_sta_scan every = { 0 };
-	uint32_t zero = 0;
 	thread_t thread;
 	int error;
 
@@ -898,19 +928,13 @@ bcm_sta_start(bool trial)
 	if (!hakios_net_attach(&sta_link)) {
 		hakios_say("bcm_sta: EN0 HAS A LINK ALREADY\n");
 	}
-	if (rules_load() != 0) {
-		return;
-	}
+	error = radio_start();
 	if (trial) {
 		say_text("cap");
 		say_text("clmver");
 		say_number("mfp");
 	}
-	(void)events_wanted();
-	(void)bcm4375_set_number("roam_off", 1);        /* (another access point would want another handshake) */
-	error = bcm4375_command(WLC_UP, &zero, sizeof(zero));
 	channels_ask();
-	hakios_say("bcm_sta: the radio is %s\n", error == 0 ? "on" : "NOT ON");
 	phase_set(error == 0 ? HAKIOS_STA_IDLE : HAKIOS_STA_OFF, 0);
 	if (trial) {
 		uint64_t began = now_us();
