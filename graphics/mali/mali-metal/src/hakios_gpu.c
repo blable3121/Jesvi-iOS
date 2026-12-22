@@ -45,6 +45,7 @@ struct hakios_gpu {
    struct mm_gpu gpu;
    io_connect_t kernel;
    const volatile struct hakios_mali_shown *shown;
+   bool coherent;             /* the GPU sees the processors' caches */
    pthread_mutex_t lock;      /* own, stats */
    struct own *own;
    unsigned nr_own, cap_own;
@@ -259,6 +260,8 @@ clean(struct hakios_gpu *g, const struct mm_range *ranges, unsigned n)
 {
    static int said;
    uint64_t bytes = 0, skipped = 0;
+   if (g->coherent)
+      return; /* (the GPU sees them) */
    pthread_mutex_lock(&g->lock);
    for (unsigned i = 0; i < g->nr_own; i++) {
       const struct own *o = &g->own[i];
@@ -529,6 +532,7 @@ mm_hakios_gpu_open(void)
       return NULL;
    }
    g->shown = (const volatile struct hakios_mali_shown *)(uintptr_t)open.shown;
+   g->coherent = open.flags & HAKIOS_MALI_COHERENT;
    g->gpu = (struct mm_gpu){
       .ops = &hakios_ops,
       .impl = g,

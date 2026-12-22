@@ -61,6 +61,8 @@ extern void hakios_display_poll_settle(void);           /* (iokit/MiniIOMobileFr
 #define PLL_G3D_CON3            0x10cu          /* M 25:16, P 13:8, S 2:0, from 26 MHz */
 #define CMU_G3D                 0x18400000u
 #define G3D_MUX_USER            0x600u          /* bit 4: the PLL */
+#define SYSREG_G3D              0x18420000u
+#define SYSREG_COHERENCY        0x400u          /* what of it there is, for the GPU to find: bit 0 ACE-Lite, bit 1 ACE */
 #define SMC_POWER_DOMAIN        0x82000410u     /* the secure side sets its bus protection up again */
 #define SMC_POWER_DOMAIN_G3D    0x18410204u
 
@@ -83,6 +85,10 @@ extern void hakios_display_poll_settle(void);           /* (iokit/MiniIOMobileFr
 #define   GPU_IRQ_RESET         (1u << 8)
 #define   GPU_IRQ_CLEANED       (1u << 17)
 #define GPU_LATEST_FLUSH_ID     0x038u
+#define GPU_COHERENCY_FEATURES  0x300u          /* bit 0: ACE-Lite: it sees the processors' caches, they do not see its own */
+#define GPU_COHERENCY_ENABLE    0x304u          /* before the L2 cache has power */
+#define   COHERENCY_ACE_LITE    0u
+#define   COHERENCY_NONE        31u
 #define GPU_AFBC_FEATURES       0x04cu
 #define GPU_MAX_THREADS         0x0a0u
 #define GPU_MAX_WORKGROUP       0x0a4u
@@ -152,12 +158,14 @@ enum { SHADERS = 0x00, TILER = 0x10, L2 = 0x20 };
 #define PTE_PAGE                (3ull | 1ull << 6 | 3ull << 8 | 1ull << 10 | 1ull << 11)
                                                 /* valid, for programs, shared between the cores, accessed, not global */
 #define PTE_READ_ONLY           (2ull << 6)
+#define PTE_SHARED_MASK         (3ull << 8)
+#define PTE_SHARED              (2ull << 8)     /* with the processors too */
 #define PTE_NO_CODE             (1ull << 54)
 
 #define INTID_JOB               (32 + 0x12d)
 #define INTID_MMU               (32 + 0x12e)
 
-static vm_offset_t pmu, cmu_top, cmu_g3d, gpu;
+static vm_offset_t pmu, cmu_top, cmu_g3d, sysreg, gpu;
 
 static inline uint32_t in(uint32_t reg) { return rd(gpu + reg); }
 static inline void out(uint32_t reg, uint32_t value) { wr(gpu + reg, value); }
@@ -285,6 +293,8 @@ static bool resting;                            /* it sleeps as long as nothing 
 static bool reachable;                          /* (for the run's end: its registers answer) */
 static uint64_t quiet_since;
 static uint32_t idle_ms = 100, job_ms = 2000;
+static uint32_t coherent_wanted = 1;            /* mali_coherent=0: as if it could not be */
+static bool coherent;                           /* ... and try_shared() found it to be so */
 static struct mali_space *own;                  /* the kernel's */
 static int work;                                /* what the thread sleeps on */
 static int held;                                /* a pass waits for the panel: what the thread that looks at it sleeps on */
@@ -862,6 +872,10 @@ set_up(void)
 
 	out(GPU_SHADER_CONFIG, in(GPU_SHADER_CONFIG) | SC_VAR_ALGORITHM);
 	out(GPU_JM_CONFIG, JM_IDVS_GROUP_SIZE);
+	if (sysreg != 0) {
+		wr(sysreg + SYSREG_COHERENCY, 3);
+		out(GPU_COHERENCY_ENABLE, coherent_wanted != 0 && (in(GPU_COHERENCY_FEATURES) & 1) ? COHERENCY_ACE_LITE : COHERENCY_NONE);
+	}
 	if (!cores(L2, chip.l2_present, true)) {
 		return false;
 	}
@@ -1220,6 +1234,95 @@ first_try(void)
 	return result == HAKIOS_MALI_DONE && *value == VALUE;
 }
 
+bool hakios_mali_coherent(void) { return coherent; }
+
+/*
+ * Does the GPU see what is only in a processor's cache, and does a processor see what the GPU wrote over a line it has
+ * cached? Tried, not believed: Samsung's code sets the bus up for it and their device tree does not say whether it is
+ * so on a Note20 Ultra. Jobs that write a value each stand in a page mapped as shared, written and never cleaned out of the
+ * cache; so do the values, between words the processor has written and which must stay.
+ */
+#define TRY_JOBS                64u
+#define TRY_JOB                 0x80u           /* bytes from one to the next */
+#define TRY_VALUES              0x2000u
+#define TRY_VALUE(i)            (VALUE ^ (uint64_t)(i) << 40 ^ (uint64_t)(i) * 0x01010101u)
+
+static bool
+try_shared(void)
+{
+	const uint32_t features = in(GPU_COHERENCY_FEATURES);
+	unsigned right = 0, kept = 0;
+	uint64_t address = 0, began, n = 0;
+	int result = HAKIOS_MALI_FAILED;
+	vm_offset_t page = 0;
+
+	if (coherent_wanted == 0 || !(features & 1)) {
+		hakios_say("mali: the processors' caches: %s (%#x)\n", coherent_wanted == 0 ? "left alone" : "the GPU cannot see them", features);
+		coherent_wanted = 0;                    /* (it is set up as one that cannot already: set_up()) */
+		return false;
+	}
+	if (kmem_alloc(kernel_map, &page, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    (address = hakios_mali_address(own, PAGE_SIZE, 0)) == 0 ||
+	    !hakios_mali_map(own, address, kvtophys(page), PAGE_SIZE, HAKIOS_MALI_SHARED)) {
+		return false;
+	}
+	hakios_mali_mapped(own, address, PAGE_SIZE);
+	hakios_cache_flush(page, page + PAGE_SIZE);     /* (zeros in memory: no job, if that is what the GPU finds) */
+	for (unsigned i = 0; i < TRY_JOBS; i++) {
+		uint32_t *job = (uint32_t *)(page + i * TRY_JOB);
+		volatile uint64_t *line = (volatile uint64_t *)(page + TRY_VALUES + i * 64);
+
+		job[4] = 2u << 1 | (i + 1) << 16;       /* write a value; the chain's job i + 1 */
+		*(uint64_t *)&job[6] = i + 1 < TRY_JOBS ? address + (i + 1) * TRY_JOB : 0;
+		*(uint64_t *)&job[8] = address + TRY_VALUES + i * 64 + 24;
+		job[10] = 7;
+		*(uint64_t *)&job[12] = TRY_VALUE(i);
+		for (unsigned w = 0; w < 8; w++) {
+			line[w] = ~TRY_VALUE(i) + w;
+		}
+	}
+	began = now_us();
+	{
+		struct hakios_mali_pass pass = { .chain = { 0, address } };
+
+		n = hakios_mali_submit(own, &pass, NULL, 0, NULL, 0, 0);
+		result = hakios_mali_wait(own, n, 300000);
+	}
+	for (unsigned i = 0; i < TRY_JOBS; i++) {
+		volatile uint64_t *line = (volatile uint64_t *)(page + TRY_VALUES + i * 64);
+		bool same = true;
+
+		right += line[3] == TRY_VALUE(i);
+		for (unsigned w = 0; w < 8; w++) {
+			same = same && (w == 3 || line[w] == ~TRY_VALUE(i) + w);
+		}
+		kept += same;
+	}
+	hakios_say("mali: the processors' caches: features %#x, %s after %llu us, %u of %u values right, %u lines kept: %s\n", features,
+	    result == HAKIOS_MALI_DONE ? "done" : result == HAKIOS_MALI_LATE ? "NOT DONE" : "failed", (unsigned long long)(now_us() - began),
+	    right, TRY_JOBS, kept, result == HAKIOS_MALI_DONE && right == TRY_JOBS && kept == TRY_JOBS ? "the GPU sees them" : "NOT seen by the GPU");
+	if (result == HAKIOS_MALI_LATE) {
+		return false;                   /* (the page stays: something may write to it yet) */
+	}
+	hakios_mali_unmap(own, address, PAGE_SIZE);
+	hakios_mali_address_free(own, address, PAGE_SIZE);
+	kmem_free(kernel_map, page, PAGE_SIZE);
+	return result == HAKIOS_MALI_DONE && right == TRY_JOBS && kept == TRY_JOBS;
+}
+
+/* Tried without success: the GPU from its reset on, as one that cannot. */
+static bool
+go_without(void)
+{
+	boolean_t was = hold();
+
+	close_to_jobs();
+	fail_all();
+	let_go(was);
+	coherent_wanted = 0;
+	return power_on();
+}
+
 static bool
 bring_up(void)
 {
@@ -1228,6 +1331,7 @@ bring_up(void)
 	pmu = ml_io_map(PMU, PMU_SIZE);
 	cmu_top = ml_io_map(CMU_TOP, 0x1000);
 	cmu_g3d = ml_io_map(CMU_G3D, 0x1000);
+	sysreg = ml_io_map(SYSREG_G3D, 0x1000);
 	gpu = ml_io_map(GPU, GPU_SIZE);
 	if (pmu == 0 || cmu_top == 0 || cmu_g3d == 0 || gpu == 0 || !domain_cycle() || !reset()) {
 		hakios_say("mali: no power, or no answer to a reset\n");
@@ -1260,7 +1364,11 @@ bring_up(void)
 		return false;
 	}
 	open_to_jobs();
-	return first_try();
+	if (!first_try()) {
+		return false;
+	}
+	coherent = try_shared();
+	return coherent || coherent_wanted == 0 || go_without();
 }
 
 static void
@@ -1288,6 +1396,7 @@ hakios_mali_init(void)
 	}
 	PE_parse_boot_argn("mali_idle_ms", &idle_ms, sizeof(idle_ms));
 	PE_parse_boot_argn("mali_job_ms", &job_ms, sizeof(job_ms));
+	PE_parse_boot_argn("mali_coherent", &coherent_wanted, sizeof(coherent_wanted));
 	PE_parse_boot_argn("gpu_log", &gpu_log, sizeof(gpu_log));
 	if (gpu_log != 0 && kernel_thread_start(log_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios mali log");
@@ -1556,7 +1665,8 @@ within(uint64_t address, uint64_t size)
 bool
 hakios_mali_map(struct mali_space *s, uint64_t address, uint64_t physical, uint64_t size, uint32_t flags)
 {
-	uint64_t bits = PTE_PAGE | ((flags & (HAKIOS_MALI_READ_ONLY | HAKIOS_MALI_CODE)) ? PTE_READ_ONLY : 0) |
+	uint64_t bits = ((flags & HAKIOS_MALI_SHARED) ? (PTE_PAGE & ~PTE_SHARED_MASK) | PTE_SHARED : PTE_PAGE) |
+	    ((flags & (HAKIOS_MALI_READ_ONLY | HAKIOS_MALI_CODE)) ? PTE_READ_ONLY : 0) |
 	    ((flags & HAKIOS_MALI_CODE) ? 0 : PTE_NO_CODE);
 	bool good = within(address, size) && (physical & 4095) == 0;
 

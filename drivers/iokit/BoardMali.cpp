@@ -334,6 +334,7 @@ HakiosMaliUserClient::enter(struct mali_buffer * b, uint64_t from, uint64_t byte
 {
 	bool good = true;
 
+	flags |= hakios_mali_coherent() ? HAKIOS_MALI_SHARED : 0;
 	b->size = (shift + bytes + 4095) & ~4095ull;
 	b->address = hakios_mali_address(fSpace, b->size, flags);
 	if (b->address == 0) {
@@ -434,12 +435,12 @@ HakiosMaliUserClient::place(const struct mali_buffer * b, uint32_t * handle)
 	return ret;
 }
 
-/* New memory: all zeros, in no cache, and written past it by the program */
+/* New memory: all zeros; if the GPU does not see the caches in none, and written past them by the program */
 static IOMemoryDescriptor *
 newMemory(uint64_t size)
 {
 	IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(NULL,
-	    kIODirectionInOut | kIOMemoryPageable | kIOMapWriteCombineCache, (vm_size_t) size, PAGE_SIZE);
+	    kIODirectionInOut | kIOMemoryPageable | (hakios_mali_coherent() ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
 	IOMemoryMap * view;
 
 	if (memory != NULL && memory->prepare() != kIOReturnSuccess) {
@@ -448,7 +449,9 @@ newMemory(uint64_t size)
 	view = memory != NULL ? memory->map(kIOMapAnywhere | kIOMapDefaultCache) : NULL;
 	if (view != NULL) {
 		bzero((void *) view->getVirtualAddress(), (size_t) size);
-		flush_dcache64(view->getVirtualAddress(), (unsigned) size, FALSE);
+		if (!hakios_mali_coherent()) {
+			flush_dcache64(view->getVirtualAddress(), (unsigned) size, FALSE);
+		}
 		view->release();
 	} else if (memory != NULL) {
 		memory->complete();
@@ -478,7 +481,8 @@ HakiosMaliUserClient::buffer(struct hakios_mali_buffer * ask)
 	case HAKIOS_MALI_NEW:
 		b.memory = newMemory(bytes);
 		b.wired = b.memory != NULL;
-		b.map = b.wired ? b.memory->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapWriteCombineCache) : NULL;
+		b.map = b.wired ? b.memory->createMappingInTask(fTask, 0, kIOMapAnywhere |
+		    (hakios_mali_coherent() ? kIOMapDefaultCache : kIOMapWriteCombineCache)) : NULL;
 		if (b.map == NULL) {
 			goto no;
 		}
@@ -582,6 +586,8 @@ HakiosMaliUserClient::ready(struct mali_buffer * b)
 	nanoseconds_to_absolutetime(CLEAN_AGAIN_MS * NSEC_PER_MSEC, &again);
 	if (b->memory == b->surface->snapshot) {
 		(void) b->surface->refreshSnapshot();
+	} else if (hakios_mali_coherent()) {
+		;                                       /* (the GPU finds it wherever it is) */
 	} else if (seed != b->seed || b->cleaned == 0 || now - b->cleaned >= again) {
 		flush_dcache64((addr64_t) (uintptr_t) b->kernel, b->surface->info.allocSize, FALSE);
 		b->seed = seed;
@@ -689,6 +695,7 @@ HakiosMaliUserClient::open(struct hakios_mali_open * ask)
 	if (!hakios_mali_info(&ask->info)) {
 		return kIOReturnNotReady;
 	}
+	ask->flags = hakios_mali_coherent() ? HAKIOS_MALI_COHERENT : 0;
 	IOLockLock(fLock);
 	if (fShownMap == NULL) {
 		fShownMap = fShown->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly);

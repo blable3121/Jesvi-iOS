@@ -28,6 +28,7 @@ struct hakios_mali_info {
 
 #define HAKIOS_MALI_READ_ONLY   1u              /* the GPU may not write it */
 #define HAKIOS_MALI_CODE        2u              /* shaders: the GPU runs it and may not write it; never across a 16 MB line */
+#define HAKIOS_MALI_SHARED      4u              /* (the kernel's to say) the GPU asks the processors' caches first */
 
 struct hakios_mali_pass {
 	uint64_t chain[HAKIOS_MALI_CHAINS];     /* the first job's address, 0: none */
@@ -35,8 +36,9 @@ struct hakios_mali_pass {
 };
 
 /*
- * The service's requests: a structure in and the same one back, but for HAKIOS_MALI_OPEN (only back). The GPU does not
- * see what is in a processor's cache. New buffers are write-combined and need no care. A program's own memory
+ * The service's requests: a structure in and the same one back, but for HAKIOS_MALI_OPEN (only back). With
+ * HAKIOS_MALI_COHERENT in what that says, the GPU looks into the processors' caches by itself: every buffer is cached and
+ * none needs care. Without it, it does not: new buffers are write-combined and need no care. A program's own memory
  * (HAKIOS_MALI_OWN) is cached: the program cleans what it wrote before a pass and what the GPU wrote after one, with DC
  * CIVAC, which programs may use. Surfaces are taken care of by the service, for the passes that name them.
  */
@@ -48,9 +50,10 @@ enum {
 	HAKIOS_MALI_WAIT,                       /* struct hakios_mali_wait */
 };
 
+#define HAKIOS_MALI_COHERENT    1u
 struct hakios_mali_open {
 	struct hakios_mali_info info;
-	uint32_t reserved;
+	uint32_t flags;                         /* HAKIOS_MALI_COHERENT */
 	uint64_t shown;                         /* where the program finds its struct hakios_mali_shown, to read */
 };
 
@@ -106,6 +109,7 @@ extern void HakiosMaliStart(void);              /* (BoardMali.cpp) called once t
 extern bool HakiosMaliDrawn(uint32_t ticket, uint64_t milliseconds);    /* (the same) a surface's `drawn`: is it over? */
 
 bool hakios_mali_info(struct hakios_mali_info *info);   /* false: no GPU in this run, or no more */
+bool hakios_mali_coherent(void);                /* it sees the processors' caches, in memory mapped HAKIOS_MALI_SHARED */
 
 /* first: its passes go before every other program's (the window server) */
 struct mali_space *hakios_mali_space_new(int pid, const char *name, bool first, volatile struct hakios_mali_shown *shown);

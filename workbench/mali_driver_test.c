@@ -37,6 +37,10 @@ static uint32_t regs[GPU_SIZE / 4], pmu_regs[PMU_SIZE / 4], top_regs[0x400], g3d
 static bool powered, settled, dead_chip, deaf;  /* dead_chip: no reset works; deaf: a stop is not heeded */
 static unsigned resets, smcs, settles, domain_cycles, stops;
 static uint32_t ready_now[3], moving[3];
+/* the processors' caches: not seen; seen; said to be, but the GPU finds what is in memory (nothing); a read of them never ends */
+static enum { BLIND, SEES, LIES, HANGS } sight;
+static uint32_t bus_says;               /* the bus's own register for it */
+static bool through_caches;             /* what walk() found last is mapped as shared */
 static int moving_looks, reset_looks = -1, clean_looks = -1;
 
 #define KNOWN                   512
@@ -113,6 +117,8 @@ chip_reset(void)
 	REG(PRESENT(TILER)) = REG(PRESENT(L2)) = 1;
 	REG(GPU_AS_PRESENT) = 0xff;
 	REG(GPU_LATEST_FLUSH_ID) = 5;
+	REG(GPU_COHERENCY_ENABLE) = 31;
+	bus_says = 0;
 }
 
 /* what the GPU finds at an address, by the driver's own tables; NULL: nothing, or not for writing */
@@ -146,7 +152,9 @@ walk(unsigned n, uint64_t va, bool write)
 	if (entry == 0 || (write && (entry & PTE_READ_ONLY))) {
 		return NULL;
 	}
-	CHECK((entry & 0xfff & ~PTE_READ_ONLY) == (0x43 | 3 << 8 | 3 << 10), "a page's entry: %#llx", (unsigned long long)entry);
+	through_caches = (entry & 3 << 8) == 2 << 8;
+	CHECK((entry & 0xfff & ~PTE_READ_ONLY) == (0x43 | (through_caches ? 2 : 3) << 8 | 3 << 10), "a page's entry: %#llx", (unsigned long long)entry);
+	CHECK(!through_caches || (sight != BLIND && REG(GPU_COHERENCY_ENABLE) == 0), "shared with the processors, and it is not set up for that");
 	return (char *)table + (va & 4095);
 }
 
@@ -213,6 +221,9 @@ slot_run(unsigned n)
 		uint32_t *job = walk(space, at, false);
 		uint64_t *to;
 
+		if (job != NULL && through_caches && sight != SEES) {
+			return sight == LIES ? 0x58 : 0;
+		}
 		if (job == NULL) {
 			to = NULL;
 		} else if ((job[4] >> 1 & 0x7f) == 2) {
@@ -291,7 +302,7 @@ hakios_test_rd(vm_offset_t address)
 		if (clean_looks > 0 && --clean_looks == 0) {
 			REG(GPU_INT_RAWSTAT) |= GPU_IRQ_CLEANED;
 		}
-		value = REG(r);
+		value = r == GPU_COHERENCY_FEATURES ? sight != BLIND ? bus_says & 1 : 0 : REG(r);
 		for (unsigned i = 0; i < 3; i++) {
 			value = r == READY(i * 16) ? ready_now[i] : r == POWER_MOVING(i * 16) ? moving[i] : value;
 		}
@@ -337,6 +348,7 @@ gpu_write(uint32_t r, uint32_t value)
 		REG(JOB_INT_STATE) = state;
 		return;
 	}
+	CHECK(r != GPU_COHERENCY_ENABLE || !ready_now[L2 / 16], "how it shares is said before its cache has power");
 	REG(r) = value;
 	if (r == GPU_COMMAND) {
 		reset_looks = value == GPU_SOFT_RESET || value == GPU_HARD_RESET ? NOT_YET : reset_looks;
@@ -425,6 +437,9 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		}
 	} else if (address >= CMU_TOP && address < CMU_TOP + 0x1000) {
 		top_regs[(address - CMU_TOP) / 4] = value;
+	} else if (address >= SYSREG_G3D && address < SYSREG_G3D + 0x1000) {
+		CHECK(powered && address - SYSREG_G3D == SYSREG_COHERENCY, "the bus's %#x", (unsigned)(address - SYSREG_G3D));
+		bus_says = value;
 	} else {
 		g3d_regs[(address - CMU_G3D) / 4] = value;
 	}
@@ -569,6 +584,63 @@ comes_up(void)
 	CHECK(REG(GPU_SHADER_CONFIG) == 1u << 29 && REG(GPU_JM_CONFIG) == 0xf0000, "its settings");
 	CHECK(REG(AS(0, AS_MEMATTR)) == 0x8d8d8d8d && REG(AS(0, AS_TRANSCFG)) == 0x420001c6, "how it reads memory: %#x",
 	    REG(AS(0, AS_TRANSCFG)));
+}
+
+/* the GPU sees the processors' caches: tried once, and every program's memory may be mapped for it, after a power cut too */
+static void
+sees_the_caches(void)
+{
+	struct mali_space *s;
+	uint64_t address;
+	static uint64_t page[PAGE_SIZE / 8] __attribute__((aligned(PAGE_SIZE)));
+	static volatile struct hakios_mali_shown shown;
+	struct hakios_mali_pass pass = { 0 };
+
+	sight = SEES;
+	bring("mali=1 mali_idle_ms=3");
+	CHECK(hakios_mali_coherent() && logged("64 of 64 values right, 64 lines kept: the GPU sees them"), "%s", log_text);
+	CHECK(domain_cycles == 1 && REG(GPU_COHERENCY_ENABLE) == 0 && bus_says == 3, "set up once: power %u", domain_cycles);
+	s = hakios_mali_space_new(7, "seer", false, &shown);
+	address = hakios_mali_address(s, PAGE_SIZE, 0);
+	CHECK(hakios_mali_map(s, address, (uint64_t)page, PAGE_SIZE, HAKIOS_MALI_SHARED), "mapped");
+	hakios_mali_mapped(s, address, PAGE_SIZE);
+	SOON(!powered, "it sleeps");
+	((uint32_t *)page)[4] = 2u << 1 | 1u << 16;
+	page[4] = address + 0x100;
+	page[6] = 77;
+	pass.chain[HAKIOS_MALI_VERTEX] = address;
+	CHECK(hakios_mali_wait(s, hakios_mali_submit(s, &pass, NULL, 0, NULL, 0, 0), 1000000) == HAKIOS_MALI_DONE && page[32] == 77,
+	    "a job in shared memory after a power cut");
+	hakios_mali_space_end(s);
+	hakios_mali_space_free(s);
+}
+
+/* it says it can, and what it finds is not what is in the caches: from its reset on as one that cannot, and it works */
+static void
+says_it_sees(void)
+{
+	sight = LIES;
+	bring(ALWAYS_ON);
+	CHECK(!hakios_mali_coherent() && logged("0 of 64 values right") && logged("NOT seen by the GPU"), "%s", log_text);
+	CHECK(domain_cycles == 2 && REG(GPU_COHERENCY_ENABLE) == 31, "power %u", domain_cycles);
+	CHECK(first_try(), "and it works: %s", log_text);
+}
+
+static void
+hangs_on_the_caches(void)
+{
+	sight = HANGS;
+	bring(ALWAYS_ON);
+	CHECK(!hakios_mali_coherent() && logged("NOT DONE"), "%s", log_text);
+	CHECK(first_try(), "and it works: %s", log_text);
+}
+
+static void
+caches_left_alone(void)
+{
+	sight = SEES;
+	bring(ALWAYS_ON " mali_coherent=0");
+	CHECK(!hakios_mali_coherent() && domain_cycles == 1 && REG(GPU_COHERENCY_ENABLE) == 31 && logged("left alone"), "%s", log_text);
 }
 
 static void
@@ -1238,7 +1310,8 @@ static const struct { const char *name; void (*run)(void); } scenarios[] = {
 	{ "job_hangs", job_hangs }, { "stop_not_heeded", stop_not_heeded }, { "chip_gone", chip_gone },
 	{ "many_programs", many_programs }, { "turns", turns }, { "power_goes_and_comes", power_goes_and_comes },
 	{ "memory", memory }, { "remapped", remapped }, { "full", full }, { "program_ends", program_ends }, { "run_ends", run_ends },
-	{ "no_answer", no_answer }, { "stress", stress },
+	{ "no_answer", no_answer }, { "stress", stress }, { "sees_the_caches", sees_the_caches }, { "says_it_sees", says_it_sees },
+	{ "hangs_on_the_caches", hangs_on_the_caches }, { "caches_left_alone", caches_left_alone },
 };
 
 int
