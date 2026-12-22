@@ -247,6 +247,9 @@ mm_compile_builtin(struct mm_device *dev, enum mm_builtin_shader which, const st
    case MM_FS_SOLID:
       nir = build_fs_solid(options, solid);
       break;
+   case MM_FS_NOTHING:
+      nir = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, options, "mm_fs_nothing").shader;
+      break;
    default:
       mm_set_error("mali-metal: no builtin shader %d", (int)which);
       return false;

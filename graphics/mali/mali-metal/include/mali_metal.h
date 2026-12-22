@@ -402,7 +402,8 @@ void mm_sampler_destroy(struct mm_sampler *);
 
 /* Shaders: M0 builds its two test programs with nir_builder (src/shaders.c); M0.5 brings AIR -> NIR. */
 /* MM_FS_CONVERT (G1): a held format's conversion, its key in mm_pipeline_desc.conv (src/conv.h) */
-enum mm_builtin_shader { MM_VS_POS_UV = 1, MM_FS_TEXTURED = 2, MM_FS_SOLID = 3, MM_FS_CONVERT = 4 };
+/* MM_FS_NOTHING: a pipeline without a fragment function: no colour, the depth and stencil of the primitives alone */
+enum mm_builtin_shader { MM_VS_POS_UV = 1, MM_FS_TEXTURED = 2, MM_FS_SOLID = 3, MM_FS_CONVERT = 4, MM_FS_NOTHING = 5 };
 
 struct mm_vertex_attribute {
    uint32_t format; /* MTLVertexFormat: 29 float2, 30 float3, 31 float4 */

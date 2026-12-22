@@ -177,6 +177,20 @@ mm_test_d32s8(void)
    rpd->depth_format = 253;
    rpd->stencil_format = 260;
    CHECK(vs && fs && !mmd_render_pipeline_new(dev, rpd), "a pipeline whose depth is Stencil8 stays refused");
+   /* no fragment function: a pipeline all the same, whose fragments have no colour (RenderBox's path_edges) */
+   rpd->depth_format = rpd->stencil_format = 260;
+   rpd->fragment = NULL;
+   CHECK(vs && !mmd_render_pipeline_new(dev, rpd) && strstr(mmd_last_error(), "rasterizes nothing"),
+         "no fragment function and rasterization off is refused by name: %s", mmd_last_error());
+   rpd->rasterization = 1;
+   NmbRenderPipeline *edges = vs ? mmd_render_pipeline_new(dev, rpd) : NULL;
+   CHECK(edges, "a pipeline without a fragment function: %s", mmd_last_error());
+   rpd->colors[0].format = 0;
+   NmbRenderPipeline *edges_only = vs ? mmd_render_pipeline_new(dev, rpd) : NULL;
+   CHECK(edges_only, "... and without a colour attachment: %s", mmd_last_error());
+   rpd->vertex = NULL;
+   CHECK(!mmd_render_pipeline_new(dev, rpd) && strstr(mmd_last_error(), "without a vertex function"),
+         "no vertex function is refused by name: %s", mmd_last_error());
    struct NmbDepthStencilDescriptor dsd = {
       .compare = 1, .write = 1,
       .front = {.compare = 7, .pass = 2, .read_mask = 0xff, .write_mask = 0xff},
@@ -223,6 +237,25 @@ mm_test_d32s8(void)
       cb = zs_pass(q, rp260, target, d32, s8, vbo, ds, ubo, tex, smp);
       CHECK(cb, "the 260 pipeline in a Depth32Float + Stencil8 pass");
       mmd_command_buffer_release(cb);
+      /* the pipeline without a fragment function: its draw is decoded whole, its fragments write depth and stencil and
+       * leave the colour attachment alone (one that draws colour, before it, is the twin) */
+      for (unsigned k = 0; k < 2 && edges; k++) {
+         cb = zs_pass(q, k ? edges : rp260, target, zs, zs, vbo, ds, ubo, tex, smp);
+         CHECK(cb, "a draw %s a fragment function", k ? "without" : "with");
+         if (!cb)
+            continue;
+         char *text = NULL;
+         CHECK(mm_test_decode(f, f->submits[(f->nr_submits - 1) % MM_FAKE_MAX_SUBMITS].vtc_jc, &text), "pandecode:\n%s",
+               text ? text : "(none)");
+         const char *enable = text ? strstr(text, "Color Mask: ") : NULL;
+         CHECK(text && enable && (atoi(enable + 12) != 0) == (k == 0), "colour is written only by a fragment function (%u):\n%s", k,
+               text ? text : "(none)");
+         free(text);
+         struct zsig z = {0};
+         CHECK(zsig_read(f, f->submits[(f->nr_submits - 1) % MM_FAKE_MAX_SUBMITS].frag_jc, &z) && zsig_check(&z) == 0,
+               "its depth and stencil are written");
+         mmd_command_buffer_release(cb);
+      }
       /* a 260 texture as a colour attachment, or as the stencil only of a pass whose depth is another texture */
       NmbCommandBuffer *cb3 = mmd_command_buffer_new(q);
       struct NmbRenderPassDescriptor *pass = calloc(1, sizeof(*pass));
@@ -244,6 +277,8 @@ mm_test_d32s8(void)
    mmd_queue_release(q);
    mmd_depth_stencil_release(ds);
    mmd_render_pipeline_release(rp260);
+   mmd_render_pipeline_release(edges);
+   mmd_render_pipeline_release(edges_only);
    mmd_render_pipeline_release(rp2);
    mmd_function_release(vs);
    mmd_function_release(fs);
