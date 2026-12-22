@@ -151,8 +151,20 @@ static NSError *not_here(NSString *what)
 {
 	return [self newDynamicLibrary:nil error:error];
 }
-/* (nil: the caller, -[_MTLDevice newArgumentEncoderWithArguments:structType:], then returns no encoder) */
+/*
+ * Metal's own -newArgumentEncoderWithArguments:structType: asks for a layout, then for an encoder of it. No layout, no
+ * encoder: nil to who asked. (Without the second, nobody answered -newIndirectArgumentEncoderWithLayout: and the weather's
+ * wallpaper, whose particles are VFX, ended by it 24 times in the first minute.)
+ */
 - (id)newIndirectArgumentBufferLayoutWithStructType:(id)type
+{
+	return nil;
+}
+- (id)newArgumentEncoderWithLayout:(id)layout
+{
+	return nil;
+}
+- (id)newIndirectArgumentEncoderWithLayout:(id)layout
 {
 	return nil;
 }
