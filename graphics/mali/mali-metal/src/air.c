@@ -80,6 +80,7 @@ struct mm_air_function {
    const void *bitcode;
    size_t size;
    const char *entry;
+   const char *link_name; /* what a shader calls it by, linked (mm_air_function_set_link_name) */
    mesa_shader_stage stage;
    struct air_shader_info info; /* the interface: stage, varyings, attributes, resources */
    struct air_constant_value *constants;
@@ -911,6 +912,12 @@ mm_air_function_destroy(struct mm_air_function *f)
       ralloc_free(f->ctx);
 }
 
+void
+mm_air_function_set_link_name(struct mm_air_function *f, const char *name)
+{
+   f->link_name = name && *name && strcmp(name, f->entry) ? ralloc_strdup(f->ctx, name) : NULL;
+}
+
 const char *
 mm_air_function_name(const struct mm_air_function *f)
 {
@@ -1662,8 +1669,11 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
    /* the linked functions, by name and body: a call of one is its body, inlined */
    for (unsigned i = 0; i < num_linked; i++) {
       _mesa_blake3_update(&b, "linked", 6);
-      _mesa_blake3_update(&b, linked[i]->entry, strlen(linked[i]->entry) + 1);
+      const char *as = linked[i]->link_name ? linked[i]->link_name : linked[i]->entry;
+      _mesa_blake3_update(&b, as, strlen(as) + 1);
       _mesa_blake3_update(&b, linked[i]->bitcode, linked[i]->size);
+      if (linked[i]->specialized)
+         _mesa_blake3_update(&b, linked[i]->fc_hash, sizeof(linked[i]->fc_hash));
    }
    if (stage == MESA_SHADER_FRAGMENT) {
       /* the targets' formats: a framebuffer fetch converts from them in the binary */
@@ -1726,7 +1736,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
       struct air_stitch_function *lf = num_linked ? rzalloc_array(ctx, struct air_stitch_function, num_linked) : NULL;
       for (unsigned i = 0; i < num_linked; i++)
          lf[i] = (struct air_stitch_function){.name = linked[i]->entry, .bitcode = linked[i]->bitcode,
-                                              .size = linked[i]->size};
+                                              .size = linked[i]->size, .as = linked[i]->link_name,
+                                              .fc_values = linked[i]->fc_values,
+                                              .num_fc_values = linked[i]->num_fc_values};
       opts.linked_functions = lf;
       opts.num_linked_functions = num_linked;
       struct air_shader_info info;

@@ -719,6 +719,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 @property(nonatomic,copy) NSString *name;
 @property(nonatomic) MTLFunctionOptions options;
 @property(nonatomic) MTLFunctionType functionType;
+@property(nonatomic,copy) NSString *linkedAs;   // "ORIGINAL->SPECIALIZED" where it was given a name of its own (the journal's)
 @property(nonatomic) std::string constantsText;   // name:type:hex of each constant value it was specialized with (the journal's)
 - (void)computeBitCodeHashWithLibrary:(const uint8_t *)libHash
                          originalName:(const char *)origName
@@ -865,6 +866,7 @@ static std::string quartzCoreCallers();
  }
  NBFunction *function=[NBFunction new];function.handle=handle;function.name=specializedName.length?specializedName:name;function.options=options;
  function.functionType=(MTLFunctionType)nmb_function_type(handle);function.constantsText=text;
+ if(specializedName.length)function.linkedAs=[NSString stringWithFormat:@"%@->%@",name,specializedName];
  [function computeBitCodeHashWithLibrary:_libraryHash originalName:name.UTF8String specializedName:sname constants:constants.data() count:constants.size()];
  if(error)*error=nil;return (id<MTLFunction>)function;
 }
@@ -2095,6 +2097,12 @@ static void journalRenderPipeline(MTLRenderPipelineDescriptor *d,uint64_t began,
  NBFunction *ff=[(id)d.fragmentFunction isKindOfClass:[NBFunction class]]?(NBFunction *)d.fragmentFunction:nil;
  line+=" | v ";line+=vf?vf.name.UTF8String:"-";line+=" ";line+=vf?vf.constantsText:"";
  line+=" | f ";line+=ff?ff.name.UTF8String:"-";line+=" ";line+=ff?ff.constantsText:"";
+ for(MTLLinkedFunctions *linked in @[d.vertexLinkedFunctions?:(id)NSNull.null,d.fragmentLinkedFunctions?:(id)NSNull.null]) {
+  if(![linked isKindOfClass:[MTLLinkedFunctions class]])continue;
+  for(NSArray *list in @[linked.functions?:@[],linked.privateFunctions?:@[]])for(NBFunction *fn in list)if([fn isKindOfClass:[NBFunction class]]) {
+   line+=linked==d.vertexLinkedFunctions?" | m ":" | l ";line+=(fn.linkedAs?:fn.name).UTF8String;line+=" ";line+=fn.constantsText;
+  }
+ }
  if(refused){line+=" | refused ";line+=refused;}
  line+=" | ";line+=quartzCoreCallers();
  for(char &c:line)if(c=='\n')c=' ';

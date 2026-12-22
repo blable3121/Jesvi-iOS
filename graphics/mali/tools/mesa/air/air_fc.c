@@ -245,6 +245,24 @@ air_fc_resolve(struct air_ctx *c)
 }
 
 bool
+air_fc_resolve_linked(struct air_ctx *c, const struct air_module *m, const struct air_stitch_function *f,
+                      struct air_fc_resolved **out, unsigned *num)
+{
+   const struct air_to_nir_options o = {
+      .fc_values = f->fc_values,
+      .num_fc_values = f->num_fc_values,
+      .require_function_constants = true,
+   };
+   char err[256] = {0};
+   *num = parse_module_fcs(c->mem_ctx, m, out);
+   if (!resolve_fc_values(c->mem_ctx, *out, *num, &o, err, sizeof(err))) {
+      air_error(c, "%s (the linked function %s)", err, f->name);
+      return false;
+   }
+   return true;
+}
+
+bool
 air_fc_is_defined(const struct air_ctx *c, unsigned index)
 {
    for (unsigned i = 0; i < c->num_fc_resolved; i++) {

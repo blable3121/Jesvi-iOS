@@ -503,10 +503,17 @@ struct air_stitch_graph {
  * stitched shader is built out of several bitcode blobs, which is why this
  * exists at all.
  */
+struct air_function_constant_value;
 struct air_stitch_function {
    const char *name;
    const void *bitcode;
    size_t size;
+   /* A linked function's (linked_functions, below): the name the shader calls it by where that is not its own
+    * (MTLFunctionDescriptor.specializedName: RenderBox links clampToEdges_v1 as custom_fn), or NULL; and the
+    * function constants it was specialized with, which are its own and not the shader's. */
+   const char *as;
+   const struct air_function_constant_value *fc_values;
+   unsigned num_fc_values;
 };
 
 /* A graph written as text, and the functions it names, for the tools that have

@@ -55,6 +55,11 @@ enum air_ptr_class {
     * on (air_to_nir.c, slot_at_zero).
     */
    AIR_PTR_SLOT,
+
+   /* A FUNCTION as a value: `ptr @custom_fn.MTL_VISIBLE_FN_REF` handed to a function of the module, which calls its
+    * argument (RenderBox's sample_custom). .function is the function's own AIR value; a call through the pointer is
+    * a call of it, and there is nothing else to do with one. */
+   AIR_PTR_FUNCTION,
 };
 
 struct air_ptr {
@@ -63,6 +68,7 @@ struct air_ptr {
    bool is_image;                    /* a texture the shader writes: an image, not a view */
    nir_def *offset;                  /* bytes, 32-bit; NULL means zero */
    const struct air_type *pointee;   /* for sizes, and for loads without a type */
+   const struct air_value *function; /* AIR_PTR_FUNCTION */
 };
 
 enum air_val_kind {
@@ -257,6 +263,8 @@ struct air_ctx {
       struct air_module *m;
       const struct air_function *f;
       struct air_global_plan *plan;
+      struct air_fc_resolved *fc; /* its own function constants */
+      unsigned num_fc;
    } *linked;
    unsigned num_linked;
    /* A call of a visible function the pipeline did not link (RenderBox's custom_blend.MTL_VISIBLE_FN_REF with
@@ -361,6 +369,9 @@ struct air_ptr air_ptr_add(struct air_ctx *c, struct air_ptr ptr, nir_def *bytes
 
 /* air_fc.c: function constant resolution, lookup, and folding */
 bool air_fc_resolve(struct air_ctx *c);
+/* the function constants of another module than the shader's (a linked function's), with its values */
+bool air_fc_resolve_linked(struct air_ctx *c, const struct air_module *m, const struct air_stitch_function *f,
+                           struct air_fc_resolved **out, unsigned *num);
 bool air_fc_is_defined(const struct air_ctx *c, unsigned index);
 nir_def *air_fc_load(struct air_ctx *c, struct air_ptr ptr, unsigned comps,
                      unsigned bits, bool as_bool);

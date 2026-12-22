@@ -4229,12 +4229,14 @@ NmbFunction *
 mmd_function_new_with_descriptor(NmbLibrary *l, const char *name, const char *specialized_name, uint64_t options,
                                  const struct NmbConstant *constants, uint32_t count, bool has_constants)
 {
-   (void)specialized_name;
    if (options & ~1ull) { /* MTLFunctionOptionCompileToBinary: compiled at pipeline creation anyway */
       MMD_REFUSE("mali-metal: not supported: function options 0x%llx", (unsigned long long)options);
       return NULL;
    }
-   return has_constants ? mmd_function_new_specialized(l, name, constants, count) : mmd_function_new(l, name);
+   NmbFunction *f = has_constants ? mmd_function_new_specialized(l, name, constants, count) : mmd_function_new(l, name);
+   if (f && f->air && specialized_name)
+      mm_air_function_set_link_name(f->air, specialized_name);
+   return f;
 }
 
 void

@@ -627,6 +627,11 @@ air_get(struct air_ctx *c, const struct air_value *v)
    struct hash_entry *e = _mesa_hash_table_search(c->values, v);
    if (e)
       return e->data;
+   if (v->kind == AIR_VALUE_FUNCTION) {
+      struct air_val *fn = air_val_ptr(c, (struct air_ptr){.class = AIR_PTR_FUNCTION, .function = v});
+      air_set(c, v, fn);
+      return fn;
+   }
    const struct air_constant *k = air_value_as_constant(v);
    if (k) {
       /* A constant is built once and then reused from wherever it is asked
@@ -1061,7 +1066,8 @@ air_store_ptr(struct air_ctx *c, struct air_ptr ptr, nir_def *value, unsigned al
                           "pointer");
    default:
       return air_error(c, "instruction: a store through a %s pointer",
-                       ptr.class == AIR_PTR_NONE ? "null" : "texture or sampler");
+                       ptr.class == AIR_PTR_NONE ? "null" : ptr.class == AIR_PTR_FUNCTION ? "function" :
+                       "texture or sampler");
    }
 }
 
@@ -4071,6 +4077,14 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
    }
    case AIR_OP_CALL: {
       const struct air_value *callee = in->operands[0];
+      if (callee->kind != AIR_VALUE_FUNCTION) {
+         /* a function handed to this one as an argument is known at each call site, for which this was translated */
+         const struct air_val *to = air_get(c, callee);
+         if (!to)
+            return false;
+         if (to->kind == AIR_VAL_PTR && to->ptr.class == AIR_PTR_FUNCTION)
+            callee = to->ptr.function;
+      }
       if (callee->kind != AIR_VALUE_FUNCTION || !callee->name)
          return air_error(c, "instruction: a call through a pointer");
       return air_translate_call(c, in, callee->name);
@@ -5116,7 +5130,8 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
    const struct air_stitch_function *src = NULL;
    for (unsigned i = 0; i < num; i++) {
       const struct air_stitch_function *k = &c->options->linked_functions[i];
-      if (k->name && strlen(k->name) == base && !strncmp(k->name, name, base)) {
+      const char *as = k->as ? k->as : k->name;
+      if (as && strlen(as) == base && !strncmp(as, name, base)) {
          src = k;
          break;
       }
@@ -5130,7 +5145,7 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
       return true;
    }
 
-   struct air_linked_module lm = {.name = src->name};
+   struct air_linked_module lm = {.name = src->as ? src->as : src->name};
    const char *why = NULL;
    lm.m = air_module_read(c->mem_ctx, src->bitcode, src->size, &why);
    if (!lm.m)
@@ -5140,12 +5155,10 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
    if (!lm.f || !lm.f->base.name || strcmp(lm.f->base.name, src->name))
       return air_error(c, "intrinsic: the linked function %s is not the air.visible function of its module",
                        src->name);
-   /* Its function constants are its own MTLFunctionConstantValues, which the plan below would read as the
-    * shader's: refused until a linked function is specialised on its own. */
-   for (unsigned i = 0; i < lm.m->num_globals; i++) {
-      if (lm.m->globals[i]->externally_initialized)
-         return air_error(c, "intrinsic: the linked function %s declares function constants", src->name);
-   }
+   /* Its function constants are its own MTLFunctionConstantValues, not the shader's: the plan below and its body are
+    * read with these in the shader's place. */
+   if (!air_fc_resolve_linked(c, lm.m, src, &lm.fc, &lm.num_fc))
+      return false;
    /* An initializer would have to run before the first call on every path, not at whichever call is translated
     * first: refused, as nothing seen yet has one. */
    for (unsigned i = 0; i < lm.m->num_functions; i++) {
@@ -5156,12 +5169,18 @@ linked_function(struct air_ctx *c, const char *name, const struct air_linked_mod
 
    const struct air_module *saved_m = c->m;
    struct air_global_plan *saved_plan = c->global_plan;
+   struct air_fc_resolved *saved_fc = c->fc_resolved;
+   const unsigned saved_num_fc = c->num_fc_resolved;
    c->m = lm.m;
    c->global_plan = NULL;
+   c->fc_resolved = lm.fc;
+   c->num_fc_resolved = lm.num_fc;
    plan_globals(c);
    lm.plan = c->global_plan;
    c->m = saved_m;
    c->global_plan = saved_plan;
+   c->fc_resolved = saved_fc;
+   c->num_fc_resolved = saved_num_fc;
    if (c->error[0])
       return false;
 
@@ -5240,13 +5259,19 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
     * decided, and the functions it calls are its module's */
    const struct air_module *saved_m = c->m;
    struct air_global_plan *saved_plan = c->global_plan;
+   struct air_fc_resolved *saved_fc = c->fc_resolved;
+   const unsigned saved_num_fc = c->num_fc_resolved;
    if (lm) {
       c->m = lm->m;
       c->global_plan = lm->plan;
+      c->fc_resolved = lm->fc;
+      c->num_fc_resolved = lm->num_fc;
    }
    nir_function *fn = translate_callee(c, f, argv, is_param, &ret_ptrs);
    c->m = saved_m;
    c->global_plan = saved_plan;
+   c->fc_resolved = saved_fc;
+   c->num_fc_resolved = saved_num_fc;
    if (!fn)
       return false;   /* translate_callee has said why */
 

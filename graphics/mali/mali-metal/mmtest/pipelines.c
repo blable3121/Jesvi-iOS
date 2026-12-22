@@ -184,6 +184,9 @@ parse_function(char *seg, struct fn_spec *fs)
 struct r_line {
    struct NmbRenderPipelineDescriptor d;
    struct fn_spec v, f;
+   struct fn_spec linked[4]; /* the functions linked with a stage ("| l NAME->AS constants", a vertex function's "| m") */
+   bool vertex_linked[4];
+   unsigned nr_linked;
    int journal_ok;
    char label[96];
 };
@@ -240,6 +243,15 @@ parse_r(char *line, struct r_line *r)
          r->d.layouts[v[2]] = (struct NmbVertexLayout){v[3], v[4], v[5]};
          r->d.vertex_inputs = 1;
       }
+   }
+   for (unsigned i = 3; i < n; i++) {
+      if ((segs[i][0] != 'l' && segs[i][0] != 'm') || segs[i][1] != ' ')
+         continue;
+      if (r->nr_linked == 4)
+         return false;
+      r->vertex_linked[r->nr_linked] = segs[i][0] == 'm';
+      if (!parse_function(segs[i] + 2, &r->linked[r->nr_linked++]))
+         return false;
    }
    return parse_function(segs[1] + 2, &r->v) && parse_function(segs[2] + 2, &r->f);
 }
@@ -430,7 +442,15 @@ make_function(const struct fn_spec *fs)
 {
    if (!strcmp(fs->name, "-"))
       return NULL;
-   const char *name = base_name(fs->name);
+   /* a linked function's "NAME->AS": AS is what the shaders call it by, and one AS stands for many functions */
+   char own[sizeof(fs->name)];
+   snprintf(own, sizeof(own), "%s", fs->name);
+   char *as = strstr(own, "->");
+   if (as) {
+      *as = 0;
+      as += 2;
+   }
+   const char *name = as ? own : base_name(fs->name);
    NmbLibrary *lib = libs[0].lib; /* none has it: the first library's refusal says so */
    for (unsigned i = 0; i < nr_libs; i++) {
       if (library_has(&libs[i], name)) {
@@ -439,7 +459,7 @@ make_function(const struct fn_spec *fs)
          break;
       }
    }
-   return fs->count ? mmd_function_new_specialized(lib, name, fs->c, fs->count) : mmd_function_new(lib, name);
+   return mmd_function_new_with_descriptor(lib, name, as, 0, fs->c, fs->count, fs->count != 0);
 }
 
 /* ---- texture shapes (the console's "native-metal: texture" lines) ---------------------------------------------- */
@@ -1114,7 +1134,22 @@ replay_journal(NmbDevice *dev, char *text)
       NmbFunction *ff = vf || !strcmp(r->v.name, "-") ? make_function(&r->f) : NULL;
       r->d.vertex = vf;
       r->d.fragment = ff;
+      NmbFunction *linked[4], *of_vertex[4], *of_fragment[4];
+      uint32_t nv = 0, nf = 0;
+      for (unsigned i = 0; i < r->nr_linked; i++) {
+         linked[i] = make_function(&r->linked[i]);
+         if (linked[i] && r->vertex_linked[i])
+            of_vertex[nv++] = linked[i];
+         else if (linked[i])
+            of_fragment[nf++] = linked[i];
+      }
+      r->d.vertex_linked = (struct NmbLinkedFunctions){.functions = of_vertex, .function_count = nv};
+      r->d.fragment_linked = (struct NmbLinkedFunctions){.functions = of_fragment, .function_count = nf};
       NmbRenderPipeline *rp = vf ? mmd_render_pipeline_new(dev, &r->d) : NULL;
+      for (unsigned i = 0; i < r->nr_linked; i++) /* the pipeline has their code */
+         mmd_function_release(linked[i]);
+      memset(&r->d.vertex_linked, 0, sizeof(r->d.vertex_linked));
+      memset(&r->d.fragment_linked, 0, sizeof(r->d.fragment_linked));
       const double ms = now_ms() - t0;
       total += ms;
       longest = ms > longest ? ms : longest;

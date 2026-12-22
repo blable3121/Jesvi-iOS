@@ -431,6 +431,8 @@ struct mm_function_constant {
    uint32_t type;
    uint8_t bytes[32];
 };
+/* the name shaders call a visible function by when it is linked (MTLFunctionDescriptor.specializedName); its own without */
+void mm_air_function_set_link_name(struct mm_air_function *, const char *name);
 struct mm_air_function *mm_air_function_specialize(const struct mm_air_library *, const char *name,
                                                    const struct mm_function_constant *, unsigned count);
 /* How many function constants the function declares (the tests). */
