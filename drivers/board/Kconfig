@@ -112,6 +112,12 @@ config QCOM_BUTTONS
 	help
 	  The keys of the main PMIC's PON block and GPIOs, read through the SPMI arbiter (board/buttons.c, buttons=1).
 
+config EXYNOS_KEYS
+	bool "The power and volume keys of an Exynos 990"
+	default y
+	help
+	  Inputs of the SoC's always-on pin controller (board/exynos_keys.c, buttons=1).
+
 config QCOM_RTC
 	bool "The PMIC's real-time clock, read once at boot"
 	default y

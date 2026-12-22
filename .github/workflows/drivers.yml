@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           workbench/run.sh ufs_native_read_test ufs_whitelist_test ufs_driver_test loader_window_test loader_test \
-            gic_v3_irq_test psci_smp_test dwc3_driver_test 2>&1 | tee drivers.log
+            gic_v3_irq_test psci_smp_test dwc3_driver_test exynos_keys_test 2>&1 | tee drivers.log
       - name: What failed
         if: failure()
         run: bash tools/ci-say.sh loader.log drivers.log

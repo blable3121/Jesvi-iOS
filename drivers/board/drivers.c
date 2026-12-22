@@ -28,6 +28,7 @@
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
+extern void hakios_exynos_keys_init(void);
 extern void hakios_usb_init(void);              /* bsd/dev/board/dwc3.c */
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
@@ -101,6 +102,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_QCOM_BUTTONS) {
 		hakios_buttons_init();  /* boot-arg buttons=1: the power and volume keys */
+	}
+	if (CONFIG_EXYNOS_KEYS) {
+		hakios_exynos_keys_init();  /* ... and an Exynos phone's, which are pins of the SoC */
 	}
 	if (CONFIG_QCOM_RTC) {
 		hakios_rtc_init();  /* the PMIC's clock, read once for process 1: hw.rtc_seconds (rtc=0: not read) */
