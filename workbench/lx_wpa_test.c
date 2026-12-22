@@ -1,5 +1,5 @@
 /*
- * Host tests of the WPA2 handshake of the Wi-Fi driver's object (kernel/lx/src/lx_wpa.c), compiled as it is: the file is
+ * Host tests of the WPA2 handshake of the Wi-Fi driver's object (drivers/board/lx_wpa.c), compiled as it is: the file is
  * included whole, outside the kernel, where it needs nothing but <stdint.h> and <string.h>. The station's side is the
  * file's; the access point's is frames made beforehand with Python's hashlib and "cryptography" (below, with how they were
  * made), so that this needs nothing but a C compiler.
@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../kernel/lx/src/lx_wpa.c"
+#include "../drivers/board/lx_wpa.c"
 
 static int checks, failures;
 

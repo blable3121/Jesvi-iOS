@@ -471,8 +471,8 @@ F:	include/board/lx.h
 F:	include/board/net.h
 F:	include/board/sta.h
 F:	kernel/lx/src/lx_80211.c
-F:	kernel/lx/src/lx_wpa.c
-F:	kernel/lx/src/lx_wpa.h
+F:	drivers/board/lx_wpa.c
+F:	drivers/board/lx_wpa.h
 T:	workbench/wifi_driver_test.c
 T:	workbench/apple80211_test.c
 T:	workbench/station_test.c

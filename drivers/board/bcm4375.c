@@ -30,7 +30,9 @@
  * frames' buffers are cleaned and dropped by hand.
  *
  *   bcm=N      how far to go: 1 the port's clocks and pins are looked at, 2 the link, 3 which chip it is, 4 its firmware
- *              runs and answers, 5 (and wifi=1) all of it: the station Darwin's Wi-Fi side sees. 0: nothing is touched.
+ *              runs and answers, 5 the station Darwin's Wi-Fi side sees, after a word on what it can and a scan of its own.
+ *              0: nothing is touched.
+ *   wifi=1     all of it, without that word
  *   bcm_log=1  what the firmware writes to its own console, to the log
  */
 #include <kern/clock.h>
@@ -1136,7 +1138,7 @@ bcm4375_flow_close(void)
 }
 
 bool
-bcm4375_send(void *mbuf, size_t length)
+bcm4375_send(void *mbuf, const void *frame, size_t length)
 {
 	struct send *s;
 	uint8_t *buffer;
@@ -1153,7 +1155,10 @@ bcm4375_send(void *mbuf, size_t length)
 	}
 	n = send_free[send_free_count - 1];
 	buffer = frames + (size_t)(RECEIVE_BUFFERS + n) * FRAME_BUFFER;
-	if (mbuf_copydata((mbuf_t)mbuf, 0, length, buffer) != 0 || (s = ring_next(&flow)) == NULL) {
+	if (mbuf == NULL) {
+		memcpy(buffer, frame, length);
+	}
+	if ((mbuf != NULL && mbuf_copydata((mbuf_t)mbuf, 0, length, buffer) != 0) || (s = ring_next(&flow)) == NULL) {
 		dropped_frames++;
 		lck_mtx_unlock(&send_lock);
 		return false;
@@ -1170,6 +1175,14 @@ bcm4375_send(void *mbuf, size_t length)
 	ring_tell(&flow);
 	lck_mtx_unlock(&send_lock);
 	return true;
+}
+
+void
+bcm4375_send_wait(unsigned ms)
+{
+	for (unsigned waited = 0; waited < ms && running && flow_state == 2 && send_free_count != SEND_BUFFERS; waited++) {
+		sleep_ms(1);
+	}
 }
 
 /* ---- from nothing to a firmware that answers ---- */
@@ -1274,7 +1287,7 @@ static void
 start_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	if (chip_start() && stage >= 5) {
-		bcm_sta_start();
+		bcm_sta_start(stage == 5);
 	} else if (stage >= 2 && !running) {
 		exynos_pcie_stop();
 		power(false);
@@ -1291,7 +1304,7 @@ hakios_bcm4375_init(void)
 
 	(void)PE_parse_boot_argn("wifi", &on, sizeof(on));
 	if (!PE_parse_boot_argn("bcm", &wanted, sizeof(wanted)) && on != 0) {
-		wanted = 5;
+		wanted = 6;
 	}
 	if (wanted <= 0) {
 		return;

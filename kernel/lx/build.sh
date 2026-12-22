@@ -145,14 +145,16 @@ compile() {		# compile SOURCE OBJECT [FLAGS]: only when the object is older than
 	$CC $CFLAGS "$@" -MMD -MF "$obj.d" -c "$src" -o "$obj" 2> "$obj.err" || rm -f "$obj"
 }
 for f in $DRIVER; do compile src/ath11k/$f.c obj/ath11k_$f.o $DFLAGS & done
-for f in "$W"/src/*.c; do [ -f "$f" ] && compile "$f" obj/lx_$(basename "$f" .c).o $DFLAGS -I$W/src & done
+# (the handshake's arithmetic is the kernel's own file too, for a radio without this object: both have a copy, this one's unseen)
+OURS="$(echo "$W"/src/*.c) $ROOT/drivers/board/lx_wpa.c"
+for f in $OURS; do compile "$f" obj/lx_$(basename "$f" .c).o $DFLAGS -I$W/src -iquote "$ROOT/drivers/board" & done
 wait
 bad=
 for f in obj/*.err; do
 	[ -s "$f" ] && [ ! -f "${f%.err}" ] && { echo "--- $(basename "$f" .o.err)"; grep -m6 -A3 "error:" "$f"; bad=1; }
 done
 [ -z "$bad" ] || exit 1
-OBJECTS=$(for f in $DRIVER; do echo obj/ath11k_$f.o; done; for f in "$W"/src/*.c; do echo obj/lx_$(basename "$f" .c).o; done)
+OBJECTS=$(for f in $DRIVER; do echo obj/ath11k_$f.o; done; for f in $OURS; do echo obj/lx_$(basename "$f" .c).o; done)
 
 # --- tie it all into one object. What it then still wants is one of three things: a call of the
 # kernel's (board/lx.h; the QMI helpers; the handful of C library functions XNU has under the same

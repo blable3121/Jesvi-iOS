@@ -185,7 +185,7 @@ fi
 # plain C without the fake kernel, a scenario a process, on the host under the sanitizers and under qemu-aarch64 as the
 # drivers' tests are, with the maths library: the cameras' picture processor of Darwin's capture device
 # (components/camera/src/camera_isp.c) as libhakios-media builds it, and the WPA2 handshake of the Wi-Fi driver's object
-# (kernel/lx/src/lx_wpa.c), which needs nothing of the kernel's outside it
+# (drivers/board/lx_wpa.c), which needs nothing of the kernel's outside it
 for test in camera_isp_test lx_wpa_test; do
 	echo "== $test (host${SANITIZE[0]:+, sanitizers})"
 	if "$CC" -std=gnu11 -Wall -Wextra -Werror -O2 -pthread "${SANITIZE[@]}" "$HERE/$test.c" -o "$WORK/$test" -lm; then

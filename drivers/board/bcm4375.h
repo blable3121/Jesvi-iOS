@@ -22,13 +22,15 @@
 #define WLC_DOWN                3
 #define WLC_SET_INFRA           20
 #define WLC_SET_AUTH            22
+#define WLC_GET_RATE            12
 #define WLC_GET_BSSID           23
 #define WLC_SET_SSID            26
 #define WLC_SET_KEY             45
 #define WLC_DISASSOC            52
-#define WLC_SET_SCAN_PASSIVE    185
 #define WLC_SET_PM              86
+#define WLC_GET_RSSI            127
 #define WLC_SET_WSEC            134
+#define WLC_GET_PHY_NOISE       135
 #define WLC_GET_BSS_INFO        136
 #define WLC_SET_WPA_AUTH        165
 #define WLC_GET_VAR             262
@@ -43,7 +45,8 @@ int      bcm4375_refusal(void);
 /* the ring frames are sent through: made for the access point joined, gone with it */
 int      bcm4375_flow_open(const uint8_t access_point[6], const uint8_t own[6]);
 void     bcm4375_flow_close(void);
-bool     bcm4375_send(void *mbuf, size_t length);
+bool     bcm4375_send(void *mbuf, const void *frame, size_t length);     /* a chain of mbufs, or (NULL) the bytes */
+void     bcm4375_send_wait(unsigned ms);                 /* until what was given to send is sent, or so long */
 
 /* ---- bcm_sta.c's ---- */
 struct bcm_event {
@@ -53,7 +56,7 @@ struct bcm_event {
 	const uint8_t *data;
 	size_t length;
 };
-void     bcm_sta_start(void);           /* the firmware answers: on a thread of its own */
+void     bcm_sta_start(bool trial);             /* the firmware answers: on a thread of its own; `trial`: say what it can and scan once */
 void     bcm_sta_event(const struct bcm_event *event);
 void     bcm_sta_frame(const uint8_t *frame, size_t length);
 
