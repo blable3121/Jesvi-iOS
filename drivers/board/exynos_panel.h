@@ -188,7 +188,7 @@ static const uint8_t panel_timing[] = {
 
 #define VOLTAGES_AT             0x0f0000u
 #define VOLTAGES_ROWS           6               /* at 60: above freezing, below, below -15 degrees; at 120 the same */
-#define VOLTAGES_SUM            (VOLTAGES_ROWS * PANEL_VOLTAGES)        /* two bytes: all the rows' bytes together */
+#define VOLTAGES_SUM            (VOLTAGES_ROWS * PANEL_VOLTAGES)        /* two bytes: all the rows' together, and the last two */
 #define VOLTAGES_THERE          (VOLTAGES_SUM + 2)                      /* 1: written */
 #define VOLTAGES_LAST           (VOLTAGES_THERE + 1)                    /* one more voltage, at 60 and at 120 */
 #define VOLTAGES_SIZE           (VOLTAGES_LAST + 2)
@@ -227,6 +227,7 @@ panel_read_voltages(void)
 	for (unsigned i = 0; i < VOLTAGES_SUM; i++) {
 		sum += row[i];
 	}
+	sum += row[VOLTAGES_LAST] + row[VOLTAGES_LAST + 1];
 	if (!done || row[VOLTAGES_THERE] != 1 || (sum & 0xffff) != ((uint32_t)row[VOLTAGES_SUM] << 8 | row[VOLTAGES_SUM + 1])) {
 		hakios_say("panel: its flash chip has no voltages: %02x %02x %02x %02x, sum %x, said %02x%02x, there %x\n", row[0], row[1], row[2],
 		    row[3], sum, row[VOLTAGES_SUM], row[VOLTAGES_SUM + 1], row[VOLTAGES_THERE]);

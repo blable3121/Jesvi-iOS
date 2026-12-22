@@ -1113,6 +1113,38 @@ scenario_exec(void)
 	unlink(in_root("/image/etc/quiet"));
 }
 
+/* launchd's list of services that are off: written from the boot argument, taken away without it, launchd's own left. */
+static void
+scenario_services_off(void)
+{
+	static const char *const dirs[] = { "/private", "/private/var", "/private/var/db" };
+	const char *launchds = "<plist version=\"1.0\">\n<dict>\n\t<key>its.own</key>\n\t<true/>\n</dict>\n</plist>\n";
+	struct host_statx x;
+	const char *text;
+
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		mkdir(in_root(dirs[i]), 0755);
+	}
+	forget_calls();
+	boot_line = "rd=md0 services_off=com.apple.bluetoothd,,a-b_c<x>.1 dark=1";
+	services_off();
+	text = file_text(in_root(SERVICES_OFF_FILE));
+	CHECK(strstr(text, "<dict>\n\t<key>com.apple.bluetoothd</key>\n\t<true/>\n\t<key>a-b_c</key>\n\t<true/>\n\t<key>x</key>\n\t<true/>\n"
+	    "\t<key>.1</key>\n\t<true/>\n</dict>\n</plist>\n") != NULL, "the list as launchd reads it: %s", text);
+	CHECK(strncmp(text, "<?xml version=\"1.0\"", 19) == 0, "a property list: %s", text);
+	boot_line = "rd=md0 services_off=other";
+	services_off();
+	text = file_text(in_root(SERVICES_OFF_FILE));
+	CHECK(strstr(text, "other") != NULL && strstr(text, "bluetoothd") == NULL, "a new list in its place: %s", text);
+	boot_line = "rd=md0";
+	services_off();
+	CHECK(host_statx(in_root(SERVICES_OFF_FILE), 0, &x) != 0, "taken away without the argument");
+	services_off();
+	put_file(in_root(SERVICES_OFF_FILE), launchds);
+	services_off();
+	CHECK(strcmp(file_text(in_root(SERVICES_OFF_FILE)), launchds) == 0, "launchd's own is left");
+}
+
 int
 main(void)
 {
@@ -1131,6 +1163,7 @@ main(void)
 	base = image;
 
 	scenario_preferences();
+	scenario_services_off();
 	scenario_long_line();
 	scenario_long_list();
 	scenario_numbers();

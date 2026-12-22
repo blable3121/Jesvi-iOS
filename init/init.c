@@ -1020,6 +1020,62 @@ boot_arg_preferences(void)
 	}
 }
 
+/*
+ * services_off=LABEL,...: launchd's own list of the services that are off (what "launchctl disable system/LABEL"
+ * writes), made before it starts. For the services of a part this phone has no driver for yet: one that is off is not
+ * there to be asked, and who asks is told so at once. (Refusing its program alone, exec_deny=, leaves its ports open and
+ * nobody to read them: Settings waited for bluetoothd for ever as it went to the background, and was white when it came
+ * back.) Without the argument a list written here is taken away again; one of launchd's own is left.
+ */
+#define SERVICES_OFF_DIR        "/private/var/db/com.apple.xpc.launchd"
+#define SERVICES_OFF_FILE       SERVICES_OFF_DIR "/disabled.plist"
+#define SERVICES_OFF_MARK       "<!-- init: services_off= -->"
+
+static void
+services_off(void)
+{
+	static const char head[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	    "<plist version=\"1.0\">\n" SERVICES_OFF_MARK "\n<dict>\n";
+	static const char before[] = "\t<key>", after[] = "</key>\n\t<true/>\n", tail[] = "</dict>\n</plist>\n";
+	static char plist[sizeof(head) + 128 * (sizeof(before) + sizeof(after)) + sizeof(tail)];
+	const char *list = boot_arg("services_off");    /* (127 characters at most) */
+	size_t n = sizeof(head) - 1;
+	int put;
+
+	if (list == NULL || *list == 0) {
+		/* (one written here begins with HEAD) */
+		if (read_whole(SERVICES_OFF_FILE, plist, sizeof(plist)) >= (ssize_t)n && memcmp(plist, head, n) == 0) {
+			unlink(SERVICES_OFF_FILE);
+		}
+		return;
+	}
+	memcpy(plist, head, n);
+	while (*list != 0) {
+		size_t k = 0;
+
+		while ((list[k] >= 'a' && list[k] <= 'z') || (list[k] >= 'A' && list[k] <= 'Z') || (list[k] >= '0' && list[k] <= '9') ||
+		    list[k] == '.' || list[k] == '-' || list[k] == '_') {
+			k++;
+		}
+		if (k > 0) {
+			memcpy(plist + n, before, sizeof(before) - 1);
+			memcpy(plist + n + sizeof(before) - 1, list, k);
+			n += sizeof(before) - 1 + k;
+			memcpy(plist + n, after, sizeof(after) - 1);
+			n += sizeof(after) - 1;
+		}
+		list += k + (list[k] != 0);     /* (whatever ends a label) */
+	}
+	memcpy(plist + n, tail, sizeof(tail) - 1);
+	n += sizeof(tail) - 1;
+	mkdir(SERVICES_OFF_DIR, 0755);
+	put = put_preferences(SERVICES_OFF_FILE, plist, n, 0644, 0, 0, "services off");
+	if (put != -2) {
+		printf("  services off: %s\n", put == 0 ? boot_arg("services_off") : strerror(errno));
+	}
+}
+
 #define EPOCH_2100      4102444800L     /* 1 January 2100, in seconds since 1970 */
 
 /*
@@ -2476,6 +2532,7 @@ main(int argc, char **argv, char **envp)
 	clock_rtc();
 	forget_old_modulation();
 	boot_arg_preferences();
+	services_off();
 	test_files();
 	test_writable();
 	test_memory();

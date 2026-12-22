@@ -280,7 +280,7 @@ sboot(void)
 			flash.cell[14 * row + i] = (uint8_t)(0x30 + 16 * row + i);
 		}
 	}
-	for (unsigned i = 0, sum = 0; i < 84; i++) {
+	for (unsigned i = 0, sum = 5 + 3; i < 84; i++) {
 		sum += flash.cell[i];
 		flash.cell[84] = (uint8_t)(sum >> 8);
 		flash.cell[85] = (uint8_t)sum;
