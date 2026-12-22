@@ -123,12 +123,25 @@ fake_wait(void *impl, uint64_t seqno, uint64_t timeout_ns)
    return r;
 }
 
+static bool
+fake_is_imported(void *impl, uint64_t gpu)
+{
+   struct mm_fake_gpu *f = impl;
+   bool imported = false;
+   pthread_mutex_lock(&f->lock);
+   for (unsigned i = 0; i < f->nr_bos && !imported; i++)
+      imported = f->live[i] && f->bos[i].imported && gpu >= f->bos[i].gpu && gpu < f->bos[i].gpu + f->bos[i].size;
+   pthread_mutex_unlock(&f->lock);
+   return imported;
+}
+
 static const struct mm_gpu_ops fake_ops = {
    .bo_new = fake_bo_new,
    .bo_import = fake_bo_import,
    .bo_free = fake_bo_free,
    .submit = fake_submit,
    .wait = fake_wait,
+   .is_imported = fake_is_imported,
 };
 
 struct mm_fake_gpu *
@@ -145,8 +158,8 @@ mm_fake_gpu_new(void)
    f->gpu = (struct mm_gpu){
       .ops = &fake_ops,
       .impl = f,
-      .gpu_id = MM_G72_GPU_ID,
-      .tiler_features = MM_G72_TILER_FEATURES,
+      .gpu_id = MM_GPU_ID,
+      .tiler_features = MM_G72_TILER_FEATURES, /* the G77's are the same */
    };
    pthread_mutex_init(&f->lock, NULL);
    pthread_cond_init(&f->released, NULL);

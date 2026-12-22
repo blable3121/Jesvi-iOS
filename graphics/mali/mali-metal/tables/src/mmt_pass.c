@@ -53,7 +53,7 @@ static void
 mmt_pack_color(uint32_t *packed, const float color[4], enum pipe_format format, bool dithered)
 {
    enum mali_color_buffer_internal_format internal =
-      pan_blendable_formats_v6[format].internal;
+      GENX(pan_blendable_formats)[format].internal;
 
    if (util_format_is_float(format) ||
        internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_RAW_VALUE) {

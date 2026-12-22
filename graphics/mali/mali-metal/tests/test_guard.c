@@ -160,6 +160,42 @@ g_cpu(uint64_t va, uint64_t size)
    return b >= 0 && G.bos[b].cpu ? (const char *)G.bos[b].cpu + (va - G.bos[b].gpu) : NULL;
 }
 
+#if PAN_ARCH >= 9
+/* A stage's environment (Valhall): its program, tables and what each holds, uniforms and thread storage */
+static void
+g_env(struct g_sub *s, const struct MALI_SHADER_ENVIRONMENT *e)
+{
+   if (!e->shader)
+      return;
+   g_add(s, e->shader, pan_size(SHADER_PROGRAM));
+   if (e->thread_storage)
+      g_add(s, e->thread_storage, pan_size(LOCAL_STORAGE));
+   if (e->fau)
+      g_add(s, e->fau, 8 * e->fau_count);
+   const unsigned n = e->resources & 63;
+   const uint64_t table = e->resources & ~63ull;
+   const void *cpu = n ? g_cpu(table, n * pan_size(RESOURCE)) : NULL;
+   if (!cpu)
+      return;
+   g_add(s, table, n * pan_size(RESOURCE));
+   for (unsigned i = 0; i < n; i++) {
+      pan_unpack((const struct mali_resource_packed *)cpu + i, RESOURCE, r);
+      if (r.size)
+         g_add(s, r.address, (uint32_t)r.size);
+   }
+}
+
+static void
+g_draw(struct g_sub *s, const void *packed)
+{
+   pan_unpack((const struct mali_draw_packed *)packed, DRAW, d);
+   if (d.depth_stencil)
+      g_add(s, d.depth_stencil, pan_size(DEPTH_STENCIL));
+   if (d.blend)
+      g_add(s, d.blend, d.blend_count * pan_size(BLEND));
+   g_env(s, &d.shader);
+}
+#else
 /* A draw descriptor's pointers (Bifrost v6, genxml): the renderer state, the attribute and varying records and their
  * buffers, the viewport, textures, samplers, uniforms, the thread storage, the position output */
 static void
@@ -174,6 +210,7 @@ g_draw(struct g_sub *s, const void *packed)
       if (p[i])
          g_add(s, p[i], n[i]);
 }
+#endif
 
 /* A framebuffer descriptor (tagged pointer): its parameters, ZS/CRC extension, render targets, the tiler context
  * and the tiler heap descriptor it names */
@@ -215,15 +252,37 @@ g_walk(struct g_sub *s, uint64_t jc)
       }
       pan_unpack((const struct mali_job_header_packed *)hdr, JOB_HEADER, h);
       uint32_t len = pan_size(JOB_HEADER);
+#if PAN_ARCH >= 9
+      if (h.type == MALI_JOB_TYPE_COMPUTE)
+         len = pan_size(COMPUTE_JOB);
+      else if (h.type == MALI_JOB_TYPE_MALLOC_VERTEX)
+         len = pan_size(MALLOC_VERTEX_JOB);
+#else
       if (h.type == MALI_JOB_TYPE_VERTEX || h.type == MALI_JOB_TYPE_COMPUTE)
          len = pan_size(COMPUTE_JOB);
       else if (h.type == MALI_JOB_TYPE_TILER)
          len = pan_size(TILER_JOB);
+#endif
       else if (h.type == MALI_JOB_TYPE_FRAGMENT)
          len = pan_size(FRAGMENT_JOB);
       /* the descriptor past its first 16 bytes (the GPU writes the status and the first incomplete task there) */
       g_add(s, jc + 16, len - 16);
       const void *job = g_cpu(jc, len);
+#if PAN_ARCH >= 9
+      if (job && h.type == MALI_JOB_TYPE_COMPUTE) {
+         pan_section_unpack(job, COMPUTE_JOB, PAYLOAD, cp);
+         g_env(s, &cp.compute);
+      } else if (job && h.type == MALI_JOB_TYPE_MALLOC_VERTEX) {
+         g_draw(s, pan_section_ptr(job, MALLOC_VERTEX_JOB, DRAW));
+         pan_section_unpack(job, MALLOC_VERTEX_JOB, POSITION, pos);
+         pan_section_unpack(job, MALLOC_VERTEX_JOB, VARYING, var);
+         g_env(s, &pos);
+         g_env(s, &var);
+         pan_section_unpack(job, MALLOC_VERTEX_JOB, INDICES, in);
+         if (in.address)
+            g_add(s, in.address, 16);
+         pan_section_unpack(job, MALLOC_VERTEX_JOB, TILER, tp);
+#else
       if (job && (h.type == MALI_JOB_TYPE_VERTEX || h.type == MALI_JOB_TYPE_COMPUTE)) {
          g_draw(s, pan_section_ptr(job, COMPUTE_JOB, DRAW));
       } else if (job && h.type == MALI_JOB_TYPE_TILER) {
@@ -232,6 +291,7 @@ g_walk(struct g_sub *s, uint64_t jc)
          if (pr.indices)
             g_add(s, pr.indices, 16);
          pan_section_unpack(job, TILER_JOB, TILER, tp);
+#endif
          if (tp.address && g_cpu(tp.address, pan_size(TILER_CONTEXT)))
             g_add(s, tp.address, pan_size(TILER_CONTEXT));
       } else if (job && h.type == MALI_JOB_TYPE_FRAGMENT) {

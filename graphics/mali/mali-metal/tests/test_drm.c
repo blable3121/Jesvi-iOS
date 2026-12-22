@@ -158,7 +158,7 @@ drmIoctl(int fd, unsigned long request, void *arg)
       struct drm_panfrost_get_param *p = arg;
       K.params++;
       switch (p->param) {
-      case DRM_PANFROST_PARAM_GPU_PROD_ID: p->value = 0x6221; return 0;
+      case DRM_PANFROST_PARAM_GPU_PROD_ID: p->value = MM_GPU_ID >> 16; return 0;
       case DRM_PANFROST_PARAM_GPU_REVISION: p->value = 0x0010; return 0; /* the phone's (N1, 9 December) */
       case DRM_PANFROST_PARAM_TILER_FEATURES: p->value = 0x809; return 0;
       /* what a kernel's threadgroup memory is sized by: the stand-in's own values, not read off the phone */
@@ -338,7 +338,7 @@ test_failures(void)
 
    k_reset();
    struct mm_gpu *g = mm_drm_gpu_open();
-   CHECK(g && g->gpu_id == 0x62210010 && g->tiler_features == 0x809, "the G72's id and tiler features");
+   CHECK(g && g->gpu_id == MM_GPU_ID && g->tiler_features == 0x809, "the GPU's id and tiler features");
    if (!g)
       return;
    struct mm_bo bo;
@@ -497,9 +497,15 @@ test_hang_report(void)
       unsigned lines_after;
    } rounds[] = {
       {0, NULL, NULL, 0},
+#if PAN_ARCH >= 9 /* a job a draw */
+      {1, "vertex/tiler job 1 at", "the job's draw 1 of 3", 1},
+      {2, "vertex/tiler job 2 at", "the job's draw 2 of 3", 1},
+      {1, NULL, NULL, 0},
+#else
       {2, "vertex/tiler job 2 at", "the vertex job's draw 1 of 3", 1},
       {3, "vertex/tiler job 3 at", "the tiler job's draw 1 of 3", 1},
       {2, NULL, NULL, 0},
+#endif
    };
    for (unsigned r = 0; r < sizeof(rounds) / sizeof(rounds[0]) && rp; r++) {
       if (r == 2)
@@ -528,15 +534,17 @@ test_hang_report(void)
                "round %u: the first unfinished job named (%s):\n%s", r, want, L.text);
          CHECK(strstr(L.text, rounds[r].draw) && strstr(L.text, "built-in / built-in"),
                "round %u: and its draw (%s) and pipeline", r, rounds[r].draw);
-         CHECK(strstr(L.text, "pass 0 of 1 of command buffer") && strstr(L.text, "3 draws, 7 jobs") &&
+         CHECK(strstr(L.text, "pass 0 of 1 of command buffer") && strstr(L.text, PAN_ARCH >= 9 ? "3 draws, 4 jobs" : "3 draws, 7 jobs") &&
                   strstr(L.text, "target 0: format") && strstr(L.text, "tiler: heap 0x") &&
                   strstr(L.text, "fragment chain 0x"),
                "round %u: the pass, its target, the tiler heap and both chains:\n%s", r, L.text);
          char counts[64];
-         snprintf(counts, sizeof(counts), "6 jobs, %u done, %u not run", rounds[r].stop, 6 - rounds[r].stop);
+         const unsigned jobs = PAN_ARCH >= 9 ? 3 : 6;
+         snprintf(counts, sizeof(counts), "%u jobs, %u done, %u not run", jobs, rounds[r].stop, jobs - rounds[r].stop);
          CHECK(strstr(L.text, counts), "round %u: the chain's jobs counted (%s)", r, counts);
          /* twin: the draw the report blames is the one whose job hung, not the one before or after */
-         CHECK(!strstr(L.text, "draw 0 of 3:") && !strstr(L.text, "draw 2 of 3:"), "round %u: no other draw blamed", r);
+         CHECK(!strstr(L.text, "draw 0 of 3:") && !strstr(L.text, strstr(rounds[r].draw, "draw 1") ? "draw 2 of 3:" : "draw 1 of 3:"),
+               "round %u: no other draw blamed", r);
       } else {
          CHECK(!strstr(L.text, "hang:"), "round %u: no report (%u lines)", r, L.lines);
       }
@@ -547,7 +555,7 @@ test_hang_report(void)
    if (rp) {
       mm_hang_report_rearm();
       k_log_reset();
-      K.stop_after = 2;
+      K.stop_after = PAN_ARCH >= 9 ? 1 : 2;
       NmbCommandBuffer *cb = mmd_command_buffer_new(q);
       struct NmbRenderPassDescriptor pass = {.width = 64, .height = 32};
       pass.colors[0] = (struct NmbPassAttachment){.texture = target, .load = 2, .store = 1};
@@ -556,7 +564,8 @@ test_hang_report(void)
                mmd_render_draw(enc, 4, 0, 4, 1, 0) && mmd_render_draw(enc, 4, 0, 13, 5, 0) && mmd_encoder_end(enc) &&
                mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0,
             "an instanced draw committed: %s", mmd_last_error());
-      CHECK(strstr(L.text, "vertices 0+13, instances 5 (padded 14)") && strstr(L.text, "invocation: 65 invocations"),
+      CHECK(strstr(L.text, PAN_ARCH >= 9 ? "vertices 0+13, instances 5" : "vertices 0+13, instances 5 (padded 14)") &&
+               (PAN_ARCH >= 9 || strstr(L.text, "invocation: 65 invocations")),
             "the hung draw's instances, padded size and invocations:\n%s", L.text);
       mmd_command_buffer_release(cb);
       K.stop_after = 0;
@@ -697,9 +706,10 @@ test_switches(void)
             "case %u: four draws: %s", c, mmd_last_error());
       struct mm_pass_stats st = {0};
       mm_objects_encoder_stats(enc, &st);
-      CHECK(st.draws == cases[c].draws && st.jobs + 1 == cases[c].jobs,
+      const unsigned jobs = PAN_ARCH >= 9 ? cases[c].draws + 1 /* a job a draw, and the fragment job */ : cases[c].jobs;
+      CHECK(st.draws == cases[c].draws && st.jobs + 1 == jobs,
             "case %u (%s): %u draws and %u jobs encoded (want %u, %u)", c, cases[c].env[0] ? cases[c].env[0] : "none",
-            st.draws, st.jobs + 1, cases[c].draws, cases[c].jobs);
+            st.draws, st.jobs + 1, cases[c].draws, jobs);
       CHECK(mmd_encoder_end(enc) && mmd_command_buffer_commit(cb) && mmd_command_buffer_wait(cb, 1000) == 0 &&
                mmd_command_buffer_status(cb) == 4,
             "case %u: completed (%llu)", c, (unsigned long long)mmd_command_buffer_status(cb));

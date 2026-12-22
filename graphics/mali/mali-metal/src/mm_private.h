@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* mali-metal's objects as the encoder sees them. Built only with -DPAN_ARCH=6 (Mesa's genxml for Bifrost v6). */
+/* mali-metal's objects as the encoder sees them. Built with -DPAN_ARCH=6 (Mesa's genxml for Bifrost v6, the Mali-G72)
+ * or -DPAN_ARCH=9 (Valhall v9, the Mali-G77): one build drives one of them. */
 #ifndef MM_PRIVATE_H
 #define MM_PRIVATE_H
 
 #include <pthread.h>
 
 #include "mali_metal.h"
+#include "zs.h"
 
 #include "genxml/gen_macros.h"
 #include "compiler/pan_compiler.h"
@@ -15,9 +17,24 @@
 #include "lib/pan_desc.h"
 #include "lib/pan_fb.h"
 #include "lib/pan_blend.h"
+#include "lib/pan_earlyzs.h"
 
-#if PAN_ARCH != 6
-#error "mali-metal is built for Bifrost v6 (Mali-G72) only"
+#if PAN_ARCH != 6 && PAN_ARCH != 9
+#error "mali-metal is built for Bifrost v6 (Mali-G72) and Valhall v9 (Mali-G77)"
+#endif
+
+#if PAN_ARCH >= 9
+/* A shader on Valhall names what it reads by a table and an index in it (Mesa's resource handles). These are the
+ * tables, as Gallium's panfrost numbers them; a draw gives each stage an array of RESOURCE records in this order. */
+enum mm_table {
+   MM_TABLE_UBO,
+   MM_TABLE_ATTRIBUTE,        /* the vertex attributes, or a fragment function's far varyings */
+   MM_TABLE_ATTRIBUTE_BUFFER, /* the vertex buffers */
+   MM_TABLE_SAMPLER,
+   MM_TABLE_TEXTURE,
+   MM_TABLE_IMAGE, /* textures a kernel writes */
+   MM_TABLES,
+};
 #endif
 
 /* A bump allocator over GPU buffers, the pool Mesa's pan_pool_alloc_* draw from. Device-lifetime objects (packed
@@ -72,6 +89,9 @@ struct mm_frame_shader {
    struct pan_shader_info info;
    uint64_t code;
    uint32_t code_size;
+#if PAN_ARCH >= 9
+   uint64_t program; /* its SHADER_PROGRAM */
+#endif
 };
 
 /* Blend shaders made, by key (pan_blend_shader_key), each device's: an attachment Bifrost v6 cannot blend in fixed
@@ -104,6 +124,11 @@ struct mm_device {
    struct mm_pool state; /* pipelines, textures, samplers: packed once */
    struct mm_pool code;  /* shader binaries: executable, never across a 16 MB line */
    struct mm_bo_cache bo_cache; /* passes' descriptor buffers, recycled (N11) */
+#if PAN_ARCH >= 9
+   /* 16 zero bytes (a vertex attribute without a buffer reads them), and 32 bytes on the sampler a texel fetch names;
+    * made with the device's first function (src/valhall.c), 0 before */
+   uint64_t constants;
+#endif
    char cache[512];      /* <the frontend's cache>/mali-metal, or empty: compiled AIR shaders (src/air.c) */
    unsigned cache_hits, cache_stores, air_compiles;
    unsigned cache_upgrades; /* P7: entries compiled again for their constant buffers' extents (mm_ubo_ext) */
@@ -158,7 +183,11 @@ struct mm_shader {
     * dev_k in [dev_kmin, dev_kmax], c from dev_cmin to dev_end (the furthest byte); the rest is synced whole */
    uint32_t dev_known;
    uint32_t dev_kmin[MM_MAX_BUFFERS], dev_kmax[MM_MAX_BUFFERS], dev_cmin[MM_MAX_BUFFERS], dev_end[MM_MAX_BUFFERS];
+#if PAN_ARCH >= 9
+   uint64_t program; /* its SHADER_PROGRAM records, in the device's state pool: one, a vertex function's three */
+#else
    struct mali_renderer_state_packed rsd; /* VS: the whole RSD; FS: the shader's part, merged with pipeline state */
+#endif
 };
 
 struct mm_pipeline {
@@ -170,7 +199,19 @@ struct mm_pipeline {
    struct mm_blend_state blend[MM_MAX_COLORS];
    struct pan_varying_layout vs_layout;
    /* Packed once: the VS RSD, the FS RSD + BLEND, the varying ATTRIBUTE records (VS then FS). */
+#if PAN_ARCH >= 9
+   uint64_t blends;                /* rt_count BLENDs */
+   uint64_t zs_none;               /* the DEPTH_STENCIL of a pass with neither attachment */
+   uint64_t attributes;            /* the vertex function's ATTRIBUTEs, complete: the buffers' addresses are apart */
+   uint64_t far_varyings;          /* the fragment function's ATTRIBUTEs of varyings LD_VAR_BUF cannot reach, 0: none */
+   uint32_t nr_attributes;
+   struct pan_earlyzs_lut earlyzs;
+   uint8_t rt_mask;                /* targets the function writes that exist */
+   bool fs_required;               /* false: nothing of the fragment function is visible, the draw goes without it */
+   bool can_kill, overdraw_alpha0, overdraw_alpha1, has_blend_shader;
+#else
    uint64_t vs_rsd, fs_rsd, varyings;
+#endif
    uint64_t blend_shader[MM_MAX_COLORS]; /* an attachment's blend shader (BLEND_MODE_SHADER), 0: none */
    uint32_t vs_varying_count, fs_varying_count;
    unsigned present;        /* PAN_VARY_* buffers the draw provides */
@@ -185,7 +226,9 @@ struct mm_pipeline {
    bool alpha_to_coverage; /* render target 0's alpha masks the samples covered (Metal's alphaToCoverageEnabled) */
    /* MM_DEPTH: the depth and the stencil attachment's formats (NONE: none) the pipeline draws with */
    enum pipe_format z_format, s_format;
+#if PAN_ARCH < 9
    const void *fs_rsd_cpu; /* fs_rsd's bytes: the RENDERER_STATE and rt_count BLENDs */
+#endif
 };
 
 struct mm_image {
@@ -259,7 +302,7 @@ struct mm_pass {
    uint64_t zs_frame_shader_code;
    const struct mm_pipeline *zs_last_pipeline;
    struct mm_draw_zs zs_last;
-   uint64_t zs_last_rsd;
+   uint64_t zs_last_rsd; /* v9: its DEPTH_STENCIL */
    uint32_t zs_states;
    struct mm_job_expect *expect;                     /* P3: every job's header as the encoder left it (mm_pass_record_jobs) */
    unsigned nr_expect;
@@ -306,7 +349,9 @@ struct mm_pass {
 struct mm_kernel {
    struct mm_device *dev;
    struct mm_shader cs;
+#if PAN_ARCH < 9
    uint64_t rsd;             /* its RENDERER_STATE, in the device's state pool */
+#endif
    int table_ubo;            /* the driver's table's uniform buffer */
    uint32_t device_buffers;  /* bit n: Metal buffer n is read or written as `device` memory */
    uint32_t texture_sizes;   /* bit n: texture n's size or level count is queried (MM_KT_TEXTURES) */
@@ -353,5 +398,62 @@ enum pipe_format mm_zs_pipe_format(uint64_t mtl_format);
 /* src/encoder.c: a bound texture's driver-table entry (MM_KT_TEXTURES): width, height, depth or layers, levels */
 void mm_texture_size_entry(const struct mm_image *img, uint32_t out[4]);
 enum pipe_format mm_vertex_pipe_format(uint32_t mtl_vertex_format);
+
+/* ---- what the encoder's shared half and a chip's own half ask of each other ---------------------------------- */
+
+/* A draw as mm_pass_draw worked it out, for the chip's own records (mm_draw_jobs). Index 0: the vertex function's,
+ * 1: the fragment function's. Tables are GPU addresses in the pass, 0: none. */
+struct mm_draw_state {
+   const struct mm_draw *d;
+   const struct mm_pipeline *p;
+   enum mali_draw_mode mode;
+   uint32_t first, range; /* the vertices shaded */
+   uint32_t instances;
+   uint64_t textures[2], samplers[2], ubos[2], push[2];
+   uint32_t minx, miny, maxx, maxy; /* the scissor: maxima inclusive */
+   float minz, maxz;
+};
+/* Adds the draw's jobs to the pass's chain (src/encoder.c for v6, src/valhall.c for v9) */
+bool mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s);
+/* The chip's packed state of a compiled function (sh->rsd or sh->program), and a pipeline's */
+bool mm_shader_state(struct mm_device *dev, struct mm_shader *sh);
+bool mm_pipeline_state(struct mm_pipeline *p);
+/* The draw's jobs noted for the hang report */
+void mm_pass_note_draw(struct mm_pass *pass, const struct mm_draw_state *s, uint64_t vertex_job, uint64_t tiler_job,
+                       uint32_t padded, uint32_t jobs);
+/* A constant buffer's record in a stage's table */
+#if PAN_ARCH >= 9
+#define MM_UBO_RECORD BUFFER
+#define MM_DESCRIPTOR_SIZE 32 /* of every kind of record a table holds */
+#else
+#define MM_UBO_RECORD UNIFORM_BUFFER
+#endif
+void mm_pack_ubo(void *table, unsigned index, uint64_t gpu, uint32_t size);
+/* True when the pipeline's draws hide what is under them whole (forward pixel kill) */
+bool mm_pipeline_hides(const struct mm_pipeline *p);
+
+/* A kernel's dispatch as mm_pass_dispatch worked it out */
+struct mm_dispatch_state {
+   const struct mm_kernel *k;
+   const uint32_t *groups, *group_size;
+   uint64_t textures, samplers, ubos, push, thread_storage;
+   uint64_t images, image_buffers; /* v6: ATTRIBUTEs and their buffers; v9: TEXTUREs, no buffers */
+   uint32_t image_count;
+};
+bool mm_dispatch_job(struct mm_pass *pass, const struct mm_dispatch_state *s, struct pan_ptr *job);
+
+#if PAN_ARCH >= 9
+struct nir_shader;
+/* A shader's table and index of everything it reads (between pan_preprocess_nir and pan_postprocess_nir) */
+bool mm_lower_res_indices(struct nir_shader *nir);
+/* One SHADER_PROGRAM of a fragment function or a kernel */
+void mm_pack_program(void *out, const struct pan_shader_info *info, uint64_t code);
+/* A stage's array of RESOURCE records with what SHADER_ENVIRONMENT wants in its low bits; 0: out of memory */
+struct mm_table_ref {
+   uint64_t gpu;
+   uint32_t count;
+};
+uint64_t mm_resources(struct mm_pass *pass, const struct mm_table_ref t[MM_TABLES]);
+#endif
 
 #endif

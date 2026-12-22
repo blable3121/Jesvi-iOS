@@ -82,6 +82,7 @@ struct mo_res_cache {
 
 struct NmbDevice {
    struct mm_fake_gpu *fake;
+   bool remote; /* a phone's GPU over a cable (remote/remote_gpu.c) */
    struct mm_gpu *gpu;
    struct mm_device *dev;
    /* nmb_device_work_stats: render and compute pipelines made (count, total and longest microseconds, failed) */
@@ -568,6 +569,8 @@ mo_gpu_close(NmbDevice *d)
 {
    if (d->fake)
       mm_fake_gpu_destroy(d->fake);
+   else if (d->remote)
+      mm_remote_gpu_close(d->gpu);
    else
       mm_drm_gpu_close(d->gpu);
 }
@@ -1029,7 +1032,8 @@ NmbDevice *
 mmd_device_open(const char *loader, const char *cache)
 {
    const bool fake = loader && strcmp(loader, "fake") == 0;
-   if (!fake && loader && strcmp(loader, "panfrost") != 0 && strcmp(loader, "starbite") != 0) {
+   const bool remote = mm_remote_gpu_open && loader && strcmp(loader, "remote") == 0;
+   if (!fake && !remote && loader && strcmp(loader, "panfrost") != 0 && strcmp(loader, "starbite") != 0) {
       MMD_REFUSE("mali-metal: not supported: a GPU backend for \"%s\" (fake, panfrost or starbite)", loader);
       return NULL;
    }
@@ -1045,6 +1049,12 @@ mmd_device_open(const char *loader, const char *cache)
          return NULL;
       }
       d->gpu = &d->fake->gpu;
+   } else if (remote) {
+      d->remote = true;
+      if (!(d->gpu = mm_remote_gpu_open())) {
+         free(d);
+         return NULL;
+      }
    } else if (!(d->gpu = mm_drm_gpu_open())) {
       free(d);
       return NULL;
@@ -1633,7 +1643,11 @@ mo_device_queue_gone(NmbDevice *d)
 size_t
 mmd_device_name(const NmbDevice *d, char *out, size_t size)
 {
+#if PAN_ARCH >= 9
+   static const char name[] = "Mali-G77 MP11 (mali-metal)";
+#else
    static const char name[] = "Mali-G72 MP18 (mali-metal)";
+#endif
    (void)d;
    if (out && size) {
       strncpy(out, name, size - 1);
@@ -2872,7 +2886,7 @@ static bool mo_conv_on(void);
 static bool
 mo_conv_plane_ok(uint64_t gpu, uint64_t pitch)
 {
-   return gpu && gpu % 64 == 0 && pitch % 16 == 0;
+   return gpu && gpu % 64 == 0 && pitch % (PAN_ARCH >= 9 ? 64 : 16) == 0;
 }
 
 /* gpu_converts (G1): the conversions are GPU passes, the shadow memory only the GPU touches -- the driver's own, which

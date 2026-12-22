@@ -23,6 +23,13 @@ struct zsig {
    bool z_write, s_write;
 };
 
+/* v9 dropped the packed format: what must not be written is then nothing it could write */
+#if PAN_ARCH < 9
+#define MM_ZS_FORMAT_D32_S8X24 MALI_ZS_FORMAT_D32_S8X24
+#else
+#define MM_ZS_FORMAT_D32_S8X24 0xff
+#endif
+
 static bool
 zsig_read(struct mm_fake_gpu *f, uint64_t frag, struct zsig *z)
 {
@@ -209,7 +216,7 @@ mm_test_d32s8(void)
          bad.s_write = false;
          CHECK(zsig_check(&bad) != 0, "twin: no stencil writeback is caught");
          bad = one;
-         bad.z_format = MALI_ZS_FORMAT_D32_S8X24;
+         bad.z_format = MM_ZS_FORMAT_D32_S8X24;
          CHECK(zsig_check(&bad) != 0, "twin: a packed depth/stencil format is caught");
       }
       /* the 260 pipeline in a pass of two textures: the same formats, so it draws there too */

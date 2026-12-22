@@ -70,5 +70,6 @@ void mm_test_array(void); /* MTLTextureType2DArray: layers of Mesa's image, a sl
 void mm_test_d32s8(void); /* Depth32Float_Stencil8 as a Depth32Float and a Stencil8 image (called by mm_test_depth_abi) */
 void mm_test_depth_abi(void); /* the same through the mmd_ ABI (called by mm_test_depth, the switch on) */
 void mm_test_afbc(void);
+void mm_test_valhall(void); /* the Mali-G77's records (PAN_ARCH 9) */
 
 #endif

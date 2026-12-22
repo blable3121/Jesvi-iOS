@@ -29,6 +29,16 @@ extern "C" {
 #define MM_G72_GPU_ID 0x62210010ull
 /* TILER_FEATURES of the G72: bin size log2 9, max levels 8 (what panfrost reads from the register). */
 #define MM_G72_TILER_FEATURES 0x809u
+/* The Mali-G77 of the Exynos 990 (a Note20 Ultra's), r0p1, as its GPU_ID register reads. A build drives one of the two
+ * chips: PAN_ARCH 6 or 9 (Makefile, ARCH=). */
+#define MM_G77_GPU_ID 0x90800010ull
+#define MM_G77_TILER_FEATURES 0x809u
+#define MM_G57_GPU_ID 0x90010000ull
+#if PAN_ARCH >= 9
+#define MM_GPU_ID MM_G77_GPU_ID
+#else
+#define MM_GPU_ID MM_G72_GPU_ID
+#endif
 
 /* A buffer object: CPU mapping and GPU address. */
 struct mm_bo {
@@ -69,6 +79,8 @@ struct mm_gpu_ops {
     * imported lines of these GPU ranges cleaned and invalidated (DC CIVAC) -- before a submission, the ranges it uses;
     * after its wait, the ones it wrote. ranges NULL: every imported buffer. NULL where the backend needs none. */
    void (*sync)(void *impl, const struct mm_range *ranges, unsigned n);
+   /* Whether a GPU address is in the caller's own memory (bo_import), which sync is for. NULL: it may be. */
+   bool (*is_imported)(void *impl, uint64_t gpu);
 };
 
 struct mm_gpu {
@@ -80,8 +92,8 @@ struct mm_gpu {
    uint64_t gpu_id;
    uint32_t tiler_features;
    /* For a kernel's threadgroup memory (workgroup local storage), as Mesa's pan_kmod_dev_props has them: the shader
-    * cores present and the thread limits. 0: the kernel did not say (src/encoder.c then assumes the most a Bifrost v6
-    * part has, which can only over-allocate). */
+    * cores present and the thread limits. 0: the kernel did not say (src/encoder.c then assumes the most a part of the
+    * generation has, which can only over-allocate). */
    uint64_t shader_present;
    uint32_t max_threads_per_core, max_threads_per_wg, max_tasks_per_core;
 };
@@ -214,6 +226,10 @@ void mm_fake_gpu_destroy(struct mm_fake_gpu *);
 const struct mm_bo *mm_fake_gpu_find(const struct mm_fake_gpu *, uint64_t va, uint64_t size);
 /* The CPU address of a GPU address inside a live buffer, or NULL. */
 void *mm_fake_gpu_cpu(const struct mm_fake_gpu *, uint64_t va, uint64_t size);
+
+/* A phone's GPU over a cable, in the test programs that link remote/remote_gpu.c */
+struct mm_gpu *mm_remote_gpu_open(void) __attribute__((weak));
+void mm_remote_gpu_close(struct mm_gpu *) __attribute__((weak));
 
 /* ---- objects the encoder reads ------------------------------------------------------------------------------- */
 

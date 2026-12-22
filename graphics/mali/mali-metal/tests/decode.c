@@ -68,6 +68,12 @@ mm_test_decode(struct mm_fake_gpu *f, uint64_t jc, char **text)
          memset(r, ' ', end - r);
       r = end;
    }
+   /* Valhall's BUFFER of the simple type has no format: pandecode reads one from its zeros all the same */
+   for (char *r = checked; (r = strstr(r, "Buffer type: Simple")) != NULL; r++) {
+      char *format = strstr(r, "Format (v7): XXX: INVALID"), *next = strstr(r, "Raw: ");
+      if (format && next && format < next)
+         memset(format, ' ', strlen("Format (v7): XXX: INVALID"));
+   }
    for (unsigned i = 0; ok && i < ARRAY_SIZE(bad); i++)
       ok = !strstr(checked, bad[i]);
    free(checked);

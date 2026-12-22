@@ -231,7 +231,7 @@ test_loads_and_targets(void)
 
    /* twins: a pass into RGB9E5 or RGBX8Snorm (textures v6 samples, targets it has not) refused by name */
    static const uint16_t unrendered[] = {93, 302};
-   for (unsigned i = 0; i < 2; i++) {
+   for (unsigned i = PAN_ARCH >= 9 ? 1 : 0; i < 2; i++) { /* v9 renders RGB9E5 */
       struct NmbTextureDescriptor td = {.type = 2, .format = unrendered[i], .width = 32, .height = 32, .depth = 1,
                                         .levels = 1, .samples = 1, .usage = 5};
       NmbTexture *t = mmd_texture_new(dev, &td);

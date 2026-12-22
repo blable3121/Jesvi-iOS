@@ -40,7 +40,7 @@ mm_test_frame(const char *loader, struct mm_fake_gpu *(*memory)(NmbDevice *))
    if (!dev)
       return;
    char name[64];
-   CHECK(mmd_device_name(dev, name, sizeof(name)) && strstr(name, "G72"), "name %s", name);
+   CHECK(mmd_device_name(dev, name, sizeof(name)) && strstr(name, PAN_ARCH >= 9 ? "G77" : "G72"), "name %s", name);
    CHECK(mmd_device_linear_bytes_per_row(dev, 80, 100) == 448, "linear row of 100 BGRA8 pixels");
 
    const float v[] = {-1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 1, 0};
@@ -561,8 +561,9 @@ test_m2_draws(void)
             mmd_last_error());
       CHECK(!mmd_render_draw_indexed(enc, 3, 6, 0, ibo, 2, 1, 0, 0) && strstr(mmd_last_error(), "do not fit"),
             "indices past the buffer refused: %s", mmd_last_error());
-      CHECK(!mmd_render_draw_indexed(enc, 3, 3, 0, ibo, 0, 1, -1, 0) && strstr(mmd_last_error(), "base vertex"),
-            "a base vertex below vertex 0 refused: %s", mmd_last_error());
+      if (PAN_ARCH < 9) /* v9 leaves the indices to the GPU, which reads nothing past a vertex buffer's ends */
+         CHECK(!mmd_render_draw_indexed(enc, 3, 3, 0, ibo, 0, 1, -1, 0) && strstr(mmd_last_error(), "base vertex"),
+               "a base vertex below vertex 0 refused: %s", mmd_last_error());
       CHECK(!mmd_render_draw_indexed(enc, 3, 3, 2, ibo, 0, 1, 0, 0), "an unknown index type refused");
       CHECK(!mmd_encoder_set_bytes(enc, 2, tint, 8192, 0) && strstr(mmd_last_error(), "4 KiB"), "setBytes past 4 KiB");
       CHECK(mmd_encoder_end(enc), "end: %s", mmd_last_error());
@@ -574,15 +575,20 @@ test_m2_draws(void)
       const bool ok = mm_test_decode(f, f->submits[0].vtc_jc, &text);
       CHECK(ok, "pandecode of the M2 draws:\n%s", text);
       unsigned ubos = 0, indexed = 0, culled = 0;
-      for (const char *t = text; t && (t = strstr(t, "Uniform buffers: 0x")); t++)
-         ubos++;
+      /* v9: a table's first entry (the uniform buffers) with something in it, for each stage that has one */
+      for (const char *t = text; t && (t = strstr(t, PAN_ARCH >= 9 ? "Entry 0 @" : "Uniform buffers: 0x")); t++) {
+         const char *address = PAN_ARCH >= 9 ? strstr(t, "Address: ") : NULL;
+         ubos += !address || strncmp(address, "Address: 0x0\n", 13) != 0;
+      }
       for (const char *t = text; t && (t = strstr(t, "Index type: UINT16")); t++)
          indexed++;
       for (const char *t = text; t && (t = strstr(t, "Cull back face: true")); t++)
          culled++;
-      CHECK(ubos == 6 && indexed == 2 && culled == 3, "decoded: %u UBO tables (6), %u indexed draws (2), %u culled (3)",
-            ubos, indexed, culled);
-      CHECK(text && strstr(text, "Primitive restart: Implicit") && strstr(text, "Front face CCW: true"),
+      /* v9 shows the vertex function's twice: its position half and its varyings half */
+      const unsigned want = PAN_ARCH >= 9 ? 9 : 6;
+      CHECK(ubos == want && indexed == 2 && culled == 3, "decoded: %u UBO tables (%u), %u indexed draws (2), %u culled (3)",
+            ubos, want, indexed, culled);
+      CHECK(text && strstr(text, PAN_ARCH >= 9 ? "Primitive restart: true" : "Primitive restart: Implicit") && strstr(text, "Front face CCW: true"),
             "the strip restarts, the front is counter-clockwise");
       free(text);
    }

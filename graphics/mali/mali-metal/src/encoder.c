@@ -827,7 +827,9 @@ mm_pool_alloc_unlocked(struct mm_pool *pool, size_t sz, unsigned alignment)
       alignment = 1;
    if (pool->nr_bos) {
       struct mm_bo *bo = &pool->bos[pool->nr_bos - 1];
-      uint64_t at = ALIGN_POT(bo->gpu + pool->used, alignment) - bo->gpu;
+      /* the alignment as wide as the address: a 32-bit mask cut an address past 4 GB, and every allocation took a new
+       * buffer */
+      uint64_t at = ALIGN_POT(bo->gpu + pool->used, (uint64_t)alignment) - bo->gpu;
       if (at + sz <= bo->size) {
          pool->used = at + sz;
          pool->total += sz;
@@ -1078,9 +1080,13 @@ mm_device_new(struct mm_gpu *gpu)
    }
    dev->gpu = gpu;
    mm_switches_read();
-   dev->model = pan_get_model(gpu->gpu_id, 0);
-   if (!dev->model || pan_arch(gpu->gpu_id) != 6) {
-      mm_set_error("mali-metal: GPU 0x%llx is not a Bifrost v6 GPU Mesa knows", (unsigned long long)gpu->gpu_id);
+   /* Mesa's table has the generation's small part, the G57 (9.0.1), and not the G77 (9.0.0): the same shader core
+    * design and tile buffer. The compiler is told the chip's own number. */
+   const bool g77 = pan_prod_id(gpu->gpu_id) == PAN_PROD_ID(9, 0, 0);
+   dev->model = pan_get_model(g77 ? MM_G57_GPU_ID : gpu->gpu_id, 0);
+   if (!dev->model || pan_arch(gpu->gpu_id) != PAN_ARCH) {
+      mm_set_error("mali-metal: GPU 0x%llx is not a %s GPU Mesa knows", (unsigned long long)gpu->gpu_id,
+                   PAN_ARCH >= 9 ? "Valhall v9" : "Bifrost v6");
       free(dev);
       return NULL;
    }
@@ -1466,7 +1472,13 @@ mm_image_emit(struct mm_image *img)
    if (!payload.cpu)
       return false;
    memset(payload.cpu, 0, size);
-   GENX(pan_sampled_texture_emit)(&img->view, &img->texture, &payload);
+   struct pan_image_view view = img->view;
+   if (PAN_ARCH >= 9 && util_format_is_depth_or_stencil(view.format)) {
+      /* v9's depth formats read (d, 0, 0, 0); Metal's missing channels are (0, 0, 1) */
+      static const unsigned char metal[4] = {PIPE_SWIZZLE_X, PIPE_SWIZZLE_0, PIPE_SWIZZLE_0, PIPE_SWIZZLE_1};
+      util_format_compose_swizzles(metal, img->view.swizzle, view.swizzle);
+   }
+   GENX(pan_sampled_texture_emit)(&view, &img->texture, &payload);
    mm_write_barrier(); /* P8: the descriptors out to the GPU before another thread's pass reads them */
    img->payload = payload.gpu;
    img->payload_cpu = payload.cpu;
@@ -2094,6 +2106,7 @@ mm_sampler_destroy(struct mm_sampler *s)
 
 /* ---- pipelines ------------------------------------------------------------------------------------------------- */
 
+#if PAN_ARCH < 9 /* Valhall has no varying records: src/valhall.c */
 static unsigned
 mm_varying_index(unsigned present, enum pan_special_varying v)
 {
@@ -2209,7 +2222,9 @@ mm_link_varyings(struct mm_pipeline *p)
    return true;
 }
 
-/* ---- blend shaders (M3): what v6's fixed-function blend unit cannot do ------------------------------------------ */
+#endif
+
+/* ---- blend shaders (M3): what the fixed-function blend unit cannot do ---------------------------------------------- */
 
 /* MTLBlendOperation (Add, Subtract, ReverseSubtract, Min, Max) and MTLBlendFactor as Gallium's, for pan_blend */
 static bool
@@ -2282,7 +2297,7 @@ static uint64_t mm_blend_shader_locked(struct mm_device *dev, const struct pan_b
 
 static uint64_t
 mm_blend_shader(struct mm_device *dev, enum pipe_format format, const struct pan_blend_equation *eq,
-                nir_alu_type src0_type, nir_alu_type src1_type, unsigned rt)
+                nir_alu_type src0_type, nir_alu_type src1_type, unsigned rt, unsigned samples)
 {
    struct pan_blend_shader_key key;
    memset(&key, 0, sizeof(key));
@@ -2290,7 +2305,7 @@ mm_blend_shader(struct mm_device *dev, enum pipe_format format, const struct pan
    key.src0_type = src0_type;
    key.src1_type = src1_type;
    key.rt = rt;
-   key.nr_samples = 1;
+   key.nr_samples = PAN_ARCH >= 9 ? samples : 1; /* v9 runs it a sample (DRAW.evaluate_per_sample) */
    key.equation = *eq;
    pthread_mutex_lock(&dev->tables_lock);
    const uint64_t code = mm_blend_shader_locked(dev, &key);
@@ -2317,7 +2332,7 @@ mm_blend_shader_locked(struct mm_device *dev, const struct pan_blend_shader_key 
    memset(&state, 0, sizeof(state));
    state.rt_count = rt + 1;
    state.rts[rt].format = format;
-   state.rts[rt].nr_samples = 1;
+   state.rts[rt].nr_samples = key.nr_samples;
    state.rts[rt].equation = *eq;
    nir_shader *nir = GENX(pan_blend_create_shader)(&state, src0_type, src1_type, rt);
    if (!nir)
@@ -2352,56 +2367,36 @@ mm_blend_shader_locked(struct mm_device *dev, const struct pan_blend_shader_key 
    return code;
 }
 
-/* MM_DEPTH: what a draw's depth/stencil state does in a pass with (has_z) a depth and (has_s) a stencil attachment,
- * as PanVK's panvk_draw_prepare_fs_rsd reads Vulkan's: the depth test and write only with a depth attachment, the
- * stencil test only with a stencil attachment. Metal's default (zs NULL or not set): no test, no write. */
-struct mm_zs_resolved {
-   enum mali_func depth_function;
-   bool depth_write, stencil, writes_s, always_passes, bias;
-   struct MALI_STENCIL front, back;
-   uint8_t mask_front, mask_back;
-};
-
-static bool
-mm_stencil_side_writes(const struct MALI_STENCIL *s, uint8_t write_mask)
+/* Forward pixel kill only when every target the function writes is written whole and nothing reads the destination
+ * (pan_allow_forward_pixel_to_kill); alpha-to-coverage drops samples by the fragment's alpha: what is under it may
+ * show. */
+bool
+mm_pipeline_hides(const struct mm_pipeline *p)
 {
-   return write_mask && (s->stencil_fail != MALI_STENCIL_OP_KEEP || s->depth_fail != MALI_STENCIL_OP_KEEP ||
-                         s->depth_pass != MALI_STENCIL_OP_KEEP);
+   const struct pan_shader_info *fs = &p->fs.info;
+   bool fpk = fs->fs.can_fpk && !fs->fs.outputs_read && !p->alpha_to_coverage;
+   for (unsigned rt = 0; rt < p->rt_count; rt++) {
+      const struct mm_blend_state *b = &p->blend[rt];
+      const bool writes = p->rt_formats[rt] != PIPE_FORMAT_NONE && ((fs->outputs_written >> (FRAG_RESULT_DATA0 + rt)) & 1);
+      if (!writes || b->color_mask == 0)
+         continue;
+      fpk &= !b->load_destination && b->color_mask == 0xf;
+   }
+   return fpk && ((fs->outputs_written >> FRAG_RESULT_DATA0) & 1);
 }
 
-static void
-mm_zs_resolve(const struct mm_draw_zs *zs, bool has_z, bool has_s, struct mm_zs_resolved *r)
+#if PAN_ARCH < 9
+static struct MALI_STENCIL
+mm_stencil(const struct mm_zs_side *s)
 {
-   *r = (struct mm_zs_resolved){.depth_function = MALI_FUNC_ALWAYS, .always_passes = true};
-   r->front.compare_function = r->back.compare_function = MALI_FUNC_ALWAYS;
-   r->front.mask = r->back.mask = r->mask_front = r->mask_back = 0xFF;
-   if (!zs || !zs->set)
-      return;
-   struct mali_multisample_misc_packed msp = {.opaque = {zs->multisample_misc}};
-   struct mali_stencil_mask_misc_packed smp = {.opaque = {zs->stencil_mask_misc}};
-   struct mali_stencil_packed fp = {.opaque = {zs->stencil_front}}, bp = {.opaque = {zs->stencil_back}};
-   pan_unpack(&msp, MULTISAMPLE_MISC, ms);
-   pan_unpack(&smp, STENCIL_MASK_MISC, sm);
-   if (has_z) {
-      r->depth_function = ms.depth_function;
-      r->depth_write = ms.depth_write_mask;
-      r->bias = zs->bias != 0.0f || zs->slope_scale != 0.0f;
-   }
-   if (has_s && sm.stencil_enable) {
-      pan_unpack(&fp, STENCIL, f);
-      pan_unpack(&bp, STENCIL, b);
-      r->stencil = true;
-      r->front = f;
-      r->back = b;
-      r->front.reference_value = zs->reference_front;
-      r->back.reference_value = zs->reference_back;
-      r->mask_front = sm.stencil_mask_front;
-      r->mask_back = sm.stencil_mask_back;
-      r->writes_s = mm_stencil_side_writes(&r->front, r->mask_front) || mm_stencil_side_writes(&r->back, r->mask_back);
-   }
-   r->always_passes = r->depth_function == MALI_FUNC_ALWAYS &&
-                      (!r->stencil || (r->front.compare_function == MALI_FUNC_ALWAYS &&
-                                       r->back.compare_function == MALI_FUNC_ALWAYS));
+   return (struct MALI_STENCIL){
+      .reference_value = s->reference,
+      .mask = s->read_mask,
+      .compare_function = s->compare,
+      .stencil_fail = s->stencil_fail,
+      .depth_fail = s->depth_fail,
+      .depth_pass = s->depth_pass,
+   };
 }
 
 /* The fragment RENDERER_STATE of pipeline P. zs NULL: the pipeline's own, packed once (a pass with no depth or
@@ -2416,19 +2411,8 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z, 
    mm_zs_resolve(zs, has_z, has_s, &r);
 
    /* panfrost_prepare_fs_state() for: no depth/stencil, no MSAA, colour targets blended by the
-    * fixed-function unit (mali-metal/tables' equation) or written whole (OPAQUE). Forward pixel kill only when every
-    * target the function writes is written whole and nothing reads the destination (pan_allow_forward_pixel_to_kill). */
-   bool fpk = fs->fs.can_fpk && !fs->fs.outputs_read;
-   for (unsigned rt = 0; rt < p->rt_count; rt++) {
-      const struct mm_blend_state *b = &p->blend[rt];
-      const bool writes = p->rt_formats[rt] != PIPE_FORMAT_NONE && ((fs->outputs_written >> (FRAG_RESULT_DATA0 + rt)) & 1);
-      if (!writes || b->color_mask == 0)
-         continue;
-      fpk &= !b->load_destination && b->color_mask == 0xf;
-   }
-   fpk &= (fs->outputs_written >> FRAG_RESULT_DATA0) & 1;
-   /* alpha-to-coverage drops samples by the fragment's alpha: what is under it may show (pan_allow_forward_pixel_to_kill) */
-   fpk &= !p->alpha_to_coverage;
+    * fixed-function unit (mali-metal/tables' equation) or written whole (OPAQUE). */
+   const bool fpk = mm_pipeline_hides(p);
    const struct pan_earlyzs_state earlyzs = pan_earlyzs_get(pan_earlyzs_analyze(fs, PAN_ARCH),
                                                             r.depth_write || r.writes_s, p->alpha_to_coverage, r.always_passes,
                                                             PAN_EARLYZS_ZS_TILEBUF_NOT_READ);
@@ -2459,12 +2443,12 @@ mm_fs_rsd(const struct mm_pipeline *p, const struct mm_draw_zs *zs, bool has_z, 
        * the mask off a layer of opacity 0 wrote its colour over what was under it (the lock screen's blown-out top). */
       cfg.stencil_mask_misc.alpha_to_coverage = p->alpha_to_coverage;
       cfg.stencil_mask_misc.alpha_test_compare_function = MALI_FUNC_ALWAYS;
-      cfg.stencil_mask_misc.stencil_mask_front = r.mask_front;
-      cfg.stencil_mask_misc.stencil_mask_back = r.mask_back;
+      cfg.stencil_mask_misc.stencil_mask_front = r.front.write_mask;
+      cfg.stencil_mask_misc.stencil_mask_back = r.back.write_mask;
       if (r.stencil) {
          /* panvk_draw_prepare_fs_rsd: the test's functions, operations, read masks and reference values */
-         cfg.stencil_front = r.front;
-         cfg.stencil_back = r.back;
+         cfg.stencil_front = mm_stencil(&r.front);
+         cfg.stencil_back = mm_stencil(&r.back);
       } else {
          cfg.stencil_front.mask = 0xFF;
          cfg.stencil_back.mask = 0xFF;
@@ -2553,6 +2537,28 @@ mm_pack_fs_state(struct mm_pipeline *p)
    p->fs_rsd_cpu = t.cpu; /* the state pool's memory lives as long as the device: a draw's copy reads the BLENDs */
    return true;
 }
+
+bool
+mm_shader_state(struct mm_device *dev, struct mm_shader *sh)
+{
+   (void)dev;
+   pan_pack(&sh->rsd, RENDERER_STATE, cfg) {
+      pan_shader_prepare_rsd(&sh->info, sh->code, &cfg);
+   }
+   return true;
+}
+
+bool
+mm_pipeline_state(struct mm_pipeline *p)
+{
+   struct pan_ptr vs_rsd = pan_pool_alloc_desc(&p->dev->state.base, RENDERER_STATE);
+   if (!vs_rsd.cpu)
+      return false;
+   memcpy(vs_rsd.cpu, &p->vs.rsd, sizeof(p->vs.rsd));
+   p->vs_rsd = vs_rsd.gpu;
+   return mm_link_varyings(p) && mm_pack_fs_state(p);
+}
+#endif
 
 struct mm_pipeline *
 mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
@@ -2682,12 +2688,6 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
    memcpy(p->buffer_stride, desc->buffer_stride, sizeof(p->buffer_stride));
    memcpy(p->attrs, desc->attributes, sizeof(p->attrs));
 
-   struct pan_ptr vs_rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-   if (!vs_rsd.cpu)
-      goto fail;
-   memcpy(vs_rsd.cpu, &p->vs.rsd, sizeof(p->vs.rsd));
-   p->vs_rsd = vs_rsd.gpu;
-
    /* Blend shaders: an attachment the fixed-function unit cannot blend, the function writing it */
    for (unsigned rt = 0; rt < p->rt_count; rt++) {
       struct mm_blend_state *b = &p->blend[rt];
@@ -2703,7 +2703,7 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
       b->load_destination = pan_blend_reads_dest(eq);
       b->opaque = false;
       p->blend_shader[rt] = mm_blend_shader(dev, p->rt_formats[rt], &eq, p->fs.info.bifrost.blend[rt].type,
-                                            p->fs.info.bifrost.blend_src1_type, rt);
+                                            p->fs.info.bifrost.blend_src1_type, rt, p->sample_count);
       if (!p->blend_shader[rt])
          goto fail;
       /* Bifrost: the blend shader and the fragment shader in one 4 GB region, 16-byte aligned; the fragment shader's
@@ -2716,7 +2716,7 @@ mm_pipeline_new(struct mm_device *dev, const struct mm_pipeline_desc *desc)
       }
    }
 
-   if (!mm_link_varyings(p) || !mm_pack_fs_state(p))
+   if (!mm_pipeline_state(p))
       goto fail;
    mm_write_barrier(); /* P8: its state records (attributes, renderer state) out to the GPU from the pipeline's thread */
    return p;
@@ -3194,17 +3194,26 @@ mm_pass_begin(struct mm_device *dev, const struct mm_pass_desc *desc)
       tiler.fb_height = height;
       tiler.heap = pass->tiler_heap_desc.gpu;
       tiler.sample_pattern = pan_sample_pattern(pass->layout.sample_count);
+#if PAN_ARCH >= 9
+      tiler.first_provoking_vertex = true; /* Metal's flat varyings take the first vertex (v6: PRIMITIVE's) */
+#endif
    }
+#if PAN_ARCH >= 9
+   pass->tiler_ctx.valhall.desc = pass->tiler_ctx_desc.gpu;
+#else
    pass->tiler_ctx.bifrost.desc = pass->tiler_ctx_desc.gpu;
+#endif
    return pass;
 }
 
+#if PAN_ARCH < 9
 /* mesa_vertices_per_prim() of Metal's primitive types */
 static unsigned
 mm_vertices_per_prim(uint32_t primitive)
 {
    return primitive == MM_PRIM_POINT ? 1 : primitive <= MM_PRIM_LINE_STRIP ? 2 : 3;
 }
+#endif
 
 static enum mali_draw_mode
 mm_draw_mode(uint32_t primitive)
@@ -3213,6 +3222,7 @@ mm_draw_mode(uint32_t primitive)
    return mmt_draw_mode(primitive, &mode) ? (enum mali_draw_mode)mode : MALI_DRAW_MODE_NONE;
 }
 
+#if PAN_ARCH < 9
 /* A varying buffer of `count` vertices of `stride` bytes (panfrost_bi_emit_varyings_buffer). */
 static uint64_t
 mm_varying_buffer(struct mm_pass *pass, struct mali_attribute_buffer_packed *slot, unsigned stride, unsigned count)
@@ -3230,6 +3240,8 @@ mm_varying_buffer(struct mm_pass *pass, struct mali_attribute_buffer_packed *slo
    }
    return t.gpu;
 }
+
+#endif
 
 /* P5: a constant buffer the GPU cannot read in place (setBytes:, or bound at an offset off 16 bytes: a UNIFORM_BUFFER
  * record's address is in 16-byte units), copied into the pass. Only what the function can read of it is copied
@@ -3302,6 +3314,326 @@ mm_switch_skips(struct mm_pass *pass, const struct mm_pipeline *p, const struct 
    }
    pthread_mutex_unlock(&lock);
    return true;
+}
+
+void
+mm_pass_note_draw(struct mm_pass *pass, const struct mm_draw_state *s, uint64_t vertex_job, uint64_t tiler_job,
+                  uint32_t padded, uint32_t jobs)
+{
+   const struct mm_draw *d = s->d;
+   if (pass->nr_notes == pass->cap_notes) {
+      const unsigned cap = pass->cap_notes ? 2 * pass->cap_notes : 16;
+      struct mm_draw_note *notes = realloc(pass->notes, cap * sizeof(*notes));
+      if (notes) { /* without room the report says less, the draw is not refused */
+         pass->notes = notes;
+         pass->cap_notes = cap;
+      }
+   }
+   if (pass->nr_notes < pass->cap_notes)
+      pass->notes[pass->nr_notes++] = (struct mm_draw_note){
+         .vertex_job = vertex_job, .tiler_job = tiler_job, .pipeline = s->p, .first = s->first, .range = s->range,
+         .instances = s->instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
+         .primitive = d->primitive, .textures = d->texture_count};
+   pass->jobs += jobs;
+}
+
+/* ---- a draw's jobs on Bifrost v6 -------------------------------------------------------------------------------- */
+
+#if PAN_ARCH < 9
+void
+mm_pack_ubo(void *table, unsigned index, uint64_t gpu, uint32_t size)
+{
+   pan_pack(&((struct mali_uniform_buffer_packed *)table)[index], UNIFORM_BUFFER, cfg) {
+      cfg.entries = DIV_ROUND_UP(size, 16);
+      cfg.pointer = gpu;
+   }
+}
+
+bool
+mm_draw_jobs(struct mm_pass *pass, const struct mm_draw_state *s)
+{
+   const struct mm_draw *d = s->d;
+   const struct mm_pipeline *p = s->p;
+   const uint32_t first = s->first, range = s->range, instances = s->instances;
+
+   /* Instances (PanVK's jm draw and Gallium's, non-IDVS): the vertex job shades instances x range vertices, each
+    * instance `padded` apart in the varyings (pan_padded_vertex_count, a size the hardware can divide by); the
+    * per-vertex attributes repeat with that period (1D_MODULUS). One instance keeps the plain layout. */
+   const unsigned padded = instances > 1 ? pan_padded_vertex_count(range) : range;
+
+   struct pan_pool *pool = &pass->pool.base;
+   struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
+   struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
+   struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
+   const unsigned nr_attr_bufs = p->attribute_buffer_count + 1; /* + the empty one that stops Bifrost's prefetch */
+   const unsigned nr_attrs = MAX2(p->attribute_count, p->vs.info.attribute_count);
+   struct pan_ptr attr_bufs = pan_pool_alloc_desc_array(pool, nr_attr_bufs, ATTRIBUTE_BUFFER);
+   struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
+   const unsigned nr_vary_bufs = util_bitcount(p->present);
+   struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
+   if (!vertex.cpu || !tiler.cpu || !viewport.cpu || !attr_bufs.cpu || !attrs.cpu || !vary_bufs.cpu)
+      return false;
+
+   /* Vertex attributes (panfrost_emit_vertex_data): buffer addresses rounded down to 64 bytes, the rest in the
+    * record's offset. */
+   struct mali_attribute_buffer_packed *ab = attr_bufs.cpu;
+   unsigned misalign[ARRAY_SIZE(p->buffer_stride)] = {0};
+   for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
+      const uint64_t addr = d->vertex_buffers[b];
+      misalign[b] = addr & 63;
+      pan_pack(&ab[b], ATTRIBUTE_BUFFER, cfg) {
+         /* every buffer steps per vertex (a per-instance step function refuses at the pipeline) */
+         cfg.type = instances > 1 ? MALI_ATTRIBUTE_TYPE_1D_MODULUS : MALI_ATTRIBUTE_TYPE_1D;
+         if (instances > 1)
+            cfg.divisor = padded;
+         cfg.pointer = addr & ~63ull;
+         cfg.stride = p->buffer_stride[b];
+         cfg.size = d->vertex_buffer_size[b] + misalign[b];
+      }
+   }
+   pan_pack(&ab[p->attribute_buffer_count], ATTRIBUTE_BUFFER, cfg)
+      ;
+   struct mali_attribute_packed *ar = attrs.cpu;
+   for (unsigned i = 0; i < MAX2(nr_attrs, 1); i++) {
+      if (i < p->attribute_count && p->attrs[i].format != 0) {
+         const struct mm_vertex_attribute *a = &p->attrs[i];
+         pan_pack(&ar[i], ATTRIBUTE, cfg) {
+            cfg.buffer_index = a->buffer;
+            cfg.format = GENX(pan_format_from_pipe_format)(mm_vertex_pipe_format(a->format))->hw;
+            cfg.offset = a->offset + misalign[a->buffer];
+         }
+      } else {
+         pan_pack(&ar[i], ATTRIBUTE, cfg)
+            cfg.format = MALI_PACK_FMT(CONSTANT, 0000, L);
+      }
+   }
+
+   /* Varying buffers (panfrost_bi_emit_varying_descriptor): the general section, then the positions; the records
+    * that point into them were packed with the pipeline. */
+   struct mali_attribute_buffer_packed *vb = vary_bufs.cpu;
+   /* the VS writes at the vertex id, from 0; instances `padded` apart (PanVK: padded x instances; `first` more kept) */
+   const unsigned count = first + (instances > 1 ? padded * instances : range);
+   memset(&vb[nr_vary_bufs], 0, sizeof(*vb));
+   if (p->present & BITFIELD_BIT(PAN_VARY_GENERAL)) {
+      if (!mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_GENERAL)], p->general_stride, count))
+         return false;
+   }
+   const uint64_t positions =
+      mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_POSITION)], sizeof(float) * 4, count);
+   if (!positions)
+      return false;
+   uint64_t psiz = 0;
+   if (p->present & BITFIELD_BIT(PAN_VARY_PSIZ)) {
+      psiz = mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_PSIZ)], 2, count);
+      if (!psiz)
+         return false;
+   }
+   /* a point's size: the function's point_size (fp16, per vertex), or Metal's default of one pixel */
+   const bool size_array = d->primitive == MM_PRIM_POINT && psiz;
+   if (pass->dbg_draws < ARRAY_SIZE(pass->dbg_positions)) {
+      pass->dbg_positions[pass->dbg_draws] = positions;
+      pass->dbg_counts[pass->dbg_draws++] = count;
+   }
+
+   pan_cast_and_pack(viewport.cpu, VIEWPORT, cfg) {
+      cfg.scissor_minimum_x = s->minx;
+      cfg.scissor_minimum_y = s->miny;
+      cfg.scissor_maximum_x = s->maxx;
+      cfg.scissor_maximum_y = s->maxy;
+      cfg.minimum_z = s->minz;
+      cfg.maximum_z = s->maxz;
+   }
+
+   /* jm_launch_draw(), non-IDVS: the vertex job shades the range, from `first`, once an instance. */
+   struct mali_invocation_packed invocation;
+   if (instances > 1) {
+      pan_pack_work_groups_compute(&invocation, 1, range, instances, 1, 1, 1, true, false);
+   } else {
+      pan_pack(&invocation, INVOCATION, cfg) {
+         cfg.invocations = range - 1;
+         cfg.size_y_shift = 0;
+         cfg.size_z_shift = 0;
+         cfg.workgroups_x_shift = 0;
+         cfg.workgroups_y_shift = 0;
+         cfg.workgroups_z_shift = 32;
+         cfg.thread_group_split = MALI_SPLIT_MIN_EFFICIENT;
+      }
+   }
+
+   memcpy(pan_section_ptr(vertex.cpu, COMPUTE_JOB, INVOCATION), &invocation, pan_size(INVOCATION));
+   pan_section_pack(vertex.cpu, COMPUTE_JOB, PARAMETERS, cfg) {
+      cfg.job_task_split = 5;
+   }
+   pan_section_pack(vertex.cpu, COMPUTE_JOB, DRAW, cfg) {
+      cfg.state = p->vs_rsd;
+      cfg.attributes = attrs.gpu;
+      cfg.attribute_buffers = attr_bufs.gpu;
+      cfg.varyings = p->vs_varying_count ? p->varyings : 0;
+      cfg.varying_buffers = cfg.varyings ? vary_bufs.gpu : 0;
+      cfg.thread_storage = pass->tls.gpu;
+      cfg.offset_start = first; /* both jobs, as panvk: the vertex job shades the vertices the tiler reads */
+      cfg.instance_size = instances > 1 ? padded : 1;
+      cfg.uniform_buffers = s->ubos[0];
+      cfg.textures = s->textures[0];
+      cfg.samplers = s->samplers[0];
+      cfg.push_uniforms = s->push[0];
+   }
+
+   memcpy(pan_section_ptr(tiler.cpu, TILER_JOB, INVOCATION), &invocation, pan_size(INVOCATION));
+   pan_section_pack(tiler.cpu, TILER_JOB, PRIMITIVE, cfg) {
+      cfg.draw_mode = s->mode;
+      cfg.first_provoking_vertex = true; /* Metal's flat varyings take the first vertex */
+      cfg.low_depth_cull = true;
+      cfg.high_depth_cull = true;
+      cfg.index_count = d->vertex_count;
+      if (d->index_size) {
+         /* panvk's direct indexed draw: the indices, and the offset that takes index `first - base_vertex` to the
+          * vertex job's first vertex. */
+         cfg.index_type = d->index_size == 4 ? MALI_INDEX_TYPE_UINT32 : MALI_INDEX_TYPE_UINT16;
+         cfg.indices = d->index_gpu;
+         cfg.base_vertex_offset = (int64_t)d->base_vertex - first;
+         if (d->primitive == MM_PRIM_LINE_STRIP || d->primitive == MM_PRIM_TRIANGLE_STRIP)
+            cfg.primitive_restart = MALI_PRIMITIVE_RESTART_IMPLICIT;
+      } else {
+         cfg.index_type = MALI_INDEX_TYPE_NONE;
+      }
+      cfg.job_task_split = 6;
+      cfg.secondary_shader = false;
+      if (size_array)
+         cfg.point_size_array_format = MALI_POINT_SIZE_ARRAY_FORMAT_FP16;
+   }
+   pan_section_pack(tiler.cpu, TILER_JOB, PRIMITIVE_SIZE, cfg) {
+      if (size_array)
+         cfg.size_array = psiz;
+      else
+         cfg.fixed_sized = 1.0f; /* Metal draws lines one pixel wide, and points one pixel without point_size */
+   }
+   /* MM_DEPTH: in a pass with a depth or a stencil attachment the draw's own RENDERER_STATE and BLENDs, with its
+    * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
+    * pipeline and state) */
+   uint64_t fs_rsd = p->fs_rsd;
+   if (pass->z_image || pass->s_image) {
+      if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
+         fs_rsd = pass->zs_last_rsd;
+      } else {
+         struct pan_ptr t = pan_pool_alloc_desc_aggregate(&pass->pool.base, PAN_DESC(RENDERER_STATE),
+                                                          PAN_DESC_ARRAY(p->rt_count, BLEND));
+         if (!t.cpu)
+            return false;
+         struct mali_renderer_state_packed rsd;
+         mm_fs_rsd(p, &d->zs, pass->z_image != NULL, pass->s_image != NULL,
+                   pass->layout.z_format == PIPE_FORMAT_Z32_FLOAT, &rsd);
+         memcpy(t.cpu, &rsd, sizeof(rsd));
+         memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
+                p->rt_count * pan_size(BLEND));
+         fs_rsd = pass->zs_last_rsd = t.gpu;
+         pass->zs_last_pipeline = p;
+         memset(&pass->zs_last, 0, sizeof(pass->zs_last)); /* its padding too: compared whole */
+         pass->zs_last = d->zs;
+         pass->zs_states++;
+      }
+   }
+   pan_section_pack(tiler.cpu, TILER_JOB, TILER, cfg) {
+      cfg.address = pass->tiler_ctx_desc.gpu;
+   }
+   pan_section_pack(tiler.cpu, TILER_JOB, PADDING, cfg)
+      ;
+   pan_section_pack(tiler.cpu, TILER_JOB, DRAW, cfg) {
+      /* Metal's winding is the one seen in the target, as Vulkan's: panvk's mapping, with our y flip in the viewport
+       * transform before the tiler sees the positions. */
+      cfg.cull_front_face = d->cull_front;
+      cfg.cull_back_face = d->cull_back;
+      cfg.front_face_ccw = d->front_ccw;
+      cfg.position = positions;
+      cfg.state = fs_rsd;
+      cfg.viewport = viewport.gpu;
+      cfg.varyings = p->fs_varying_count ? p->varyings + pan_size(ATTRIBUTE) * p->vs_varying_count : 0;
+      cfg.varying_buffers = cfg.varyings ? vary_bufs.gpu : 0;
+      cfg.thread_storage = pass->tls.gpu;
+      cfg.offset_start = first;
+      cfg.instance_size = instances > 1 ? padded : 1;
+      /* panvk_emit_tiler_dcd: the primitives of an instance, padded as a vertex count is */
+      cfg.instance_primitive_size = pan_padded_vertex_count(
+         DIV_ROUND_UP(instances > 1 ? padded : d->vertex_count, mm_vertices_per_prim(d->primitive)));
+      cfg.uniform_buffers = s->ubos[1];
+      cfg.textures = s->textures[1];
+      cfg.samplers = s->samplers[1];
+      cfg.push_uniforms = s->push[1];
+   }
+
+   const unsigned vertex_index =
+      pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_VERTEX, false, false, 0, 0, &vertex, false);
+   if (!mm_sw.no_tiler) /* MM_NO_TILER: the vertex jobs alone (an experiment: nothing is drawn) */
+      pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_TILER, false, false, vertex_index, 0, &tiler, false);
+   if (pass->dbg_draws && pass->dbg_draws <= ARRAY_SIZE(pass->dbg_tiler_job)) {
+      pass->dbg_vertex_job[pass->dbg_draws - 1] = vertex.gpu;
+      pass->dbg_tiler_job[pass->dbg_draws - 1] = tiler.gpu;
+   }
+   mm_pass_note_draw(pass, s, vertex.gpu, tiler.gpu, padded, mm_sw.no_tiler ? 1 : 2);
+   return true;
+}
+#endif
+
+/* The vertices an indexed draw shades, [*first, *first + *range): the range of its indices, read here on the CPU as
+ * PanVK's STARBITE_PANVK_CPU_DIRECT path does (no helper jobs). Strips restart at the all-ones index, which Metal
+ * always enables. False with mm_set_error, or with *range 0: nothing to draw. */
+static bool
+mm_draw_indices(struct mm_pass *pass, const struct mm_draw *d, uint32_t *first, uint32_t *range)
+{
+   if (!d->index_cpu) {
+      mm_set_error("mali-metal: not supported: indices the CPU cannot read (a private index buffer)");
+      return false;
+   }
+   pass->stats.index_read_bytes += (uint64_t)d->vertex_count * d->index_size;
+   const bool strip = d->primitive == MM_PRIM_LINE_STRIP || d->primitive == MM_PRIM_TRIANGLE_STRIP;
+   const uint32_t restart = d->index_size == 2 ? UINT16_MAX : UINT32_MAX;
+   uint32_t lo = UINT32_MAX, hi = 0;
+   for (uint32_t i = 0; i < d->vertex_count; i++) {
+      uint32_t v;
+      if (d->index_size == 2) {
+         uint16_t h;
+         memcpy(&h, (const char *)d->index_cpu + 2 * i, 2);
+         v = h;
+      } else {
+         memcpy(&v, (const char *)d->index_cpu + 4 * i, 4);
+      }
+      if (strip && v == restart)
+         continue;
+      lo = MIN2(lo, v);
+      hi = MAX2(hi, v);
+   }
+   *range = 0;
+   if (lo > hi)
+      return true; /* restarts only: nothing to draw */
+   const int64_t f = (int64_t)lo + d->base_vertex;
+   if (f < 0 || f + (hi - lo) >= INT32_MAX) {
+      mm_set_error("mali-metal: base vertex %d moves index %u to vertex %lld", d->base_vertex, lo, (long long)f);
+      return false;
+   }
+   *first = (uint32_t)f;
+   *range = hi - lo + 1;
+   return true;
+}
+
+/* Whether the draw needs the range of its indices. Bifrost v6 does: its vertex job shades a range. The Mali-G77's
+ * tiler asks for the vertices it finds in the index buffer itself, so there the range only bounds what is cleaned out
+ * of the processor's cache, which a buffer of the driver's own does not need: reading a draw's indices back out of
+ * write-combined memory costs more than the rest of the draw. */
+static bool
+mm_draw_wants_range(const struct mm_pass *pass, const struct mm_draw *d)
+{
+   const struct mm_gpu *gpu = pass->dev->gpu;
+   if (PAN_ARCH < 9 || !gpu->ops->is_imported)
+      return PAN_ARCH < 9 || d->index_cpu;
+   if (!d->index_cpu)
+      return false;
+   for (unsigned b = 0; b < d->pipeline->attribute_buffer_count; b++)
+      if (gpu->ops->is_imported(gpu->impl, d->vertex_buffers[b]))
+         return true;
+   u_foreach_bit(i, d->pipeline->vs.device_buffers & d->pipeline->vs.dev_known)
+      if (d->buffers[0][i].gpu && gpu->ops->is_imported(gpu->impl, d->buffers[0][i].gpu))
+         return true;
+   return false;
 }
 
 bool
@@ -3387,139 +3719,67 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
       }
    }
 
-   /* The vertices the draw shades, [first, first + range): Metal's for a plain draw; for an indexed one the range of
-    * its indices, read here on the CPU as PanVK's STARBITE_PANVK_CPU_DIRECT path does (no helper jobs). Strips restart
-    * at the all-ones index, which Metal always enables. */
+   const uint32_t instances = MAX2(d->instance_count, 1);
+   struct mm_draw_state st = {.d = d, .p = p, .mode = mode, .instances = instances};
+
+   /* The viewport (MTLViewport: y down in the target, NDC y up); without one, the whole target */
+   const double vx = d->viewport[2] > 0 ? d->viewport[0] : 0, vy = d->viewport[2] > 0 ? d->viewport[1] : 0;
+   const double vw = d->viewport[2] > 0 ? d->viewport[2] : pass->layout.width_px;
+   const double vh = d->viewport[2] > 0 ? d->viewport[3] : pass->layout.height_px;
+   const double zn = d->viewport[2] > 0 ? d->viewport[4] : 0.0, zf = d->viewport[2] > 0 ? d->viewport[5] : 1.0;
+
+   /* Viewport and scissor (panfrost_emit_viewport): inclusive maxima, clamped to the target. */
+   unsigned minx = MIN2(pass->layout.width_px, (unsigned)MAX2(vx, 0.0));
+   unsigned miny = MIN2(pass->layout.height_px, (unsigned)MAX2(vy, 0.0));
+   unsigned maxx = MIN2(pass->layout.width_px, (unsigned)MAX2(vx + vw, 0.0));
+   unsigned maxy = MIN2(pass->layout.height_px, (unsigned)MAX2(vy + vh, 0.0));
+   if (d->scissor[2]) {
+      minx = MAX2(minx, d->scissor[0]);
+      miny = MAX2(miny, d->scissor[1]);
+      maxx = MIN2(maxx, d->scissor[0] + d->scissor[2]);
+      maxy = MIN2(maxy, d->scissor[1] + d->scissor[3]);
+   }
+   if (minx >= maxx || miny >= maxy)
+      return true; /* the scissor culls everything: Metal draws nothing */
+   st.minx = minx;
+   st.miny = miny;
+   st.maxx = maxx - 1;
+   st.maxy = maxy - 1;
+   st.minz = MIN2(zn, zf);
+   st.maxz = MAX2(zn, zf);
+
+   /* The vertices the draw shades, [first, first + range): Metal's for a plain draw, the range of its indices for an
+    * indexed one. */
    uint32_t first = d->vertex_start, range = d->vertex_count;
    if (d->index_size) {
       if (d->index_size != 2 && d->index_size != 4) {
          mm_set_error("mali-metal: not supported: %u-byte indices", d->index_size);
          return false;
       }
-      if (!d->index_cpu || !d->index_gpu) {
+      if (!d->index_gpu) {
          mm_set_error("mali-metal: not supported: indices the CPU cannot read (a private index buffer)");
          return false;
       }
-      pass->stats.index_read_bytes += (uint64_t)d->vertex_count * d->index_size;
-      const bool strip = d->primitive == MM_PRIM_LINE_STRIP || d->primitive == MM_PRIM_TRIANGLE_STRIP;
-      const uint32_t restart = d->index_size == 2 ? UINT16_MAX : UINT32_MAX;
-      uint32_t lo = UINT32_MAX, hi = 0;
-      for (uint32_t i = 0; i < d->vertex_count; i++) {
-         uint32_t v;
-         if (d->index_size == 2) {
-            uint16_t h;
-            memcpy(&h, (const char *)d->index_cpu + 2 * i, 2);
-            v = h;
-         } else {
-            memcpy(&v, (const char *)d->index_cpu + 4 * i, 4);
-         }
-         if (strip && v == restart)
-            continue;
-         lo = MIN2(lo, v);
-         hi = MAX2(hi, v);
+      if (mm_draw_wants_range(pass, d)) {
+         if (!mm_draw_indices(pass, d, &first, &range))
+            return false;
+         if (!range)
+            return true;
+      } else {
+         first = range = 0; /* not known, and nothing asks */
       }
-      if (lo > hi)
-         return true; /* restarts only: nothing to draw */
-      const int64_t f = (int64_t)lo + d->base_vertex;
-      if (f < 0 || f + (hi - lo) >= INT32_MAX) {
-         mm_set_error("mali-metal: base vertex %d moves index %u to vertex %lld", d->base_vertex, lo, (long long)f);
-         return false;
-      }
-      first = (uint32_t)f;
-      range = hi - lo + 1;
    }
 
-   /* Instances (PanVK's jm draw and Gallium's, non-IDVS): the vertex job shades instances x range vertices, each
-    * instance `padded` apart in the varyings (pan_padded_vertex_count, a size the hardware can divide by); the
-    * per-vertex attributes repeat with that period (1D_MODULUS). One instance keeps the plain layout. */
-   const uint32_t instances = MAX2(d->instance_count, 1);
-   const unsigned padded = instances > 1 ? pan_padded_vertex_count(range) : range;
-   if (instances > 1 && (uint64_t)padded * instances + first >= INT32_MAX) {
+   st.first = first;
+   st.range = range;
+   if (PAN_ARCH < 9 && instances > 1 && (uint64_t)pan_padded_vertex_count(range) * instances + first >= INT32_MAX) {
       mm_set_error("mali-metal: %u instances of %u vertices", instances, range);
       return false;
    }
 
    struct pan_pool *pool = &pass->pool.base;
-   struct pan_ptr vertex = pan_pool_alloc_desc(pool, COMPUTE_JOB);
-   struct pan_ptr tiler = pan_pool_alloc_desc(pool, TILER_JOB);
-   struct pan_ptr viewport = pan_pool_alloc_desc(pool, VIEWPORT);
-   const unsigned nr_attr_bufs = p->attribute_buffer_count + 1; /* + the empty one that stops Bifrost's prefetch */
-   const unsigned nr_attrs = MAX2(p->attribute_count, p->vs.info.attribute_count);
-   struct pan_ptr attr_bufs = pan_pool_alloc_desc_array(pool, nr_attr_bufs, ATTRIBUTE_BUFFER);
-   struct pan_ptr attrs = pan_pool_alloc_desc_array(pool, MAX2(nr_attrs, 1), ATTRIBUTE);
-   const unsigned nr_vary_bufs = util_bitcount(p->present);
-   struct pan_ptr vary_bufs = pan_pool_alloc_desc_array(pool, nr_vary_bufs + 1, ATTRIBUTE_BUFFER);
-   if (!vertex.cpu || !tiler.cpu || !viewport.cpu || !attr_bufs.cpu || !attrs.cpu || !vary_bufs.cpu)
-      return false;
-
-   /* Vertex attributes (panfrost_emit_vertex_data): buffer addresses rounded down to 64 bytes, the rest in the
-    * record's offset. */
-   struct mali_attribute_buffer_packed *ab = attr_bufs.cpu;
-   unsigned misalign[ARRAY_SIZE(p->buffer_stride)] = {0};
-   for (unsigned b = 0; b < p->attribute_buffer_count; b++) {
-      const uint64_t addr = d->vertex_buffers[b];
-      misalign[b] = addr & 63;
-      pan_pack(&ab[b], ATTRIBUTE_BUFFER, cfg) {
-         /* every buffer steps per vertex (a per-instance step function refuses at the pipeline) */
-         cfg.type = instances > 1 ? MALI_ATTRIBUTE_TYPE_1D_MODULUS : MALI_ATTRIBUTE_TYPE_1D;
-         if (instances > 1)
-            cfg.divisor = padded;
-         cfg.pointer = addr & ~63ull;
-         cfg.stride = p->buffer_stride[b];
-         cfg.size = d->vertex_buffer_size[b] + misalign[b];
-      }
-   }
-   pan_pack(&ab[p->attribute_buffer_count], ATTRIBUTE_BUFFER, cfg)
-      ;
-   struct mali_attribute_packed *ar = attrs.cpu;
-   for (unsigned i = 0; i < MAX2(nr_attrs, 1); i++) {
-      if (i < p->attribute_count && p->attrs[i].format != 0) {
-         const struct mm_vertex_attribute *a = &p->attrs[i];
-         pan_pack(&ar[i], ATTRIBUTE, cfg) {
-            cfg.buffer_index = a->buffer;
-            cfg.format = GENX(pan_format_from_pipe_format)(mm_vertex_pipe_format(a->format))->hw;
-            cfg.offset = a->offset + misalign[a->buffer];
-         }
-      } else {
-         pan_pack(&ar[i], ATTRIBUTE, cfg)
-            cfg.format = MALI_PACK_FMT(CONSTANT, 0000, L);
-      }
-   }
-
-   /* Varying buffers (panfrost_bi_emit_varying_descriptor): the general section, then the positions; the records
-    * that point into them were packed with the pipeline. */
-   struct mali_attribute_buffer_packed *vb = vary_bufs.cpu;
-   /* the VS writes at the vertex id, from 0; instances `padded` apart (PanVK: padded x instances; `first` more kept) */
-   const unsigned count = first + (instances > 1 ? padded * instances : range);
-   memset(&vb[nr_vary_bufs], 0, sizeof(*vb));
-   if (p->present & BITFIELD_BIT(PAN_VARY_GENERAL)) {
-      if (!mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_GENERAL)], p->general_stride, count))
-         return false;
-   }
-   const uint64_t positions =
-      mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_POSITION)], sizeof(float) * 4, count);
-   if (!positions)
-      return false;
-   uint64_t psiz = 0;
-   if (p->present & BITFIELD_BIT(PAN_VARY_PSIZ)) {
-      psiz = mm_varying_buffer(pass, &vb[mm_varying_index(p->present, PAN_VARY_PSIZ)], 2, count);
-      if (!psiz)
-         return false;
-   }
-   /* a point's size: the function's point_size (fp16, per vertex), or Metal's default of one pixel */
-   const bool size_array = d->primitive == MM_PRIM_POINT && psiz;
-   if (pass->dbg_draws < ARRAY_SIZE(pass->dbg_positions)) {
-      pass->dbg_positions[pass->dbg_draws] = positions;
-      pass->dbg_counts[pass->dbg_draws++] = count;
-   }
-
    /* Push uniforms: the vertex function's viewport transform (MTLViewport: y down in the target, NDC y up), then
     * any constant the compiler promoted. */
-   const double vx = d->viewport[2] > 0 ? d->viewport[0] : 0, vy = d->viewport[2] > 0 ? d->viewport[1] : 0;
-   const double vw = d->viewport[2] > 0 ? d->viewport[2] : pass->layout.width_px;
-   const double vh = d->viewport[2] > 0 ? d->viewport[3] : pass->layout.height_px;
-   const double zn = d->viewport[2] > 0 ? d->viewport[4] : 0.0, zf = d->viewport[2] > 0 ? d->viewport[5] : 1.0;
-   uint64_t push[2] = {0};
    for (unsigned stage = 0; stage < 2; stage++) {
       const struct pan_shader_info *info = stage ? &p->fs.info : &p->vs.info;
       if (!info->fau.count)
@@ -3534,7 +3794,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
          const float sysvals[8] = {vw / 2, -vh / 2, zf - zn, 0, vx + vw / 2, vy + vh / 2, zn, 0};
          memcpy(w, sysvals, MIN2(sizeof(sysvals), words * 4));
          if (words > 3)
-            w[3] = first; /* raw vertex offset: Metal's vertexStart, or the lowest index plus baseVertex, as PanVK */
+            w[3] = PAN_ARCH >= 9 ? 0 : first; /* raw vertex offset: Metal's vertexStart, or the lowest index plus baseVertex, as PanVK */
          if (words > 7)
             w[7] = d->base_instance; /* base instance: the front end adds it to [[instance_id]] */
       } else {
@@ -3542,33 +3802,10 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
       }
       pan_fau_foreach_imm(&info->fau, i)
          w[i] = info->fau.words[i].constant;
-      push[stage] = t.gpu;
-   }
-
-   /* Viewport and scissor (panfrost_emit_viewport, v6): inclusive maxima, clamped to the target. */
-   unsigned minx = MIN2(pass->layout.width_px, (unsigned)MAX2(vx, 0.0));
-   unsigned miny = MIN2(pass->layout.height_px, (unsigned)MAX2(vy, 0.0));
-   unsigned maxx = MIN2(pass->layout.width_px, (unsigned)MAX2(vx + vw, 0.0));
-   unsigned maxy = MIN2(pass->layout.height_px, (unsigned)MAX2(vy + vh, 0.0));
-   if (d->scissor[2]) {
-      minx = MAX2(minx, d->scissor[0]);
-      miny = MAX2(miny, d->scissor[1]);
-      maxx = MIN2(maxx, d->scissor[0] + d->scissor[2]);
-      maxy = MIN2(maxy, d->scissor[1] + d->scissor[3]);
-   }
-   if (minx >= maxx || miny >= maxy)
-      return true; /* the scissor culls everything: Metal draws nothing */
-   pan_cast_and_pack(viewport.cpu, VIEWPORT, cfg) {
-      cfg.scissor_minimum_x = minx;
-      cfg.scissor_minimum_y = miny;
-      cfg.scissor_maximum_x = maxx - 1;
-      cfg.scissor_maximum_y = maxy - 1;
-      cfg.minimum_z = MIN2(zn, zf);
-      cfg.maximum_z = MAX2(zn, zf);
+      st.push[stage] = t.gpu;
    }
 
    /* Textures and samplers: tables of the descriptors packed when the objects were made, one pair per stage. */
-   uint64_t textures[2] = {0}, samplers[2] = {0};
    for (unsigned s = 0; s < 2; s++) {
       const struct pan_shader_info *info = stage_tex[s].info;
       if (info->texture_count) {
@@ -3588,7 +3825,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
             }
             memcpy((char *)t.cpu + i * pan_size(TEXTURE), &img->texture, pan_size(TEXTURE));
          }
-         textures[s] = t.gpu;
+         st.textures[s] = t.gpu;
       }
       if (info->sampler_count) {
          struct pan_ptr t = pan_pool_alloc_desc_array(pool, info->sampler_count, SAMPLER);
@@ -3601,24 +3838,22 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
             }
             memcpy((char *)t.cpu + i * pan_size(SAMPLER), &stage_tex[s].samplers[i]->packed, pan_size(SAMPLER));
          }
-         samplers[s] = t.gpu;
+         st.samplers[s] = t.gpu;
       }
    }
 
    /* Constant buffers: each stage's uniform buffer table by Metal buffer index (panfrost_emit_const_buf, without its
     * sysval UBO: ours are pushed). The compiler pushes none of them (no pushable_ubos), so every load reads the table.
     * Bytes the GPU cannot read in place (setBytes:, or an offset off 16 bytes) are copied into the pass. */
-   uint64_t ubos[2] = {0};
    /* P6: what the GPU reads in place of each constant buffer (mm_pass_use below); a copied one it does not read */
    uint32_t ubo_in_place[2] = {0}, ubo_gpu_read[2][MM_MAX_BUFFERS];
    for (unsigned stage = 0; stage < 2; stage++) {
       const struct pan_shader_info *info = stage ? &p->fs.info : &p->vs.info;
       if (!info->ubo_count)
          continue;
-      struct pan_ptr t = pan_pool_alloc_desc_array(pool, info->ubo_count, UNIFORM_BUFFER);
+      struct pan_ptr t = pan_pool_alloc_desc_array(pool, info->ubo_count, MM_UBO_RECORD);
       if (!t.cpu)
          return false;
-      struct mali_uniform_buffer_packed *u = t.cpu;
       /* The slots below the highest that the function does not read (a vertex buffer's index, say): 16 zero bytes. */
       const uint32_t used = info->ubo_mask & BITFIELD_MASK(info->ubo_count);
       if (used != BITFIELD_MASK(info->ubo_count)) {
@@ -3630,19 +3865,13 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
             pass->zero_ubo_gpu = z.gpu;
          }
          for (unsigned i = 0; i < info->ubo_count; i++) {
-            pan_pack(&u[i], UNIFORM_BUFFER, cfg) {
-               cfg.entries = 1;
-               cfg.pointer = pass->zero_ubo_gpu;
-            }
+            mm_pack_ubo(t.cpu, i, pass->zero_ubo_gpu, 16);
          }
       }
       const struct mm_shader *sh = stage ? &p->fs : &p->vs;
       u_foreach_bit(i, used) {
          if ((int)i == sh->const_ubo) {
-            pan_pack(&u[i], UNIFORM_BUFFER, cfg) {
-               cfg.entries = DIV_ROUND_UP(sh->const_size, 16);
-               cfg.pointer = sh->const_data;
-            }
+            mm_pack_ubo(t.cpu, i, sh->const_data, sh->const_size);
             continue;
          }
          if ((int)i == sh->table_ubo) {
@@ -3684,10 +3913,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
                const uint32_t entry[4] = {(uint32_t)addr, (uint32_t)(addr >> 32), b->size, 0};
                memcpy((uint8_t *)table.cpu + MM_KT_BUFFERS + 16 * j, entry, sizeof(entry));
             }
-            pan_pack(&u[i], UNIFORM_BUFFER, cfg) {
-               cfg.entries = MM_KT_BYTES / 16;
-               cfg.pointer = table.gpu;
-            }
+            mm_pack_ubo(t.cpu, i, table.gpu, MM_KT_BYTES);
             continue;
          }
          const struct mm_buffer_binding *b =
@@ -3712,153 +3938,14 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
             ubo_in_place[stage] |= 1u << i;
             ubo_gpu_read[stage][i] = sh->ubo_read[i] ? MIN2(size, sh->ubo_read[i]) : size;
          }
-         pan_pack(&u[i], UNIFORM_BUFFER, cfg) {
-            cfg.entries = DIV_ROUND_UP(size, 16);
-            cfg.pointer = addr;
-         }
+         mm_pack_ubo(t.cpu, i, addr, size);
       }
-      ubos[stage] = t.gpu;
+      st.ubos[stage] = t.gpu;
    }
 
-   /* jm_launch_draw(), non-IDVS: the vertex job shades the range, from `first`, once an instance. */
-   struct mali_invocation_packed invocation;
-   if (instances > 1) {
-      pan_pack_work_groups_compute(&invocation, 1, range, instances, 1, 1, 1, true, false);
-   } else {
-      pan_pack(&invocation, INVOCATION, cfg) {
-         cfg.invocations = range - 1;
-         cfg.size_y_shift = 0;
-         cfg.size_z_shift = 0;
-         cfg.workgroups_x_shift = 0;
-         cfg.workgroups_y_shift = 0;
-         cfg.workgroups_z_shift = 32;
-         cfg.thread_group_split = MALI_SPLIT_MIN_EFFICIENT;
-      }
-   }
+   if (!mm_draw_jobs(pass, &st))
+      return false;
 
-   memcpy(pan_section_ptr(vertex.cpu, COMPUTE_JOB, INVOCATION), &invocation, pan_size(INVOCATION));
-   pan_section_pack(vertex.cpu, COMPUTE_JOB, PARAMETERS, cfg) {
-      cfg.job_task_split = 5;
-   }
-   pan_section_pack(vertex.cpu, COMPUTE_JOB, DRAW, cfg) {
-      cfg.state = p->vs_rsd;
-      cfg.attributes = attrs.gpu;
-      cfg.attribute_buffers = attr_bufs.gpu;
-      cfg.varyings = p->vs_varying_count ? p->varyings : 0;
-      cfg.varying_buffers = cfg.varyings ? vary_bufs.gpu : 0;
-      cfg.thread_storage = pass->tls.gpu;
-      cfg.offset_start = first; /* both jobs, as panvk: the vertex job shades the vertices the tiler reads */
-      cfg.instance_size = instances > 1 ? padded : 1;
-      cfg.uniform_buffers = ubos[0];
-      cfg.textures = textures[0];
-      cfg.samplers = samplers[0];
-      cfg.push_uniforms = push[0];
-   }
-
-   memcpy(pan_section_ptr(tiler.cpu, TILER_JOB, INVOCATION), &invocation, pan_size(INVOCATION));
-   pan_section_pack(tiler.cpu, TILER_JOB, PRIMITIVE, cfg) {
-      cfg.draw_mode = mode;
-      cfg.first_provoking_vertex = true; /* Metal's flat varyings take the first vertex */
-      cfg.low_depth_cull = true;
-      cfg.high_depth_cull = true;
-      cfg.index_count = d->vertex_count;
-      if (d->index_size) {
-         /* panvk's direct indexed draw: the indices, and the offset that takes index `first - base_vertex` to the
-          * vertex job's first vertex. */
-         cfg.index_type = d->index_size == 4 ? MALI_INDEX_TYPE_UINT32 : MALI_INDEX_TYPE_UINT16;
-         cfg.indices = d->index_gpu;
-         cfg.base_vertex_offset = (int64_t)d->base_vertex - first;
-         if (d->primitive == MM_PRIM_LINE_STRIP || d->primitive == MM_PRIM_TRIANGLE_STRIP)
-            cfg.primitive_restart = MALI_PRIMITIVE_RESTART_IMPLICIT;
-      } else {
-         cfg.index_type = MALI_INDEX_TYPE_NONE;
-      }
-      cfg.job_task_split = 6;
-      cfg.secondary_shader = false;
-      if (size_array)
-         cfg.point_size_array_format = MALI_POINT_SIZE_ARRAY_FORMAT_FP16;
-   }
-   pan_section_pack(tiler.cpu, TILER_JOB, PRIMITIVE_SIZE, cfg) {
-      if (size_array)
-         cfg.size_array = psiz;
-      else
-         cfg.fixed_sized = 1.0f; /* Metal draws lines one pixel wide, and points one pixel without point_size */
-   }
-   /* MM_DEPTH: in a pass with a depth or a stencil attachment the draw's own RENDERER_STATE and BLENDs, with its
-    * depth/stencil state (PanVK makes one a draw whose state changed; so here: the last one again for the same
-    * pipeline and state) */
-   uint64_t fs_rsd = p->fs_rsd;
-   if (pass->z_image || pass->s_image) {
-      if (pass->zs_last_rsd && pass->zs_last_pipeline == p && !memcmp(&pass->zs_last, &d->zs, sizeof(d->zs))) {
-         fs_rsd = pass->zs_last_rsd;
-      } else {
-         struct pan_ptr t = pan_pool_alloc_desc_aggregate(&pass->pool.base, PAN_DESC(RENDERER_STATE),
-                                                          PAN_DESC_ARRAY(p->rt_count, BLEND));
-         if (!t.cpu)
-            return false;
-         struct mali_renderer_state_packed rsd;
-         mm_fs_rsd(p, &d->zs, pass->z_image != NULL, pass->s_image != NULL,
-                   pass->layout.z_format == PIPE_FORMAT_Z32_FLOAT, &rsd);
-         memcpy(t.cpu, &rsd, sizeof(rsd));
-         memcpy((char *)t.cpu + pan_size(RENDERER_STATE), (const char *)p->fs_rsd_cpu + pan_size(RENDERER_STATE),
-                p->rt_count * pan_size(BLEND));
-         fs_rsd = pass->zs_last_rsd = t.gpu;
-         pass->zs_last_pipeline = p;
-         memset(&pass->zs_last, 0, sizeof(pass->zs_last)); /* its padding too: compared whole */
-         pass->zs_last = d->zs;
-         pass->zs_states++;
-      }
-   }
-   pan_section_pack(tiler.cpu, TILER_JOB, TILER, cfg) {
-      cfg.address = pass->tiler_ctx_desc.gpu;
-   }
-   pan_section_pack(tiler.cpu, TILER_JOB, PADDING, cfg)
-      ;
-   pan_section_pack(tiler.cpu, TILER_JOB, DRAW, cfg) {
-      /* Metal's winding is the one seen in the target, as Vulkan's: panvk's mapping, with our y flip in the viewport
-       * transform before the tiler sees the positions. */
-      cfg.cull_front_face = d->cull_front;
-      cfg.cull_back_face = d->cull_back;
-      cfg.front_face_ccw = d->front_ccw;
-      cfg.position = positions;
-      cfg.state = fs_rsd;
-      cfg.viewport = viewport.gpu;
-      cfg.varyings = p->fs_varying_count ? p->varyings + pan_size(ATTRIBUTE) * p->vs_varying_count : 0;
-      cfg.varying_buffers = cfg.varyings ? vary_bufs.gpu : 0;
-      cfg.thread_storage = pass->tls.gpu;
-      cfg.offset_start = first;
-      cfg.instance_size = instances > 1 ? padded : 1;
-      /* panvk_emit_tiler_dcd: the primitives of an instance, padded as a vertex count is */
-      cfg.instance_primitive_size = pan_padded_vertex_count(
-         DIV_ROUND_UP(instances > 1 ? padded : d->vertex_count, mm_vertices_per_prim(d->primitive)));
-      cfg.uniform_buffers = ubos[1];
-      cfg.textures = textures[1];
-      cfg.samplers = samplers[1];
-      cfg.push_uniforms = push[1];
-   }
-
-   const unsigned vertex_index =
-      pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_VERTEX, false, false, 0, 0, &vertex, false);
-   if (!mm_sw.no_tiler) /* MM_NO_TILER: the vertex jobs alone (an experiment: nothing is drawn) */
-      pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_TILER, false, false, vertex_index, 0, &tiler, false);
-   if (pass->dbg_draws && pass->dbg_draws <= ARRAY_SIZE(pass->dbg_tiler_job)) {
-      pass->dbg_vertex_job[pass->dbg_draws - 1] = vertex.gpu;
-      pass->dbg_tiler_job[pass->dbg_draws - 1] = tiler.gpu;
-   }
-   if (pass->nr_notes == pass->cap_notes) {
-      const unsigned cap = pass->cap_notes ? 2 * pass->cap_notes : 16;
-      struct mm_draw_note *notes = realloc(pass->notes, cap * sizeof(*notes));
-      if (notes) { /* without room the report says less, the draw is not refused */
-         pass->notes = notes;
-         pass->cap_notes = cap;
-      }
-   }
-   if (pass->nr_notes < pass->cap_notes)
-      pass->notes[pass->nr_notes++] = (struct mm_draw_note){
-         .vertex_job = vertex.gpu, .tiler_job = tiler.gpu, .pipeline = p, .first = first, .range = range,
-         .instances = instances, .padded = padded, .count = d->vertex_count, .index_size = d->index_size,
-         .primitive = d->primitive, .textures = d->texture_count};
-   pass->jobs += mm_sw.no_tiler ? 1 : 2;
    /* What the draw reads (its textures, vertex buffers and buffers bound by address) and what its shaders may write
     * (a buffer, where a stage writes global memory), for the caller's cache maintenance of imported memory. The
     * copies the pass made (setBytes:, setVertexBytes:, a constant buffer off 16 bytes) are the pass's own memory.
@@ -3885,8 +3972,12 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
                end = MAX2(end, p->attrs[a].offset +
                                   util_format_get_blocksize(mm_vertex_pipe_format(p->attrs[a].format)));
          const uint64_t stride = b < ARRAY_SIZE(p->buffer_stride) ? p->buffer_stride[b] : 0;
-         lo = stride * first;
-         hi = MIN2(hi, end ? stride * (first + range - 1) + end : 0);
+         if (range) {
+            lo = stride * first;
+            hi = MIN2(hi, end ? stride * (first + range - 1) + end : 0);
+         } else if (!end) {
+            hi = 0; /* no attribute reads it */
+         }
       }
       if (lo < hi)
          mm_pass_use(pass, d->vertex_buffers[b] + lo, hi - lo, false, MM_USE_VERTEX, b);
@@ -3901,7 +3992,7 @@ mm_pass_draw(struct mm_pass *pass, const struct mm_draw *d)
          uint64_t size = d->buffers[s][i].size, lo = 0;
          if (!device && mm_sync_mutation != 1)
             size = (ubo_in_place[s] >> i) & 1 ? ubo_gpu_read[s][i] : 0;
-         if (device && !s && ((sh->dev_known >> i) & 1) && mm_dev_mutation != 1 && mm_sync_mutation != 1) {
+         if (device && !s && range && ((sh->dev_known >> i) & 1) && mm_dev_mutation != 1 && mm_sync_mutation != 1) {
             /* P8: a vertex function's device buffer, read at k x vertex_id + c: the vertices this draw shades */
             lo = (uint64_t)sh->dev_kmin[i] * first + sh->dev_cmin[i];
             size = MIN2(size, (uint64_t)sh->dev_kmax[i] * (first + range - 1) + sh->dev_end[i]);
@@ -4107,15 +4198,16 @@ mm_compute_begin(struct mm_device *dev)
    return pass;
 }
 
-/* What a G72's shader cores are, where the kernel did not say (mm_gpu): the most a Bifrost v6 part has -- 32 core
- * ids, 384 threads a core (panfrost_kmod.c's v6 default) -- which can only over-allocate local storage. */
+/* What the shader cores are, where the kernel did not say (mm_gpu): the most a part of the generation has -- 32 core
+ * ids, 384 threads a core on v6 and 1024 on v9 (panfrost_kmod.c's defaults) -- which can only over-allocate local
+ * storage. */
 static struct pan_kmod_dev_props
 mm_wls_props(const struct mm_gpu *gpu)
 {
    struct pan_kmod_dev_props p = {
       .gpu_id = gpu->gpu_id,
       .shader_present = gpu->shader_present ? gpu->shader_present : 0xffffffffull,
-      .max_threads_per_core = gpu->max_threads_per_core ? gpu->max_threads_per_core : 384,
+      .max_threads_per_core = gpu->max_threads_per_core ? gpu->max_threads_per_core : PAN_ARCH >= 9 ? 1024 : 384,
       .max_tasks_per_core = MAX2(gpu->max_tasks_per_core, 1),
    };
    p.max_threads_per_wg = gpu->max_threads_per_wg ? gpu->max_threads_per_wg : p.max_threads_per_core;
@@ -4123,6 +4215,35 @@ mm_wls_props(const struct mm_gpu *gpu)
 }
 
 unsigned mm_image_mutation;
+
+#if PAN_ARCH < 9
+bool
+mm_dispatch_job(struct mm_pass *pass, const struct mm_dispatch_state *s, struct pan_ptr *job)
+{
+   const uint32_t *g = s->groups, *l = s->group_size;
+   *job = pan_pool_alloc_desc(&pass->pool.base, COMPUTE_JOB);
+   if (!job->cpu)
+      return false;
+   /* panvk_per_arch(cmd_dispatch), direct. */
+   pan_pack_work_groups_compute(pan_section_ptr(job->cpu, COMPUTE_JOB, INVOCATION), g[0], g[1], g[2], l[0], l[1], l[2],
+                                false, false);
+   pan_section_pack(job->cpu, COMPUTE_JOB, PARAMETERS, cfg) {
+      cfg.job_task_split =
+         util_logbase2_ceil(l[0] + 1) + util_logbase2_ceil(l[1] + 1) + util_logbase2_ceil(l[2] + 1);
+   }
+   pan_section_pack(job->cpu, COMPUTE_JOB, DRAW, cfg) {
+      cfg.state = s->k->rsd;
+      cfg.thread_storage = s->thread_storage;
+      cfg.uniform_buffers = s->ubos;
+      cfg.push_uniforms = s->push;
+      cfg.textures = s->textures;
+      cfg.samplers = s->samplers;
+      cfg.attributes = s->images;
+      cfg.attribute_buffers = s->image_buffers;
+   }
+   return true;
+}
+#endif
 
 bool
 mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
@@ -4144,11 +4265,12 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    }
    if (!g[0] || !g[1] || !g[2])
       return true; /* an empty grid: Metal runs nothing */
-   /* INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them (pan_pack_work_groups_compute) */
+   /* v6's INVOCATION packs the six counts minus one into 32 bits, each in ceil(log2) of them
+    * (pan_pack_work_groups_compute); v9's payload has a field for each. */
    unsigned bits = 0;
    for (unsigned i = 0; i < 3; i++)
       bits += util_logbase2_ceil(l[i]) + util_logbase2_ceil(g[i]);
-   if (bits > 32) {
+   if (PAN_ARCH < 9 && bits > 32) {
       mm_set_error("mali-metal: not supported: a grid of %ux%ux%u threadgroups of %ux%ux%u (more than the job's "
                    "32 bits of invocation)", g[0], g[1], g[2], l[0], l[1], l[2]);
       return false;
@@ -4230,18 +4352,25 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
       samplers = t.gpu;
    }
 
-   /* MM_VISIBLE: the textures the kernel writes (and reads as images), which a Bifrost v6 has as attribute images,
-    * as Gallium's panfrost has them (pan_cmdstream.c, emit_image_attribs and emit_image_bufs): attribute n is Metal
+   /* MM_VISIBLE: the textures the kernel writes (and reads as images). A Bifrost v6 has them as attribute images, as
+    * Gallium's panfrost has them (pan_cmdstream.c, emit_image_attribs and emit_image_bufs): attribute n is Metal
     * texture n, its buffer record 2n the level's memory and 2n+1 that record's continuation with the level's size
-    * and row stride; one empty record ends the buffers. */
+    * and row stride; one empty record ends the buffers. Valhall has a TEXTURE for each, of the one level. */
    uint64_t attributes = 0, attribute_buffers = 0;
    const uint32_t images = (uint32_t)info->images_used;
    if (info->images_used) {
-      if (!mm_sw.visible || (info->images_used >> MM_MAX_TEXTURES) || info->attribute_count != util_last_bit(images)) {
+      if (!mm_sw.visible || (info->images_used >> MM_MAX_TEXTURES) ||
+          (PAN_ARCH < 9 && info->attribute_count != util_last_bit(images))) {
          mm_set_error("mali-metal: not supported: a kernel that writes textures (MM_VISIBLE=1 turns it on)");
          return false;
       }
       const unsigned n = util_last_bit(images);
+#if PAN_ARCH >= 9
+      struct pan_ptr a = pan_pool_alloc_desc_array(pool, n, TEXTURE);
+      if (!a.cpu)
+         return false;
+      memset(a.cpu, 0, n * pan_size(TEXTURE));
+#else
       struct pan_ptr a = pan_pool_alloc_desc_array(pool, n, ATTRIBUTE);
       struct pan_ptr ab = pan_pool_alloc_desc_array(pool, 2 * n + 1, ATTRIBUTE_BUFFER);
       if (!a.cpu || !ab.cpu)
@@ -4250,12 +4379,15 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
       struct mali_attribute_buffer_packed *bufs = ab.cpu;
       memset(attr, 0, n * pan_size(ATTRIBUTE));
       memset(bufs, 0, (2 * n + 1) * pan_size(ATTRIBUTE_BUFFER));
+#endif
       for (unsigned i = 0; i < n; i++) {
          if (!(images & BITFIELD_BIT(i))) {
+#if PAN_ARCH < 9
             pan_pack(&attr[i], ATTRIBUTE, cfg) {
                cfg.buffer_index = 2 * i;
                cfg.format = MALI_PACK_FMT(CONSTANT, 0000, L);
             }
+#endif
             continue;
          }
          const struct mm_image *img = (d->written >> i) & 1 ? d->textures[i] : NULL;
@@ -4270,7 +4402,6 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
          if (srgb)
             tw[MM_KT_SRGB / 4] |= BITFIELD_BIT(i);
          const unsigned level = img->view.first_level;
-         const struct pan_image_slice_layout *slice = &img->plane.layout.slices[level];
          const unsigned hw = GENX(pan_format_from_pipe_format)(format)->hw;
          if (img->view.dim != MALI_TEXTURE_DIMENSION_2D || img->image.props.nr_samples > 1 ||
              img->image.props.array_size > 1 || img->image.props.modifier != DRM_FORMAT_MOD_LINEAR ||
@@ -4282,6 +4413,18 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                          "sample and a linear colour format (%s)", i, util_format_short_name(format));
             return false;
          }
+#if PAN_ARCH >= 9
+         struct pan_image_view view = img->view;
+         view.format = format;
+         view.last_level = level;
+         struct pan_ptr payload = pan_pool_alloc_aligned(pool, GENX(pan_texture_estimate_payload_size)(&view),
+                                                         GENX(pan_texture_get_payload_alignment)(&view));
+         if (!payload.cpu)
+            return false;
+         if (mm_image_mutation != 1)
+            GENX(pan_storage_texture_emit)(&view, (struct mali_texture_packed *)a.cpu + i, &payload);
+#else
+         const struct pan_image_slice_layout *slice = &img->plane.layout.slices[level];
          pan_pack(&attr[i], ATTRIBUTE, cfg) {
             cfg.buffer_index = 2 * i;
             cfg.offset_enable = false;
@@ -4301,20 +4444,22 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
             cfg.r_dimension = 1;
             cfg.row_stride = slice->tiled_or_linear.row_stride_B;
          }
+#endif
       }
       attributes = mm_image_mutation == 2 ? 0 : a.gpu;
+#if PAN_ARCH < 9
       attribute_buffers = mm_image_mutation == 2 ? 0 : ab.gpu;
+#endif
    }
 
    /* Uniform buffers: the kernel's constant buffers by Metal index, its constant data, the driver's table. */
    uint64_t ubos = 0;
    if (info->ubo_count) {
-      struct pan_ptr t = pan_pool_alloc_desc_array(pool, info->ubo_count, UNIFORM_BUFFER);
+      struct pan_ptr t = pan_pool_alloc_desc_array(pool, info->ubo_count, MM_UBO_RECORD);
       struct pan_ptr z = pan_pool_alloc_aligned(pool, 16, 16);
       if (!t.cpu || !z.cpu)
          return false;
       memset(z.cpu, 0, 16);
-      struct mali_uniform_buffer_packed *u = t.cpu;
       for (unsigned i = 0; i < info->ubo_count; i++) {
          uint64_t addr = z.gpu;
          uint32_t size = 16;
@@ -4342,10 +4487,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
                   return false;
             }
          }
-         pan_pack(&u[i], UNIFORM_BUFFER, cfg) {
-            cfg.entries = DIV_ROUND_UP(size, 16);
-            cfg.pointer = addr;
-         }
+         mm_pack_ubo(t.cpu, i, addr, size);
       }
       ubos = t.gpu;
    }
@@ -4372,8 +4514,7 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    struct pan_tls_info tls = {0};
    struct mm_dispatch_report rep = {0};
    struct pan_ptr tsd = pan_pool_alloc_desc(pool, LOCAL_STORAGE);
-   struct pan_ptr job = pan_pool_alloc_desc(pool, COMPUTE_JOB);
-   if (!tsd.cpu || !job.cpu)
+   if (!tsd.cpu)
       return false;
    if (info->tls_size) {
       tls.tls.size = info->tls_size;
@@ -4399,23 +4540,13 @@ mm_pass_dispatch(struct mm_pass *pass, const struct mm_dispatch *d)
    }
    GENX(pan_emit_tls)(&tls, tsd.cpu);
 
-   /* panvk_per_arch(cmd_dispatch), direct. */
-   pan_pack_work_groups_compute(pan_section_ptr(job.cpu, COMPUTE_JOB, INVOCATION), g[0], g[1], g[2], l[0], l[1], l[2],
-                                false, false);
-   pan_section_pack(job.cpu, COMPUTE_JOB, PARAMETERS, cfg) {
-      cfg.job_task_split =
-         util_logbase2_ceil(l[0] + 1) + util_logbase2_ceil(l[1] + 1) + util_logbase2_ceil(l[2] + 1);
-   }
-   pan_section_pack(job.cpu, COMPUTE_JOB, DRAW, cfg) {
-      cfg.state = k->rsd;
-      cfg.thread_storage = tsd.gpu;
-      cfg.uniform_buffers = ubos;
-      cfg.push_uniforms = push;
-      cfg.textures = textures;
-      cfg.samplers = samplers;
-      cfg.attributes = attributes;
-      cfg.attribute_buffers = attribute_buffers;
-   }
+   const struct mm_dispatch_state st = {
+      .k = k, .groups = g, .group_size = l, .textures = textures, .samplers = samplers, .ubos = ubos, .push = push,
+      .thread_storage = tsd.gpu, .images = attributes, .image_buffers = attribute_buffers,
+      .image_count = info->images_used ? util_last_bit(images) : 0};
+   struct pan_ptr job;
+   if (!mm_dispatch_job(pass, &st, &job))
+      return false;
    /* Metal's serial dispatch: each job waits for every one before it (the job barrier). */
    pan_jc_add_job(&pass->vtc_jc, MALI_JOB_TYPE_COMPUTE, true, false, 0, 0, &job, false);
    pass->jobs++;
@@ -4764,6 +4895,32 @@ mm_pass_dump(const struct mm_pass *pass, FILE *f)
       if (d >= ARRAY_SIZE(pass->dbg_tiler_job) || !pass->dbg_tiler_job[d])
          continue;
       /* N1e: the draw's descriptors, every word, as the GPU left them */
+#if PAN_ARCH >= 9
+      const void *job = mm_dump_cpu(pass, pass->dbg_tiler_job[d], pan_size(MALLOC_VERTEX_JOB));
+      mm_dump_words(f, "malloc vertex job", pass->dbg_tiler_job[d], job, pan_size(MALLOC_VERTEX_JOB));
+      if (!job)
+         continue;
+      pan_section_unpack(job, MALLOC_VERTEX_JOB, DRAW, dd);
+      pan_section_unpack(job, MALLOC_VERTEX_JOB, PRIMITIVE, pr);
+      pan_section_unpack(job, MALLOC_VERTEX_JOB, SCISSOR, sc);
+      fprintf(f, "mali-metal:     primitive: mode %u, index type %u, count %u, base vertex %d, second half %d; draw: cull "
+                 "front %d back %d, ccw %d, kill %u update %u, fpk %d/%d, overdraw %d/%d, targets 0x%x, %u blends; scissor "
+                 "(%u,%u)-(%u,%u), z %g..%g\n",
+              pr.draw_mode, pr.index_type, (unsigned)pr.index_count, (int)pr.base_vertex_offset, pr.secondary_shader,
+              dd.flags_0.cull_front_face, dd.flags_0.cull_back_face, dd.flags_0.front_face_ccw,
+              dd.flags_0.pixel_kill_operation, dd.flags_0.zs_update_operation, dd.flags_0.allow_forward_pixel_to_kill,
+              dd.flags_0.allow_forward_pixel_to_be_killed, dd.flags_0.overdraw_alpha0, dd.flags_0.overdraw_alpha1,
+              dd.flags_1.render_target_mask, dd.blend_count, sc.scissor_minimum_x, sc.scissor_minimum_y,
+              sc.scissor_maximum_x, sc.scissor_maximum_y, dd.minimum_z, dd.maximum_z);
+      mm_dump_words(f, "depth/stencil", dd.depth_stencil, mm_dump_cpu(pass, dd.depth_stencil, pan_size(DEPTH_STENCIL)),
+                    pan_size(DEPTH_STENCIL));
+      if (dd.shader.shader)
+         mm_dump_words(f, "fragment program", dd.shader.shader,
+                       mm_dump_cpu(pass, dd.shader.shader, pan_size(SHADER_PROGRAM)), pan_size(SHADER_PROGRAM));
+      if (dd.blend)
+         mm_dump_words(f, "blends", dd.blend, mm_dump_cpu(pass, dd.blend, dd.blend_count * pan_size(BLEND)),
+                       dd.blend_count * pan_size(BLEND));
+#else
       const void *vj = mm_dump_cpu(pass, pass->dbg_vertex_job[d], pan_size(COMPUTE_JOB));
       const void *tj = mm_dump_cpu(pass, pass->dbg_tiler_job[d], pan_size(TILER_JOB));
       mm_dump_words(f, "vertex job", pass->dbg_vertex_job[d], vj, pan_size(COMPUTE_JOB));
@@ -4809,6 +4966,7 @@ mm_pass_dump(const struct mm_pass *pass, FILE *f)
          mm_dump_words(f, "vertex RSD", vd.state, mm_dump_cpu(pass, vd.state, pan_size(RENDERER_STATE)),
                        pan_size(RENDERER_STATE));
       }
+#endif
    }
 }
 
@@ -5086,9 +5244,13 @@ mm_job_type_name(unsigned type)
    case MALI_JOB_TYPE_WRITE_VALUE: return "write value";
    case MALI_JOB_TYPE_CACHE_FLUSH: return "cache flush";
    case MALI_JOB_TYPE_COMPUTE: return "compute";
+#if PAN_ARCH < 9
    case MALI_JOB_TYPE_VERTEX: return "vertex";
-   case MALI_JOB_TYPE_TILER: return "tiler";
    case MALI_JOB_TYPE_FUSED: return "fused";
+#else
+   case MALI_JOB_TYPE_MALLOC_VERTEX: return "malloc vertex";
+#endif
+   case MALI_JOB_TYPE_TILER: return "tiler";
    case MALI_JOB_TYPE_FRAGMENT: return "fragment";
    default: return "?";
    }
@@ -5106,7 +5268,7 @@ mm_hang_draw(const struct mm_pass *pass, const char *what, const struct mm_draw_
       mm_log("mali-metal: hang:   vertex shader %u bytes, %u work registers, scratch %u, %u attributes, %u varyings, "
              "%u textures; fragment shader %u bytes, %u work registers, scratch %u, %u textures, writes memory %d",
              p->vs.code_size, p->vs.info.work_reg_count, p->vs.info.tls_size, p->vs.info.attribute_count,
-             p->vs_varying_count, p->vs.info.texture_count + p->vs.info.sampler_count, p->fs.code_size, p->fs.info.work_reg_count, p->fs.info.tls_size,
+             PAN_ARCH >= 9 ? p->vs_layout.count : p->vs_varying_count, p->vs.info.texture_count + p->vs.info.sampler_count, p->fs.code_size, p->fs.info.work_reg_count, p->fs.info.tls_size,
              p->fs.info.texture_count, p->fs.info.writes_global);
 }
 
@@ -5163,7 +5325,8 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
       bool tiler = false;
       const struct mm_draw_note *note = mm_note_of_job(pass, jobs[first_bad].gpu, &tiler);
       if (note) {
-         mm_hang_draw(pass, tiler ? "the tiler job's" : "the vertex job's", note);
+         mm_hang_draw(pass, PAN_ARCH >= 9 ? "the job's" : tiler ? "the tiler job's" : "the vertex job's", note);
+#if PAN_ARCH < 9
          const void *vj = mm_dump_cpu(pass, note->vertex_job, pan_size(COMPUTE_JOB));
          if (vj) {
             pan_section_unpack(vj, COMPUTE_JOB, INVOCATION, inv);
@@ -5183,6 +5346,7 @@ mm_pass_hang_report(const struct mm_pass *pass, const char *what, uint64_t vtc_j
                    inv.workgroups_z_shift, inv.thread_group_split, (int)dd.offset_start, dd.instance_size,
                    (unsigned long long)dd.state, (unsigned long long)dd.thread_storage);
          }
+#endif
       }
    }
    if (pass->compute || !pass->fbd.cpu)

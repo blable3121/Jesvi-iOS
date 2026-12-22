@@ -270,10 +270,13 @@ mm_compile_nir(struct mm_device *dev, nir_shader *nir, const struct pan_varying_
 
    struct pan_compile_inputs inputs = {
       .gpu_id = gpu_id,
-      .no_idvs = true, /* M0 draws are a VERTEX job + a TILER job, as Gallium's non-IDVS path */
+      .no_idvs = PAN_ARCH < 9, /* M0 draws are a VERTEX job + a TILER job, as Gallium's non-IDVS path */
    };
 
    pan_preprocess_nir(nir, gpu_id);
+#if PAN_ARCH >= 9
+   mm_lower_res_indices(nir);
+#endif
 
    struct pan_varying_layout layout;
    if (stage == MESA_SHADER_VERTEX) {
@@ -310,8 +313,5 @@ mm_compile_nir(struct mm_device *dev, nir_shader *nir, const struct pan_varying_
    if (!out->code)
       return false;
 
-   pan_pack(&out->rsd, RENDERER_STATE, cfg) {
-      pan_shader_prepare_rsd(&out->info, out->code, &cfg);
-   }
-   return true;
+   return mm_shader_state(dev, out);
 }

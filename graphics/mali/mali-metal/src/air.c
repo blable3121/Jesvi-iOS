@@ -30,6 +30,8 @@
 
 #include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_format_convert.h"
+#include "compiler/bifrost/bifrost_compile.h"
+#include "compiler/pan_nir.h"
 #include "lib/pan_blend.h"
 #include "lib/pan_shader.h"
 #include "nir_air.h"
@@ -456,7 +458,7 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
 static const nir_shader_compiler_options *
 mm_air_nir_options(mesa_shader_stage stage)
 {
-   return pan_get_nir_shader_compiler_options(6, stage == MESA_SHADER_NONE ? MESA_SHADER_FRAGMENT : stage, false);
+   return pan_get_nir_shader_compiler_options(PAN_ARCH, stage == MESA_SHADER_NONE ? MESA_SHADER_FRAGMENT : stage, false);
 }
 
 /* ---- libraries and functions ------------------------------------------------------------------------------- */
@@ -1460,9 +1462,12 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
 
       struct pan_compile_inputs inputs = {
          .gpu_id = gpu_id,
-         .no_idvs = true, /* as the built-in shaders: a VERTEX job and a TILER job */
+         .no_idvs = PAN_ARCH < 9, /* as the built-in shaders: a VERTEX job and a TILER job */
       };
       pan_preprocess_nir(nir, gpu_id);
+#if PAN_ARCH >= 9
+      mm_lower_res_indices(nir);
+#endif
       if (stage == MESA_SHADER_VERTEX) {
          pan_varying_collect_formats(&layout, nir, gpu_id, false, false);
          pan_build_varying_layout_compact(&layout, nir, gpu_id);
@@ -1592,10 +1597,7 @@ compiled:
       out->info.attribute_count =
          util_last_bit64((out->info.attributes_read & VERT_BIT_GENERIC_ALL) >> VERT_ATTRIB_GENERIC0);
    }
-   pan_pack(&out->rsd, RENDERER_STATE, cfg) {
-      pan_shader_prepare_rsd(&out->info, out->code, &cfg);
-   }
-   return true;
+   return mm_shader_state(dev, out);
 fail:
    util_dynarray_fini(&binary);
    return false;
@@ -1699,14 +1701,23 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
       }
       struct pan_compile_inputs inputs = {.gpu_id = gpu_id};
       pan_preprocess_nir(nir, gpu_id);
+#if PAN_ARCH >= 9
+      mm_lower_res_indices(nir);
+#endif
       pan_postprocess_nir(nir, &inputs, &out->cs.info);
       if (air_nir_compute_reads_stage_in(nir)) {
          mm_set_error("mali-metal: not supported: function %s: a kernel's [[stage_in]] (a compute stage input layout, "
                       "which the dispatch does not fetch)", fn->entry);
          goto fail_ctx;
       }
+#if PAN_ARCH >= 9
+      const bool merging = valhall_can_merge_workgroups(nir);
+#endif
       pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
       out->cs.info.ubo_mask = ubo_mask;
+#if PAN_ARCH >= 9
+      out->cs.info.cs.allow_merging_workgroups = merging;
+#endif
       if (binary.size == 0) {
          mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
          goto fail_ctx;
@@ -1768,17 +1779,20 @@ compiled:;
       out->cs.const_data = cd.gpu;
    }
    out->cs.code = mm_code_upload(dev, binary.data, code_size);
-   struct pan_ptr rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
-   if (!out->cs.code || !rsd.cpu)
+   if (!out->cs.code)
       goto fail;
    out->cs.code_size = code_size;
    util_dynarray_fini(&binary);
+   if (!mm_shader_state(dev, &out->cs))
+      return false;
+#if PAN_ARCH < 9
    /* panvk_shader_upload's RSD of a compute shader */
-   pan_pack(&out->cs.rsd, RENDERER_STATE, cfg) {
-      pan_shader_prepare_rsd(&out->cs.info, out->cs.code, &cfg);
-   }
+   struct pan_ptr rsd = pan_pool_alloc_desc(&dev->state.base, RENDERER_STATE);
+   if (!rsd.cpu)
+      return false;
    memcpy(rsd.cpu, &out->cs.rsd, pan_size(RENDERER_STATE));
    out->rsd = rsd.gpu;
+#endif
    return true;
 broken:
    mm_set_error("mali-metal: the binary of %s has a broken trailer", fn->entry);

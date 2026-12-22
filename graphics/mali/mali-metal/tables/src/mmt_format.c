@@ -257,8 +257,8 @@ mmt_fill_from_pipe(enum pipe_format pipe, const struct mmt_format_entry *e,
       return false;
    }
 
-   const struct pan_format *fmt = &pan_pipe_format_v6[pipe];
-   const struct pan_blendable_format *blend = &pan_blendable_formats_v6[pipe];
+   const struct pan_format *fmt = &GENX(pan_pipe_format)[pipe];
+   const struct pan_blendable_format *blend = &GENX(pan_blendable_formats)[pipe];
    const struct util_format_description *desc = util_format_description(pipe);
 
    out->block_w = desc->block.width;

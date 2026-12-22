@@ -13,14 +13,16 @@
 # (tools/ios27/metal/mk-panvk27.sh), checks its sha256 and applies the same patches.
 CC        ?= cc
 MESA_OUT  ?= out/mesa
-OUT        = out/host
+# The GPU the encoder is built for: 6, the Mali-G72 (Bifrost, Scion's), or 9, the Mali-G77 (Valhall, a Note20 Ultra's).
+ARCH      ?= 6
+OUT        = out/host$(filter-out 6,$(ARCH))
 MESA_CFLAGS = $(shell cat $(MESA_OUT)/mali-metal.cflags 2>/dev/null)
 MESA_LIBS   = $(shell cat $(MESA_OUT)/mali-metal.libs 2>/dev/null)
 # tests/test_loop_blocks.c calls the Bifrost compiler itself: its private headers (the source's and the generated ones)
 MESA_BIFROST = $(foreach i,$(filter -I%/src/panfrost/compiler,$(shell cat $(MESA_OUT)/mali-metal.cflags 2>/dev/null)),$(i)/bifrost $(i)/bifrost/valhall)
 # Mesa's headers are not -Wextra clean; our files are held to -Wall -Werror with what Mesa's own build turns off.
 CFLAGS    ?= -O1 -g
-override CFLAGS += -std=c11 -Wall -Werror -Wno-unused-function -DPAN_ARCH=6 -Iinclude -Isrc
+override CFLAGS += -std=c11 -Wall -Werror -Wno-unused-function -DPAN_ARCH=$(ARCH) -Iinclude -Isrc
 SAN       ?= address,undefined
 ifneq ($(SAN),)
 override CFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer -fno-sanitize-recover=all
@@ -31,9 +33,14 @@ ifeq ($(shell uname -s),Darwin)
 override LDFLAGS += -framework CoreFoundation
 endif
 
-SRC   = src/encoder.c src/frame.c src/shaders.c src/convert.c src/air.c src/objects.c src/fake_gpu.c src/drm_gpu.c tables/src/mmt_raster.c \
+SRC   = src/encoder.c src/zs.c $(if $(filter 9,$(ARCH)),src/valhall.c) src/frame.c src/shaders.c src/convert.c src/air.c src/objects.c src/fake_gpu.c src/drm_gpu.c tables/src/mmt_raster.c \
         tables/src/mmt_blend.c tables/src/mmt_format.c tables/src/mmt_sampler.c tables/src/mmt_depth.c tables/src/mmt_pass.c
 TESTS = tests/main.c tests/decode.c tests/test_encoder.c tests/test_objects.c tests/test_queue.c tests/test_drm.c tests/test_replay.c tests/test_guard.c tests/test_m3.c tests/test_compute.c tests/test_visible.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_n9.c tests/test_n10.c tests/test_n11.c tests/test_n11_xr.c tests/test_p5.c tests/test_pmerge.c tests/test_g1_conv.c tests/test_lazy.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_cube.c tests/test_swizzle.c tests/test_d32s8.c tests/test_array.c tests/test_afbc.c tests/test_loop_blocks.c tests/test_ra_livelist.c tests/test_position.c tests/test_clip.c
+# The tests that read the Mali-G72's records word by word; the Mali-G77's are read by tests/test_valhall.c
+TESTS_V6 = tests/test_encoder.c tests/test_n10.c tests/test_n5.c tests/test_n71.c tests/test_n8.c tests/test_depth.c tests/test_depth_abi.c tests/test_msaa.c tests/test_msaa_abi.c tests/test_compute.c tests/test_visible.c tests/test_cube.c tests/test_n11.c
+ifeq ($(ARCH),9)
+TESTS := $(filter-out $(TESTS_V6),$(TESTS)) tests/test_valhall.c
+endif
 GEN   = $(OUT)/gen
 OBJS  = $(patsubst %.c,$(OUT)/%.o,$(SRC) $(TESTS)) $(OUT)/gen/stubs.o
 BRIDGE = ../tools/ios27/metal2/bridge
@@ -43,7 +50,9 @@ INCS  = -I$(BRIDGE) -I$(GEN) -Itables/include
 DRM   = ../tools/ios27/mesa-ios/starbite-drm
 DRM_FLAGS = -I$(DRM) -DMM_DRM_MMAP_IS_ADDRESS=1
 
-MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/mmtest.c mmtest/depth.c mmtest/no_drm.c) $(OUT)/gen/stubs.o
+# a phone's own GPU under mmtest (--backend remote): remote/phone.c on the phone, remote/relay.py between
+REMOTE = $(if $(filter 9,$(ARCH)),remote/remote_gpu.c)
+MMTEST_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) $(REMOTE) mmtest/mmtest.c mmtest/depth.c mmtest/pictures.c mmtest/no_drm.c) $(OUT)/gen/stubs.o
 PIPELINES_OBJS = $(patsubst %.c,$(OUT)/%.o,$(SRC) mmtest/pipelines.c mmtest/isolate.c mmtest/kernel_isolate.c \
 	mmtest/no_drm.c tests/decode.c) $(OUT)/gen/stubs.o
 
@@ -93,10 +102,12 @@ $(GEN)/mm_tri_air.h: shaders/mm_tri_vs.ll shaders/mm_tri_fs.ll shaders/mm_tint_v
 		mm_tri_vs_llvm23_bc=shaders/llvm23/mm_tri_vs.bc mm_tri_fs_llvm23_bc=shaders/llvm23/mm_tri_fs.bc \
 		mm_tint_vs_llvm23_bc=shaders/llvm23/mm_tint_vs.bc mm_tint_fs_llvm23_bc=shaders/llvm23/mm_tint_fs.bc
 
-$(OUT)/%.o: %.c src/mm_private.h src/ycbcr.h src/conv.h src/conv_body.h include/mali_metal.h tests/mm_test.h tests/cache_golden.h $(GEN)/mmd_abi.h $(GEN)/mm_tri_air.h $(MESA_OUT)/mali-metal.cflags
+$(OUT)/%.o: %.c src/mm_private.h src/zs.h src/ycbcr.h src/conv.h src/conv_body.h include/mali_metal.h tests/mm_test.h tests/cache_golden.h $(GEN)/mmd_abi.h $(GEN)/mm_tri_air.h $(MESA_OUT)/mali-metal.cflags
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DRM_FLAGS) $(MESA_CFLAGS) $(INCS) $(OBJ_INCS) -c $< -o $@
 
+# The words between the front end and the encoder are v6's records on either chip (src/zs.c; mmt_raster.c's viewport)
+$(OUT)/src/zs.o $(OUT)/tables/src/mmt_depth.o $(OUT)/tables/src/mmt_raster.o: CFLAGS += -UPAN_ARCH -DPAN_ARCH=6
 $(OUT)/tests/test_loop_blocks.o: OBJ_INCS = $(MESA_BIFROST)
 $(OUT)/tests/test_ra_livelist.o: OBJ_INCS = $(MESA_BIFROST)
 
@@ -130,6 +141,7 @@ mmtest: $(OUT)/bin/mmtest
 	$(OUT)/bin/mmtest --backend fake --hole triangle 256 128
 	MM_DEPTH=1 $(OUT)/bin/mmtest --backend fake depth 128 64
 	$(OUT)/bin/mmtest --backend fake depth 128 64; test $$? -eq 3
+	MM_MSAA=1 $(OUT)/bin/mmtest --backend fake pictures
 	$(OUT)/bin/mmtest --reference triangle 256 128 $(OUT)/mmtest-tri-reference.bgra
 	! $(OUT)/bin/mmtest device 2>/dev/null
 

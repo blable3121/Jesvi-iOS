@@ -908,7 +908,7 @@ mm_test_n11_xr(void)
  * the next launch to metal2vulkan. Here: a 13x5 surface, plane 0 at 64 bytes a row, plane 1 at 32 bytes a row after
  * a gap; sampled, stored, the planes' bytes between rows and between planes untouched, the cache maintenance of each
  * plane's rows. */
-enum { B3A8_CPITCH = 64, B3A8_APITCH = 32, B3A8_ALPHA = 4096 + 16 * 64 }; /* plane 1 past a gap after plane 0 */
+enum { B3A8_CPITCH = 64, B3A8_APITCH = PAN_ARCH >= 9 ? 64 : 32 /* a row of v9's is whole 64 bytes */, B3A8_ALPHA = 4096 + 16 * 64 }; /* plane 1 past a gap after plane 0 */
 static const struct NmbSurfacePlane n12_b3a8 = {.offset = 4096, .bytes_per_row = B3A8_CPITCH, .planar = true,
                                                 .has_ycbcr = true, .pixel_format = 0x62336138, .plane = 0,
                                                 .width = W, .height = H, .chroma_offset = B3A8_ALPHA,
@@ -2264,20 +2264,22 @@ test_iosurface_format_audit(void)
       else
          snprintf(failed + strlen(failed), sizeof(failed) - strlen(failed), " %u(make: %.60s)", fmts[i],
                   mmd_last_error());
-      if (t && fmts[i] != 93 && fmts[i] != 302) {
+      /* v9 renders RGB9E5Float too */
+      const bool sampled_only = (PAN_ARCH < 9 && fmts[i] == 93) || fmts[i] == 302;
+      if (t && !sampled_only) {
          if (n11_pass(&fr, NULL, t, 1, 1, NULL, &sub))
             rendered++;
          else
             snprintf(failed + strlen(failed), sizeof(failed) - strlen(failed), " %u(pass: %.60s)", fmts[i],
                      mmd_last_error());
       }
-      if (t && (fmts[i] == 93 || fmts[i] == 302))
+      if (t && sampled_only)
          CHECK(!n11_pass(&fr, NULL, t, 1, 1, NULL, &sub) && strstr(mmd_last_error(), "rendering into"),
                "%u is sampled, not rendered to, by name (RGB9E5Float: Metal does not render it either; RGBX8Snorm: "
                "a known gap, its image is RGBX8_SNORM, which v6's tile buffer has not): %s", fmts[i], mmd_last_error());
       mmd_texture_release(t);
    }
-   CHECK(made == n && rendered == n - 2, "every format the bridge accepts over an IOSurface plane: %u of %u made, %u "
+   CHECK(made == n && rendered == n - (PAN_ARCH < 9 ? 2 : 1), "every format the bridge accepts over an IOSurface plane: %u of %u made, %u "
          "of %u rendered and stored:%s", made, n, rendered, n - 2, failed);
    /* the known gaps, refused by name (docs/ios27/NATIVE-METAL.md, N13 item 6), so that a change shows: the bfloat
     * formats (the bridge holds them raw; no texture of them here), the depth formats over a surface plane, and the
