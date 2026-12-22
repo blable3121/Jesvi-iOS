@@ -798,83 +798,19 @@ own_jobs(void)
 	hakios_cache_flush(own_page, own_page + PAGE_SIZE);
 }
 
-/* Boot-arg mali_try=1 (a trial): the job without effect in several forms, what the chip says of each */
-static void
-try_forms(void)
-{
-	static bool tried;
-	uint32_t on1 = 0;
-
-	if (tried || !PE_parse_boot_argn("mali_try", &on1, sizeof(on1)) || on1 == 0) {
-		return;
-	}
-	tried = true;
-	uint16_t *places = (uint16_t *)(own_page + 0x300);
-	for (unsigned i = 0; i < 64; i++) {
-		places[i] = 128;
-	}
-	for (unsigned form = 0; form < 10; form++) {
-		uint64_t at = own_address + 0x400 + form * 0x200;
-		uint32_t *job = (uint32_t *)(own_page + 0x400 + form * 0x200), *frame = job + 0x20, *target = frame + 0x20;
-		uint32_t config = JS_NO_DESCRIPTOR_BACK;
-
-		job[4] = 9u << 1 | 1u << 16;
-		job[9] = 63 | 1u << 16;
-		*(uint64_t *)&job[10] = (at + 0x80) | 1;
-		frame[8] = frame[10] = 1023 | 31u << 16;
-		frame[11] = 0x10009080;                 /* (as Mesa packs it) */
-		target[0] = 1u << 26;
-		if (form == 0) {
-			frame[11] = 0x1000d000; target[1] = 19u << 3 | 0x688u << 16;
-		}
-		if (form >= 2) {
-			*(uint64_t *)&frame[4] = own_address + 0x300;
-		}
-		if (form == 3) {
-			frame[11] = 0x10009090;         /* a sample pattern of another number */
-		}
-		if (form == 4) {
-			target[1] = 1u | 2u << 8 | 19u << 3;    /* written, linear, clean tiles not */
-			*(uint64_t *)&target[8] = own_address + 0x2000; target[10] = 64;
-			frame[8] = frame[10] = 15 | 15u << 16; job[9] = 0;
-		}
-		if (form == 5) {
-			frame[8] = frame[10] = 15 | 15u << 16; job[9] = 0;
-		}
-		if (form == 6) {
-			config = JS_START_FLUSH | JS_END_CLEAN | JS_PRIORITY;
-		}
-		if (form == 7) {
-			frame[11] = 0x04009080;         /* 4 KB of tile memory */
-		}
-		if (form == 8) {
-			frame[11] = 0x80009080u;        /* 128 KB: more than there is? */
-		}
-		if (form == 9) {
-			frame[12] = 1u << 16; target[1] = 19u << 3 | 0x688u << 16;      /* depth held as 24 bits */
-		}
-		hakios_cache_flush(own_page, own_page + PAGE_SIZE);
-		out(JOB_INT_CLEAR, ~0u);
-		start(FRAGMENT, 0, at, config, 0);
-		(void)until(gpu + JOB_INT_RAWSTAT, 0x10001u << FRAGMENT, 0, 1);
-		for (unsigned i = 0; i < 1000 && (in(JOB_INT_RAWSTAT) & 0x10001u << FRAGMENT) == 0; i++) {
-			delay(1);
-		}
-		hakios_say("mali: form %u of the job without effect: interrupt %x, status %x, at %llx of %llx; memory's %x\n", form,
-		    in(JOB_INT_RAWSTAT), in(SLOT(FRAGMENT, JS_STATUS)), in64(SLOT(FRAGMENT, JS_TAIL)), at, in(MMU_INT_RAWSTAT));
-		out(SLOT(FRAGMENT, JS_COMMAND_NEXT), JS_NOP);
-		out(JOB_INT_CLEAR, ~0u);
-	}
-}
-
-/* TTRX_3485, as Arm's driver has it: the cores on, a job without effect on all of them, off again */
+/*
+ * TTRX_3485, as Arm's driver has it: the cores on, a job without effect on all of them, off again. Left out, or not
+ * run to its end, whole tiles of 16 x 16 pixels of what is drawn afterwards keep what was there before. The job is
+ * written anew each time: one that has run says so in its first words, and the chip refuses it then (0x58) -- the
+ * kernel's first pass runs it as any other, and every power-up after that one went without.
+ */
 static bool
 settle_cores(void)
 {
 	bool good = cores(SHADERS, chip.shader_present, true);
 
 	if (good) {
-		try_forms();
+		own_jobs();
 		start(FRAGMENT, 0, own_address + OWN_PICTURE, JS_NO_DESCRIPTOR_BACK, 0);
 		good = until(gpu + JOB_INT_RAWSTAT, 1u << FRAGMENT, 1u << FRAGMENT, 1000);
 		out(JOB_INT_CLEAR, ~0u);
@@ -886,7 +822,7 @@ settle_cores(void)
 static bool
 set_up(void)
 {
-	static bool said;
+	static unsigned said;
 
 	out(GPU_SHADER_CONFIG, in(GPU_SHADER_CONFIG) | SC_VAR_ALGORITHM);
 	out(GPU_JM_CONFIG, JM_IDVS_GROUP_SIZE);
@@ -894,8 +830,7 @@ set_up(void)
 		return false;
 	}
 	space_set(0, own);
-	if (!settle_cores() && !said) {
-		said = true;
+	if (!settle_cores() && said++ < 20) {
 		hakios_say("mali: the job that settles the shader cores did not end well (slot status %#x)\n", in(SLOT(FRAGMENT, JS_STATUS)));
 	}
 	return cores(SHADERS, chip.shader_present, true) && cores(TILER, chip.tiler_present, true);
@@ -1186,7 +1121,6 @@ bring_up(void)
 		return false;
 	}
 	hakios_mali_mapped(own, own_address, PAGE_SIZE);
-	own_jobs();
 	if (gic_v3_spi_attach(INTID_JOB, false, job_interrupt, NULL) != KERN_SUCCESS ||
 	    gic_v3_spi_attach(INTID_MMU, false, mmu_interrupt, NULL) != KERN_SUCCESS) {
 		hakios_say("mali: its interrupts are not to be had\n");

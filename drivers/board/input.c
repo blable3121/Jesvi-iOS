@@ -340,7 +340,8 @@ ask_thread(__unused void *argument, __unused wait_result_t result)
 {
 	uint32_t last = 0;
 
-	printf("hakios-touch: asked at %#llx\n", (unsigned long long)kvtophys((vm_offset_t)asked));
+	delay_for_interval(8000, NSEC_PER_MSEC);
+	hakios_tl("tl: touches asked at %#llx\n", (unsigned long long)kvtophys((vm_offset_t)asked));
 	for (;;) {
 		delay_for_interval(4, NSEC_PER_MSEC);
 		if (asked[3] == last) {
