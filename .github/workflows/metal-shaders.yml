@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   metal:
-    runs-on: macos-15
+    runs-on: macos-15-intel     # (the ARM ones had no room, 2026-12-22)
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
