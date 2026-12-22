@@ -521,7 +521,7 @@ allowed(const struct clock *c)
  * battery's heat is not counted for BURST_MOST_MS together; what was used comes back at a fifth of the time that passes. (The
  * chip's own heat counts always. A battery of 46 degrees and more has no bursts.)
  */
-#define BURST_MOST_MS           1500
+#define BURST_MOST_MS           6000            /* (some 30 J: a tenth or two of a degree in a phone of 208 g) */
 static uint32_t burst_left = BURST_MOST_MS * 5;         /* fifths of milliseconds */
 static void
 burst_look(uint32_t busiest, bool moving, uint32_t passed_ms, int battery)

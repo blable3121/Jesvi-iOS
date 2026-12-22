@@ -436,7 +436,7 @@ main(int argc, char **argv)
 			fast += allowed(c) == 100;
 			CHECK(i != 100 || fast == 101, "the first second not at full speed: %u looks", fast);
 		}
-		CHECK(fast > 1000 && fast < 1500, "a minute of nothing but work: %u of 6000 looks at full speed", fast);
+		CHECK(fast > 1400 && fast < 1600, "a minute of nothing but work: %u of 6000 looks at full speed", fast);
 		for (int i = 0; i < 1000; i++) {
 			burst_look(0, false, 10, 44);
 		}
