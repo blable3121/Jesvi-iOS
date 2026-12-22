@@ -1161,6 +1161,7 @@ static void waitForResource(id resource) {
  }
  gTimeResourceWait.add(began);
 }
+#include "TexProbe.h"
 @implementation NBEncoder
 - (void)dealloc {if(_handle)nmb_encoder_discard(_handle);if(_passLog){_passLog->head+=" (not ended)";passLogEnd(_passLog);}}
 - (bool)check:(bool)ok what:(const char *)what {
@@ -1200,6 +1201,7 @@ static void waitForResource(id resource) {
  if(_passLog && stage!=1)passLogTex(_passLog,(unsigned)index,texture);
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
+ if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
  sweetDrawNoteTexture(self,stage,index,texture);
  if(texture && [(NBTexture *)texture surface]) {
   NBTexture *t=(NBTexture *)texture;
@@ -1262,6 +1264,7 @@ static void waitForResource(id resource) {
  if(![(id)state isKindOfClass:[NBComputePipeline class]]){[self.commandBuffer refuse:@"foreign compute pipeline"];return;}
  [self.commandBuffer.resourceOwners addObject:state];
  passLogName(self.passLog,[(NBComputePipeline *)state passName].UTF8String);
+ if(texProbeOn())texProbeNote(self.commandBuffer,nil,[@"C: " stringByAppendingString:[(NBComputePipeline *)state passName]?:@"?"]);
  [self check:nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle]) what:"setComputePipelineState"];
 }
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:0];}
@@ -1840,6 +1843,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  NBRenderEncoder *encoder=[NBRenderEncoder new];encoder.extendedRangeColors=extendedRangeColors;
  id made=[self encoder:encoder handle:self.committed?nullptr:nmb_render_encoder_new(_handle,&pass) what:@"renderCommandEncoder"];
  passLogRenderHead(encoder.passLog,d);
+ if(texProbeOn())for(unsigned i=0;i<4;i++)if(d.colorAttachments[i].texture)texProbeNote(self,d.colorAttachments[i].texture,[NSString stringWithFormat:@"R%u",i]);
  return made;
 }
 - (void)addScheduledHandler:(MTLCommandBufferHandler)block {if(block)@synchronized(self){[_scheduledHandlers addObject:[block copy]];}}

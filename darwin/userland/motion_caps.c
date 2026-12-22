@@ -3,7 +3,8 @@
  * and with these of its bits an application takes attitude and gravity ready made from the sensor processor's HID
  * service, in its own process:
  *     4  accelerometer and gyroscope (mode 3)         5  with the magnetometer (modes 7 and 15)
- *     7  accelerometer and gyroscope, always on       9  gyroscope alone (mode 2)
+ *     6  the compass (CLCompass7)                    7  accelerometer and gyroscope, always on
+ *     9  gyroscope alone (mode 2)
  * There is no such processor here. The application said "[FastPath] Failed to open because of null service ref" and the
  * Compass's dial stayed at north. Without them CoreMotion mixes the sensors itself, as on iPhones before there was one.
  * (locationd has the table too: components/location/inject_locationd_gnss.c, fusion6 to gyroonly3.)
@@ -28,7 +29,7 @@
 #define CAPS_FUNCTION   0x1a87535bcUL   /* CLPlatformInfo::motionCaps(): the word in x0 */
 #define CAPS_ONCE       0x1ee1597b8UL
 #define CAPS_WORD       0x1ee1597c0UL
-#define CAPS_PROCESSOR  (1ULL << 4 | 1ULL << 5 | 1ULL << 7 | 1ULL << 9)
+#define CAPS_PROCESSOR  (1ULL << 4 | 1ULL << 5 | 1ULL << 6 | 1ULL << 7 | 1ULL << 9)
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
