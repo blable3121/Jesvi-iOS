@@ -426,7 +426,7 @@ mm_air_function_bindings(const struct mm_air_function *fn, struct mm_air_binding
  * sampler_state_from_air: the word's compare_func is NOT MTLCompareFunction's order (its default, 8, is never). */
 bool
 mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32_t *own,
-                         struct mm_own_sampler states[MM_MAX_TEXTURES])
+                         struct mm_own_sampler states[MM_MAX_SAMPLERS])
 {
    static const uint32_t address[] = {
       [AIR_SAMPLER_CLAMP_TO_ZERO] = 4,   /* MTLSamplerAddressModeClampToZero */
@@ -441,8 +441,9 @@ mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32
       const struct air_resource *r = &fn->info.resources[i];
       if (r->kind != AIR_RESOURCE_SAMPLER)
          continue;
-      if (r->index >= MM_MAX_TEXTURES) {
-         mm_set_error("mali-metal: not supported: sampler %u of %s (0..%u)", r->index, fn->entry, MM_MAX_TEXTURES - 1);
+      if (r->index >= (r->inline_sampler ? MM_MAX_SAMPLERS : MM_MAX_TEXTURES)) {
+         mm_set_error("mali-metal: not supported: sampler %u of %s (0..%u)", r->index, fn->entry,
+                      (r->inline_sampler ? MM_MAX_SAMPLERS : MM_MAX_TEXTURES) - 1);
          return false;
       }
       if (!r->inline_sampler) {

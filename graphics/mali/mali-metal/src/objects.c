@@ -289,7 +289,7 @@ struct NmbFunction {
  * sampler_count = texture_count), and Metal binds only those the function names. */
 struct mo_samplers {
    uint32_t api;                                /* the [[sampler(n)]] the function declares: the encoder's */
-   struct mm_sampler *own[MM_MAX_TEXTURES];     /* its own, by the translator's index */
+   struct mm_sampler *own[MM_MAX_SAMPLERS];     /* its own, by the translator's index */
    struct mm_sampler *filler;                   /* for the indices it declares not at all */
 };
 
@@ -4297,13 +4297,13 @@ mo_samplers_make(NmbDevice *d, const char *call, const struct mm_air_function *f
    memset(out, 0, sizeof(*out));
    if (!fn)
       return true; /* a built-in function: what it samples, the encoder binds */
-   struct mm_own_sampler st[MM_MAX_TEXTURES];
+   struct mm_own_sampler st[MM_MAX_SAMPLERS];
    uint32_t own = 0;
    if (!mm_air_function_samplers(fn, &out->api, &own, st)) {
       mm_set_call(call);
       return false;
    }
-   for (unsigned i = 0; i < MM_MAX_TEXTURES; i++) {
+   for (unsigned i = 0; i < MM_MAX_SAMPLERS; i++) {
       if (!(own & (1u << i)))
          continue;
       struct mmt_sampler_desc packed;
@@ -4325,7 +4325,7 @@ mo_samplers_make(NmbDevice *d, const char *call, const struct mm_air_function *f
 static void
 mo_samplers_free(struct mo_samplers *s)
 {
-   for (unsigned i = 0; i < MM_MAX_TEXTURES; i++)
+   for (unsigned i = 0; i < MM_MAX_SAMPLERS; i++)
       mm_sampler_destroy(s->own[i]);
    mm_sampler_destroy(s->filler);
    memset(s, 0, sizeof(*s));
@@ -4337,10 +4337,10 @@ mo_samplers_free(struct mo_samplers *s)
  * reads with the filler's nearest-filtered clamp, as a texture slot left empty reads mo_null_image). */
 static void
 mo_samplers_bind(const struct mo_samplers *s, struct mm_sampler *const bound[MM_MAX_TEXTURES],
-                 struct mm_sampler *out[MM_MAX_TEXTURES], uint32_t n)
+                 struct mm_sampler *out[MM_MAX_SAMPLERS], uint32_t n)
 {
    for (uint32_t i = 0; i < n; i++)
-      out[i] = s->own[i] ? s->own[i] : bound[i] ? bound[i] : s->filler;
+      out[i] = s->own[i] ? s->own[i] : i < MM_MAX_TEXTURES && bound[i] ? bound[i] : s->filler;
 }
 
 #define MO_MAX_LINKED 16
@@ -7104,7 +7104,7 @@ mo_null_image(NmbDevice *d, enum mo_null_kind kind)
 static bool
 mo_bind_stage_textures(NmbDevice *dev, const struct mo_stage_textures *st, struct mm_image *const bound_t[MM_MAX_TEXTURES],
                        struct mm_sampler *const bound_s[MM_MAX_TEXTURES], struct mm_image *out_t[MM_MAX_TEXTURES],
-                       struct mm_sampler *out_s[MM_MAX_TEXTURES], uint32_t *out_ntex, uint32_t *out_nsamp)
+                       struct mm_sampler *out_s[MM_MAX_SAMPLERS], uint32_t *out_ntex, uint32_t *out_nsamp)
 {
    *out_ntex = st->tex_count;
    *out_nsamp = st->samp_count;
@@ -8654,7 +8654,8 @@ mmd_compute_dispatch(NmbEncoder *e, const uint64_t size[3], const uint64_t per_g
       return false;
    }
    memcpy(d.buffers, e->bind[0], sizeof(d.buffers));
-   d.texture_count = d.sampler_count = MM_MAX_TEXTURES;
+   d.texture_count = MM_MAX_TEXTURES;
+   d.sampler_count = MM_MAX_SAMPLERS;
    struct mm_image *null_image = mo_null_image(e->cb->queue->device, MO_NULL_2D);
    struct mm_image *null_3d = e->kernel->textures_3d ? mo_null_image(e->cb->queue->device, MO_NULL_3D) : null_image;
    struct mm_image *null_cube =

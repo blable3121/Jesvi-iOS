@@ -450,7 +450,7 @@ struct mm_own_sampler {
  * index the translator gave each, past the API's; states[] their states). False, with the error set, for a state
  * this GPU cannot sample with. */
 bool mm_air_function_samplers(const struct mm_air_function *fn, uint32_t *api, uint32_t *own,
-                              struct mm_own_sampler states[16 /* MM_MAX_TEXTURES */]);
+                              struct mm_own_sampler states[32 /* MM_MAX_SAMPLERS */]);
 /* A function's API bindings, for host tools that bind something at each (mm-pipelines' draws): buffers (constant and
  * device), sampled textures (one_d: a 1D texture) and the API's samplers; its own samplers, threadgroup memory and
  * storage images are not listed. Returns how many were written to out (at most max). */
@@ -561,6 +561,9 @@ struct mm_draw_zs {
 #define MM_MAX_BUFFERS 31
 /* Fragment textures and samplers a draw binds, by Metal index (CoreAnimation's functions sample at most a few) */
 #define MM_MAX_TEXTURES 16
+/* The API's sixteen samplers and, past them, the functions' own (constexpr) ones: RenderBox's uber_fragment has more
+ * than sixteen with them. */
+#define MM_MAX_SAMPLERS 32
 struct mm_buffer_binding {
    uint64_t gpu;
    const void *cpu;
@@ -575,10 +578,10 @@ struct mm_draw {
    uint64_t vertex_buffer_size[4];
    const void *vertex_bytes[4]; /* setVertexBytes: data the pass copies, where vertex_buffers[] is 0 */
    struct mm_image *textures[MM_MAX_TEXTURES];
-   struct mm_sampler *samplers[MM_MAX_TEXTURES];
+   struct mm_sampler *samplers[MM_MAX_SAMPLERS];
    uint32_t texture_count, sampler_count;
    struct mm_image *vs_textures[MM_MAX_TEXTURES];
-   struct mm_sampler *vs_samplers[MM_MAX_TEXTURES];
+   struct mm_sampler *vs_samplers[MM_MAX_SAMPLERS];
    uint32_t vs_texture_count, vs_sampler_count;
    double viewport[6]; /* MTLViewport: x, y, width, height, znear, zfar (width 0: the whole target) */
    uint32_t scissor[4]; /* x, y, width, height (width 0: none) */
@@ -727,10 +730,10 @@ struct mm_dispatch {
    uint32_t threadgroup_length; /* setThreadgroupMemoryLength:atIndex:0 */
    struct mm_buffer_binding buffers[MM_MAX_BUFFERS];
    struct mm_image *textures[MM_MAX_TEXTURES];
-   struct mm_sampler *samplers[MM_MAX_TEXTURES];
+   struct mm_sampler *samplers[MM_MAX_SAMPLERS];
    uint32_t texture_count, sampler_count;
    struct mm_image *vs_textures[MM_MAX_TEXTURES];
-   struct mm_sampler *vs_samplers[MM_MAX_TEXTURES];
+   struct mm_sampler *vs_samplers[MM_MAX_SAMPLERS];
    uint32_t vs_texture_count, vs_sampler_count;
    uint32_t written; /* bit n: textures[n] is a texture the caller bound, one a kernel may write (MM_VISIBLE) */
 };

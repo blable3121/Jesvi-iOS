@@ -2800,7 +2800,7 @@ mm_pipeline_counts(const struct mm_pipeline *p, uint32_t *fs_textures, uint32_t 
    if (fs_textures)
       *fs_textures = MIN2(p->fs.info.texture_count, MM_MAX_TEXTURES);
    if (fs_samplers)
-      *fs_samplers = MIN2(p->fs.info.sampler_count, MM_MAX_TEXTURES);
+      *fs_samplers = MIN2(p->fs.info.sampler_count, MM_MAX_SAMPLERS);
 }
 
 void
@@ -2809,7 +2809,7 @@ mm_pipeline_vs_counts(const struct mm_pipeline *p, uint32_t *vs_textures, uint32
    if (vs_textures)
       *vs_textures = MIN2(p->vs.info.texture_count, MM_MAX_TEXTURES);
    if (vs_samplers)
-      *vs_samplers = MIN2(p->vs.info.sampler_count, MM_MAX_TEXTURES);
+      *vs_samplers = MIN2(p->vs.info.sampler_count, MM_MAX_SAMPLERS);
 }
 
 /* ---- the render pass ------------------------------------------------------------------------------------------- */
