@@ -14,8 +14,9 @@
  * everywhere: the PCI registers, and an address translator of which two windows are used (the device's configuration
  * space, and its memory at the address it has for the processor too).
  *
- * The link is held at its first speed (2.5 GT/s, the device tree's max-link-speed), and never put to sleep: that costs
- * some milliwatts, and is one thing less that can go wrong.
+ * The link is held at its first speed (2.5 GT/s, the device tree's max-link-speed), and goes to sleep by itself when
+ * nothing is said (exynos_pcie_rest(), once the device's firmware runs): L1, and below it L1.1 and L1.2, where even the
+ * clock between the two stands still. Either end asks for it back with CLKREQ#.
  */
 #include <kern/clock.h>
 #include <libkern/libkern.h>
@@ -347,6 +348,55 @@ exynos_pcie_start(void)
 		sleep_ms(10);
 	}
 	return false;
+}
+
+/*
+ * LEVEL 0: the link stays awake; 1: L1; 2: its substates too. What the ends can is not asked: they are always the same two.
+ * The numbers: 130 us for the supplies to come back (0x69), the port's own clock back in 32 us and the device's in 10,
+ * L1.2 only where the device can wait for 160 us (0x40a0).
+ */
+#define PORT_L1SS_1             0x158
+#define PORT_L1SS_2             0x15c
+#define PORT_LINK               0x080           /* the link's control, and its state above it */
+#define PORT_DEVICE_2           0x098
+#define DEVICE_L1SS_1           0x248
+#define DEVICE_L1SS_2           0x24c
+#define DEVICE_LINK             0x0bc
+#define DEVICE_DEVICE_2         0x0d4
+#define DEVICE_LTR              0x1b4
+#define L1SS_ALL                0xfu
+#define WAITS_160US             (0x40a0u << 16)
+
+void
+exynos_pcie_rest(unsigned level)
+{
+	if (!link) {
+		return;
+	}
+	if (level >= 2) {
+		exynos_pcie_config_set(DEVICE_L1SS_2, 0x69);
+		exynos_pcie_config_set(DEVICE_LTR, 0x10031003);
+		exynos_pcie_config_set(DEVICE_DEVICE_2, exynos_pcie_config(DEVICE_DEVICE_2) | 1u << 10);
+		wr(dbi + PORT_L1SS_1, (rd(dbi + PORT_L1SS_1) & ~0xe3ffff00u) | 0x20u << 8 | L1SS_ALL | WAITS_160US);
+		wr(dbi + PORT_L1SS_2, 0x69);
+		wr(dbi + L1_SUBSTATES, 0xea);
+		wr(dbi + PORT_DEVICE_2, 1u << 10);
+	}
+	change(dbi + PORT_LINK, 3, level != 0 ? 1u << 6 | 2 : 0);
+	if (level >= 2) {
+		exynos_pcie_config_set(DEVICE_L1SS_1, (exynos_pcie_config(DEVICE_L1SS_1) & ~0xe3ffff00u) | 0x0au << 8 | L1SS_ALL |
+		    WAITS_160US);
+	}
+	exynos_pcie_config_set(DEVICE_LINK, (exynos_pcie_config(DEVICE_LINK) & ~3u) | (level != 0 ? 1u << 8 | 1u << 6 | 2 : 0));
+	hakios_say("pcie: the link may sleep: level %u; the port %#x %#x, the device %#x %#x\n", level, rd(dbi + PORT_LINK),
+	    rd(dbi + PORT_L1SS_1), exynos_pcie_config(DEVICE_LINK), exynos_pcie_config(DEVICE_L1SS_1));
+}
+
+/* How it is now: 0x11 awake, 0x14 in L1 and below. */
+uint32_t
+exynos_pcie_state(void)
+{
+	return link ? rd(elbi + LINK_STATE) : 0;
 }
 
 void

@@ -1398,7 +1398,7 @@ chip_talks(void)
 {
 	char version[160] = { 0 };
 	unsigned each = (way & WAY_TOGETHER) ? 64 : 1;
-	uint32_t ids[64];
+	uint32_t ids[64], rest = 2;                     /* wifi_rest=: how deep the link to the chip may sleep */
 	thread_t thread;
 
 	doing = "the first messages";
@@ -1447,6 +1447,8 @@ chip_talks(void)
 		}
 	}
 	hakios_say("bcm4375: IT ANSWERS (%u bells): %s\n", bell_count, version);
+	(void)PE_parse_boot_argn("wifi_rest", &rest, sizeof(rest));
+	exynos_pcie_rest(rest);
 	doing = "at work";
 	return true;
 }

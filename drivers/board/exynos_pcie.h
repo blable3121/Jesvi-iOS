@@ -6,6 +6,7 @@
  *   exynos_pcie_start()        clocks, PHY, reset, link; true: the device's configuration space can be read
  *   exynos_pcie_stop()         the device held in reset and the port quiet
  *   exynos_pcie_config()       a word of the device's configuration space (all ones: nobody answered)
+ *   exynos_pcie_rest()         whether the link may sleep by itself: 0 no, 1 lightly, 2 deeply
  *   exynos_pcie_interrupt()    who is called, in interrupt context, when the device pulls its line
  *
  * The device's memory is at EXYNOS_PCIE_MEMORY for both sides: what its BARs are set to is where the processor reads it.
@@ -23,6 +24,8 @@
 void     exynos_pcie_survey(void);
 bool     exynos_pcie_start(void);
 void     exynos_pcie_stop(void);
+void     exynos_pcie_rest(unsigned level);
+uint32_t exynos_pcie_state(void);
 bool     exynos_pcie_up(void);
 uint32_t exynos_pcie_config(unsigned reg);
 void     exynos_pcie_config_set(unsigned reg, uint32_t value);
