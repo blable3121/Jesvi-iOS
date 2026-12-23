@@ -603,14 +603,16 @@ light_send(uint32_t number)
 }
 
 /*
- * The panel's sleep.  At light 0 it is dark, and still refreshes itself: when it has been so for panel_rest= milliseconds
- * (2000; 0: never), it is told to stop altogether.  What it was told before stays in it, its picture does not: it is woken,
+ * The panel's sleep.  With the display off its picture is black, and it still refreshes itself: when it has been so for
+ * panel_rest= milliseconds (2000; 0: never), it is told to stop altogether.  What it was told before stays in it, its picture does not: it is woken,
  * made the way it was, given its light and a picture, and only then let show it.  Some 40 ms, all with the link taken.
  */
 #define PANEL_ASLEEP_LEAST_MS   120             /* (before it may be woken) */
 static const uint8_t panel_off[] = { 1, 0x28, 0 }, panel_in[] = { 1, 0x10, 0 }, panel_out[] = { 1, 0x11, 0 }, panel_on[] = { 1, 0x29, 0 };
+static volatile bool panel_dark;
 static bool panel_asleep;
 static uint64_t panel_slept;
+static uint32_t panel_sleeps;
 static uint32_t panel_rest_ms = 2000;
 static thread_call_t panel_rest_call;
 
@@ -620,9 +622,12 @@ panel_rest(__unused thread_call_param_t a, __unused thread_call_param_t b)
 	if (!link_take()) {
 		return;
 	}
-	if (light_sent == 0 && !panel_asleep && controller_stop()) {
+	if (panel_dark && !panel_asleep && panel_ready() && controller_stop()) {
 		panel_asleep = panel_send_all(panel_off) && panel_send_all(panel_in);
 		panel_slept = mach_absolute_time();
+		if (panel_sleeps++ < 3) {
+			hakios_say("panel: %s\n", panel_asleep ? "it sleeps" : "it is not to be told to sleep");
+		}
 		trigger(panel_asleep ? SHUT_ASLEEP : 0, SHUT_FOR_CHANGE, false);
 	}
 	link_leave();
@@ -655,7 +660,7 @@ panel_wake(uint32_t number)
 	}
 	done = panel_send_all(panel_out);
 	sleep_ms(10);
-	done = done && panel_to(decon, fast) && light_send(number);
+	done = done && panel_to(decon, fast) && (number == 0 || light_send(number));
 	panel_asleep = false;
 	trigger(0, SHUT_ASLEEP | SHUT_FOR_CHANGE | SHUT_STILL, false);
 	sleep_ms(20);                                   /* (a picture in it) */
@@ -664,6 +669,23 @@ panel_wake(uint32_t number)
 		controller_go();
 	}
 	return done;
+}
+
+void
+hakios_exynos_panel_dark(bool dark)
+{
+	panel_dark = dark;
+	if (firmware == 0) {
+		return;
+	}
+	if (dark) {
+		panel_rest_soon();
+	} else if (link_take()) {
+		if (panel_asleep && !panel_wake(light_sent != 0 ? light_sent : light_found)) {
+			hakios_say("panel: it does not wake as it should\n");
+		}
+		link_leave();
+	}
 }
 
 int
@@ -676,7 +698,7 @@ hakios_exynos_panel_light(uint32_t number)
 		return 0;
 	}
 	if (panel_asleep) {
-		done = number == 0 || panel_wake(number);
+		done = true;                            /* (it is told when it is woken) */
 	} else if (panel_ready()) {
 		/* (a frame takes half a refresh: slept through, not waited for) */
 		for (unsigned waited = 0; waited < 8 && (rd(decon + GLOBAL_CONTROL) & IDLE) == 0; waited++) {
@@ -690,9 +712,6 @@ hakios_exynos_panel_light(uint32_t number)
 	link_leave();
 	if (done) {
 		light_sent = number;
-		if (number == 0 && !panel_asleep) {
-			panel_rest_soon();
-		}
 	}
 	return panel_state == PANEL_ANOTHER ? -1 : done;
 }

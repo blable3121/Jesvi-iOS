@@ -474,6 +474,7 @@ dcs_send(uint32_t raw)
 /* ---- the light, followed ------------------------------------------------------------------------- */
 
 extern int hakios_exynos_panel_light(uint32_t number);  /* board/exynos_dpp.h */
+extern void hakios_exynos_panel_dark(bool dark);
 
 static bool
 darkens(void)
@@ -565,6 +566,9 @@ apply_dark(void)
 	case BL_LINK:
 		shade = 0;
 		darken();
+		if (profile.backend == BL_LINK) {
+			hakios_exynos_panel_dark(true);
+		}
 		break;
 	default:
 		break;
@@ -601,6 +605,10 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 			if (on == 0) {
 				shade = shade > step ? shade - step : 0;
 			} else {
+				if (dark && profile.backend == BL_LINK) {
+					hakios_exynos_panel_dark(false);
+					dark = false;
+				}
 				/* (lit again: at the brightness it had, and coming up to it) */
 				shade = shade + step < SHADE_NONE ? shade + step : SHADE_NONE;
 			}
