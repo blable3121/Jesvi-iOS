@@ -27,6 +27,8 @@
 #include "drop_box.h"
 #include "log.h"
 
+extern uint64_t kvtophys(vm_offset_t va);
+
 #define BOX_MOST                (4u << 20)
 #define BOX_LEAST               (256u << 10)
 #define NOTHING_MS              5000            /* a read that finds nothing for this long says so */

@@ -26,7 +26,6 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
-#include <dev/board/drop_box.h>
 #include <vm/vm_compressor_xnu.h>  /* xnu-12377 split */
 
 /*
@@ -468,7 +467,7 @@ struct loader_live {
 	/* a box in memory that the loader puts a computer's files into (drivers/board/drop_box.c): its physical address and size,
 	 * how much of a piece is in it (the loader writes it when it is 0, 0 is written here), and words for the computer */
 	volatile uint64_t drop, drop_size, drop_full;
-	char drop_words[DROP_WORDS + 1];
+	char drop_words[168];           /* (DROP_WORDS + 1 of drop_box.h) */
 };
 
 /*
@@ -491,6 +490,10 @@ struct loader_live loader_live = {
 };
 
 /* The box of /dev/hakios-drop (drivers/board/drop_box.h). */
+void loader_drop_open(uint64_t phys, uint64_t size);
+uint64_t loader_drop_full(void);
+void loader_drop_taken(void);
+void loader_drop_say(const char *words);
 void
 loader_drop_open(uint64_t phys, uint64_t size)
 {
