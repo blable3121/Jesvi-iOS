@@ -72,6 +72,7 @@ extern void hakios_exynos_bt_quiesce(void);
 extern void hakios_exynos_clock_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_s2mpb02_quiesce(void);
+extern void hakios_exynos_camera_quiesce(void);
 extern void hakios_usb_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
@@ -764,6 +765,7 @@ loader_return(void)
 	hakios_bcm4375_quiesce();      /* its Wi-Fi chip held in reset: it writes no more into memory about to be reused */
 	hakios_bcm4775_quiesce();      /* ... and its sensors' hub in standby */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
+	hakios_exynos_camera_quiesce();        /* an Exynos phone's camera: nothing more written to memory; before its supplies' chip */
 	hakios_s2mpb02_quiesce();      /* ... and an Exynos phone's */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	hakios_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */

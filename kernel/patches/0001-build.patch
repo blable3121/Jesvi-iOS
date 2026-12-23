@@ -82,7 +82,7 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -108,6 +108,85 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -108,6 +108,86 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c         optional config_cpu_counters
@@ -136,6 +136,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/exynos_dpp.c	standard
 +bsd/dev/board/max77705.c	standard
 +bsd/dev/board/s2mpb02.c	standard
++bsd/dev/board/exynos_camera.c	standard
 +bsd/dev/board/usb_audio.c	standard
 +bsd/dev/board/usb_headphones.c	standard
 +bsd/dev/board/drop_box.c	standard
@@ -168,7 +169,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +234,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +235,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs

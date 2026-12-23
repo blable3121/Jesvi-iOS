@@ -136,6 +136,13 @@ config S2MPB02
 	help
 	  The lamp beside the cameras, lit by Samsung's S2MPB02 (board/s2mpb02.c, torch=3).
 
+config EXYNOS_CAMERA
+	bool "The front camera of an Exynos 990 Galaxy Note20 Ultra"
+	default y
+	select S2MPB02
+	help
+	  Samsung's S5K3J1, the receiver and the writer behind it, frames for Darwin (board/exynos_camera.c, cam=).
+
 config EXYNOS_KEYS
 	bool "The power and volume keys of an Exynos 990"
 	default y

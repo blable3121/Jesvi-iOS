@@ -92,6 +92,7 @@
 #include "smmu.h"
 #include "cache.h"
 #include "board.h"
+#include "camera_tab.h"
 #include "log.h"
 
 static uint32_t level;
@@ -982,19 +983,6 @@ mclk_off(void)
  * (Android's cam_sensor kinds: 0 MCLK, 1 VANA, 2 VDIG, 3 VIO, 8 RESET, with their delays) and the
  * register tables (init, res0.., on, off, ...).
  */
-struct ctab_head {
-	char            magic[8];       /* "RWCTAB02" */
-	uint32_t        slave, address_bytes, data_bytes, id_address, id, id_mask, lane_assign, modes;
-};
-struct ctab_mode {
-	uint32_t        width, height, x, y, lanes, cphy, settle, pixel_clock, line_length, frame_length, fps_milli, data_type;
-};
-struct ctab_entry {
-	uint16_t        address, data;  /* (a power sequence's: kind, value -- MCLK in kHz) */
-	uint8_t         address_bytes, data_bytes, operation, zero;
-	uint32_t        delay_us;
-};
-
 static const struct ctab_head *ctab;
 static const struct ctab_mode *ctab_modes;
 
@@ -1015,28 +1003,9 @@ static uint64_t ctab_size;
 static bool
 ctab_load(void)
 {
-	const uint8_t *at, *end;
-
 	ctab = (const struct ctab_head *)hakios_wifi_file(hw->tab, &ctab_size);
-	if (ctab == NULL || ctab_size < sizeof(*ctab) || memcmp(ctab->magic, "RWCTAB02", 8) != 0 || ctab->modes == 0 ||
-	    ctab->modes > 16) {
+	if (!ctab_parse(ctab, ctab_size, &ctab_modes, &ctab_power, &ctab_tables)) {
 		say("camera: no %s (RWCTAB02) in fw/ of the small image (made from fw-camera/ when it is built)\n", hw->tab);
-		ctab = NULL;
-		return false;
-	}
-	end = (const uint8_t *)ctab + ctab_size;
-	ctab_modes = (const struct ctab_mode *)(ctab + 1);
-	ctab_power = (const uint8_t *)(ctab_modes + ctab->modes);
-	at = ctab_power;
-	for (int p = 0; p < 2; p++) {
-		if (at + 12 > end) {
-			ctab = NULL;
-			return false;
-		}
-		at += 12 + *(const uint32_t *)(at + 8) * sizeof(struct ctab_entry);
-	}
-	ctab_tables = at;
-	if (ctab_tables + 4 > end) {
 		ctab = NULL;
 		return false;
 	}
@@ -1055,19 +1024,7 @@ ctab_load(void)
 static const struct ctab_entry *
 ctab_block(const uint8_t *at, uint32_t blocks, const char *name, uint32_t *count)
 {
-	const uint8_t *end = (const uint8_t *)ctab + ctab_size;
-
-	for (uint32_t t = 0; t < blocks && at + 12 <= end; t++) {
-		uint32_t n = *(const uint32_t *)(at + 8);
-
-		if (strncmp((const char *)at, name, 8) == 0 && at + 12 + n * sizeof(struct ctab_entry) <= end) {
-			*count = n;
-			return (const struct ctab_entry *)(at + 12);
-		}
-		at += 12 + n * sizeof(struct ctab_entry);
-	}
-	*count = 0;
-	return NULL;
+	return ctab_named(at, (const uint8_t *)ctab + ctab_size, blocks, name, count);
 }
 
 static const struct ctab_entry *

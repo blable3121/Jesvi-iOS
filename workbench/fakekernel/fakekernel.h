@@ -129,6 +129,10 @@ void kmem_free(void *map, vm_offset_t address, vm_size_t size);
 void IOSleep(unsigned int milliseconds);
 #define VM_WIMG_DEFAULT                 0       /* how memory is mapped (vm/memory_types.h): the host maps nothing */
 #define VM_WIMG_WCOMB                   1
+typedef uint64_t vm_map_offset_t;
+typedef int vm_prot_t;
+#define VM_PROT_READ                    1
+#define VM_PROT_WRITE                   2
 uint32_t crc32(uint32_t crc, const void *data, size_t size);    /* libkern/crc.h: zlib's */
 
 /* processes (sys/proc.h): the calling one is fake_pid, and the processes alive are it, fake_other_pid (0: none) and the
@@ -160,6 +164,7 @@ extern void (*fake_before_wait)(void);
 kern_return_t thread_terminate(thread_t thread);        /* (the calling thread's end) */
 
 bool ml_get_interrupts_enabled(void);
+boolean_t ml_set_interrupts_enabled(boolean_t enable);  /* (a test's own) */
 bool PE_parse_boot_argn(const char *name, void *value, int size);
 bool PE_parse_boot_arg_str(const char *name, char *value, int size);
 

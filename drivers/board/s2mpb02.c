@@ -63,7 +63,7 @@ take(void)
 {
 	unsigned clocks;
 
-	if (!exynos_bank_take(TURN_US)) {
+	if (!exynos_pins_map() || !exynos_bank_take(TURN_US)) {
 		return false;
 	}
 	__atomic_store_n(&at_the_bus, true, __ATOMIC_SEQ_CST);

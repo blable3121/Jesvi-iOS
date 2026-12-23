@@ -78,6 +78,11 @@ static const struct part {
 };
 #define PARTS                   (sizeof(parts) / sizeof(parts[0]))
 
+/* what the camera's clock controller forgets without power and is given back (Samsung's cmucal: its PLL and its selectors) */
+#define KEEPS                   0x1d80
+static const uint16_t keep[4] = { 0x1804, 0x1800, 0x610, 0x600 };
+static uint32_t kept[4];
+static bool is_kept;
 static vm_offset_t pmu, intr;
 static uint32_t busy;                                   /* the groups' registers are all cores' */
 
@@ -129,6 +134,10 @@ part_off(const struct part *p)
 {
 	const vm_offset_t clocks = ml_io_map(p->clocks, 0x4000);
 
+	for (unsigned i = 0; p->at == KEEPS && i < 4; i++) {
+		kept[i] = rd(clocks + keep[i]);
+		is_kept = true;
+	}
 	for (unsigned i = 0; i < sizeof(p->request) / sizeof(p->request[0]); i++) {
 		if (p->request[i].at != 0) {
 			const vm_offset_t at = clocks + PART_REQUEST + 4u * p->request[i].at;
@@ -163,7 +172,27 @@ hakios_exynos_part_on(uint32_t at, uint32_t access)
 		spin_us(10);
 	}
 	(void)smc(SMC_PART, SMC_PART_COMES, access, SMC_PART_ACCESS);
+	for (unsigned p = 0; p < PARTS; p++) {
+		if (parts[p].at == at && at == KEEPS && is_kept) {
+			const vm_offset_t clocks = ml_io_map(parts[p].clocks, 0x4000);
+
+			for (unsigned i = 0; i < 4; i++) {
+				wr(clocks + keep[i], kept[i]);
+			}
+		}
+	}
 	return true;
+}
+
+bool
+hakios_exynos_part_off(uint32_t at)
+{
+	for (unsigned p = 0; pmu != 0 && p < PARTS; p++) {
+		if (parts[p].at == at) {
+			return part_off(&parts[p]);
+		}
+	}
+	return false;
 }
 
 static void

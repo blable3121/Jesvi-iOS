@@ -23,5 +23,6 @@ bool hakios_exynos_power_write(uint32_t reg, uint32_t value);
 
 /* a part under power, and open to the processors as the firmware keeps it: AT, its place in the PMU, ACCESS, the firmware's word for it */
 bool hakios_exynos_part_on(uint32_t at, uint32_t access);
+bool hakios_exynos_part_off(uint32_t at);
 
 #endif /* HAKIOS_EXYNOS_POWER_H */

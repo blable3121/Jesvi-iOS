@@ -31,6 +31,7 @@ extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
 extern void hakios_s2mpb02_init(void);
+extern void hakios_exynos_camera_init(void);
 extern void hakios_exynos_sound_init(void);
 extern void hakios_exynos_mic_init(void);
 extern void hakios_headphones_init(void);
@@ -137,6 +138,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_S2MPB02) {
 		hakios_s2mpb02_init();  /* boot-arg torch=N: its flashlight */
+	}
+	if (CONFIG_EXYNOS_CAMERA) {
+		hakios_exynos_camera_init();  /* boot-arg cam=N: a Note20 Ultra's front camera */
 	}
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		hakios_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */

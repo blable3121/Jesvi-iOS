@@ -74,6 +74,9 @@ main(int argc, char **argv __unused)
 		alive[parts[i].at / 4] = alive[parts[i].at / 4 + 1] = 1;
 		clock_words[i][PART_CONTROLLER / 4] = PART_ANSWERS;
 	}
+	for (unsigned i = 0; i < PARTS; i++) {
+		clock_words[i][0x600 / 4] = 0x10;
+	}
 	stubborn = ~0u;
 	if (strcmp(argv[1], "parts_lose_their_power") == 0) {
 		alive[parts[0].at / 4] = alive[parts[0].at / 4 + 1] = 0;        /* (one is off as it is found) */
@@ -86,6 +89,16 @@ main(int argc, char **argv __unused)
 		}
 		CHECK(comes == 0 && hakios_exynos_part_on(parts[5].at, parts[5].access));
 		CHECK(comes == 1 && alive[parts[5].at / 4] == 1);
+		for (unsigned i = 0; i < PARTS; i++) {                          /* the camera's part gets its clocks' settings back */
+			if (parts[i].at == KEEPS) {
+				CHECK(clock_words[i][0x600 / 4] == 0x10 && hakios_exynos_part_on(parts[i].at, parts[i].access));
+				clock_words[i][0x600 / 4] = 0x30;
+				CHECK(hakios_exynos_part_off(parts[i].at) && (alive[parts[i].at / 4] & 1) == 0);
+				clock_words[i][0x600 / 4] = 0;                  /* (what it is without power) */
+				CHECK(hakios_exynos_part_on(parts[i].at, parts[i].access) && clock_words[i][0x600 / 4] == 0x30);
+			}
+		}
+		CHECK(!hakios_exynos_part_off(0x1234));
 		fprintf(stderr, "exynos_cores_test: %s\n", failures ? "FAILED" : "ok");
 		return failures != 0;
 	}
