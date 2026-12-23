@@ -63,6 +63,12 @@ gyroscope events of Apple's own gyroscope service, in radians per second on the 
 full, said by Darwin's power source in minutes from the charge and an averaged current (its 0701;
 `drivers/board/battery_core.h`, `drivers/board/battery.c`, `drivers/iokit/BoardBattery.cpp`).
 
+The same phones' iOS 16 port, Jesvi-iOS' branch `c2s-port` (its kernel's files under APSL-2.0), is where what the
+Exynos 990 Galaxys' parts want was first found out. Taken over from it, written anew around the same facts and orders:
+the speakers and the microphone (`board/exynos_sound.c`, `board/exynos_mic.c`, `board/cs35l41.h`, `board/exynos_abox.h`:
+its `redwood_exynos_sound.c`) and the sensors' hub (`board/bcm4775.c`, `board/bcm4775_core.h`). The registers those name
+are Samsung's and Cirrus' Linux drivers' (GPL-2.0), read for facts; no code of them is here.
+
 ## Excluded from this repository
 
 Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:

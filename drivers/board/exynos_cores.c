@@ -20,6 +20,7 @@
 #include <sys/systm.h>
 
 #include "board.h"
+#include "exynos_power.h"
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
@@ -46,6 +47,7 @@ extern void (*psci_smp_core_power)(uint32_t phys_id, bool off);         /* osfmk
 #define REQUEST_IGNORED         4u
 #define SMC_PART                0x82000410ull
 #define SMC_PART_GOES           0
+#define SMC_PART_COMES          1
 #define SMC_PART_ACCESS         2
 
 static const struct part {
@@ -140,6 +142,23 @@ part_off(const struct part *p)
 	}
 	wr(pmu + p->at, rd(pmu + p->at) | 1u);          /* (something in it still works: it keeps its power) */
 	return false;
+}
+
+bool
+hakios_exynos_part_on(uint32_t at, uint32_t access)
+{
+	if (pmu == 0) {
+		return false;
+	}
+	wr(pmu + at, rd(pmu + at) | 1u);
+	for (unsigned waited = 0; (rd(pmu + at + 4) & 1) == 0; waited++) {
+		if (waited >= 1000) {
+			return false;
+		}
+		spin_us(10);
+	}
+	(void)smc(SMC_PART, SMC_PART_COMES, access, SMC_PART_ACCESS);
+	return true;
 }
 
 static void

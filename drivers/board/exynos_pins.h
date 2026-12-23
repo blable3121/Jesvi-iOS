@@ -17,8 +17,9 @@
 #include "kernel.h"
 #include "time.h"
 
-enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_HSI1, PINS_CMGP, PINS_BLOCKS };
-static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000, 0x13040000, 0x15c30000 };
+enum exynos_pin_block { PINS_ALIVE, PINS_PERIC0, PINS_PERIC1, PINS_HSI1, PINS_CMGP, PINS_VTS, PINS_BLOCKS };
+/* (the last is in a part of the chip that is not always under power: not to be touched before it is) */
+static const uint32_t exynos_pin_block_at[PINS_BLOCKS] = { 0x15850000, 0x10430000, 0x10730000, 0x13040000, 0x15c30000, 0x15580000 };
 static vm_offset_t exynos_pins[PINS_BLOCKS];
 
 #define EXYNOS_PIN(block, bank, pin)    ((unsigned)(block) << 16 | (bank) << 4 | (pin))

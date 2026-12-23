@@ -30,6 +30,8 @@ extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
+extern void hakios_exynos_sound_init(void);
+extern void hakios_exynos_mic_init(void);
 extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
@@ -172,6 +174,10 @@ hakios_drivers_init(void)
 
 	/* sound, and the parts that are looked at or switched by hand */
 	hakios_audio_init();           /* /dev/hakios-audio: what Darwin plays, to a sink */
+	if (CONFIG_SOUND_EXYNOS990 && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
+		hakios_exynos_sound_init();  /* boot-arg sound=1: an Exynos phone's speakers */
+		hakios_exynos_mic_init();  /* ... and its microphone (mic=0: not) */
+	}
 	if (CONFIG_VIRTIO_SOUND) {
 		hakios_virtio_sound_init();  /* boot-arg virtio_sound=1: QEMU's sound device */
 	}

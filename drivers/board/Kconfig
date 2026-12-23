@@ -374,6 +374,13 @@ config VIRTIO_INPUT
 	help
 	  virtio input devices as the touch screen and the keys (board/virtio_input.c, virtio_input=1).
 
+config SOUND_EXYNOS990
+	bool "The speakers and the microphone of an Exynos 990 Galaxy"
+	default y
+	help
+	  The SoC's sound block without its firmware, two CS35L41 amplifiers, the main microphone (board/exynos_sound.c,
+	  board/exynos_mic.c, sound=1).
+
 config VIRTIO_SOUND
 	bool "QEMU's sound device"
 	default y

@@ -24,7 +24,7 @@ STARTS(hakios_ufs_init) STARTS(hakios_net_init) STARTS(hakios_adreno_init) START
 STARTS(hakios_thermal_init) STARTS(hakios_wifi_init) STARTS(hakios_adsp_init) STARTS(hakios_mpss_init) STARTS(hakios_audio_init)
 STARTS(hakios_virtio_sound_init) STARTS(hakios_speaker_init) STARTS(hakios_haptic_init) STARTS(hakios_imu_init) STARTS(hakios_torch_init)
 STARTS(hakios_camera_init) STARTS(hakios_virtio_blk_init) STARTS(hakios_sparse_init) STARTS(hakios_apfs_check_init)
-STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_exynos_cores_init) STARTS(hakios_max77705_init) STARTS(hakios_exynos_clock_init) STARTS(hakios_sec_ts_init) STARTS(hakios_mali_init) STARTS(hakios_bcm4375_init) STARTS(hakios_bcm4775_init)
+STARTS(hakios_usb_init) STARTS(hakios_exynos_keys_init) STARTS(hakios_exynos_cores_init) STARTS(hakios_max77705_init) STARTS(hakios_exynos_sound_init) STARTS(hakios_exynos_mic_init) STARTS(hakios_exynos_clock_init) STARTS(hakios_sec_ts_init) STARTS(hakios_mali_init) STARTS(hakios_bcm4375_init) STARTS(hakios_bcm4775_init)
 
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
