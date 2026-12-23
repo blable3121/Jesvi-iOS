@@ -249,7 +249,7 @@ stream(bool on)
 	const vm_offset_t bus = abox + ABOX_BUS(SPEAKERS_BUS) + BUS_CONTROL, dma = abox + SPEAKERS_DMA + DMA_CONTROL;
 
 	if (on) {
-		bzero((void *)buffer, DMA_BYTES);
+		abox_memory_write(buffer, NULL, DMA_BYTES);
 		wr(bus, rd(bus) | BUS_MAKES_CLOCK | BUS_OUT);
 		wr(dma, rd(dma) | DMA_ON);
 	} else {
@@ -378,7 +378,7 @@ quiet(void)
 static void
 give(uint64_t at, uint32_t count, bool silence)
 {
-	static int16_t piece[2 * PIECE_FRAMES];
+	static _Alignas(4) int16_t piece[2 * PIECE_FRAMES];
 
 	if (silence) {
 		bzero(piece, count * HAKIOS_AUDIO_FRAME);
@@ -393,7 +393,7 @@ give(uint64_t at, uint32_t count, bool silence)
 	if (!silence && hakios_audio_recording_fed()) {
 		hakios_audio_record_fed(piece, count);
 	}
-	memcpy((int16_t *)buffer + 2 * (at % DMA_FRAMES), piece, count * HAKIOS_AUDIO_FRAME);
+	abox_memory_write(buffer + at % DMA_FRAMES * HAKIOS_AUDIO_FRAME, (const uint32_t *)(const void *)piece, count * HAKIOS_AUDIO_FRAME);
 }
 
 /* What there is to play, up to FEED_MOST ahead of the DMA at frame READ. Returns how far it is written. */

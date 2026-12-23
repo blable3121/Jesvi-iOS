@@ -190,7 +190,7 @@ capture_on(void)
 	}
 	wr(abox + ABOX_DMAS_FROM, (rd(abox + ABOX_DMAS_FROM) & ~(0x1fu << 20)) | 14u << 20);    /* DMA 4: the serial bus 6 */
 	wr(bus + BUS_FORMAT, 0x175d75d7);
-	bzero((void *)buffer, DMA_BYTES);
+	abox_memory_write(buffer, NULL, DMA_BYTES);
 	wr(dma + DMA_BEGIN, buffer_physical);
 	wr(dma + DMA_END, buffer_physical + DMA_BYTES);
 	wr(dma + DMA_PIECE, DMA_PIECE_BYTES);

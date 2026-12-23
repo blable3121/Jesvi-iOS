@@ -50,6 +50,18 @@ void hakios_exynos_mic_quiesce(void);
 #define DMA_STATE               0x30u           /* at work (31), which piece (27-20), bytes into it (19-0) */
 #define DMA_AT_WORK             (1u << 31)
 
+/*
+ * Into the memory shared with it, a word at a time: it is mapped as a device's is, where bzero()'s "dc zva" and a copy that is
+ * not aligned are faults.
+ */
+static inline void
+abox_memory_write(vm_offset_t to, const uint32_t *from, uint32_t bytes)
+{
+	for (uint32_t i = 0; i < bytes / 4; i++) {
+		((volatile uint32_t *)to)[i] = from != NULL ? from[i] : 0;
+	}
+}
+
 static inline uint32_t
 abox_dma_at(vm_offset_t dma, uint32_t piece, uint32_t size)
 {
