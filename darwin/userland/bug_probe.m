@@ -119,9 +119,37 @@ by_number(const char *path)
 	printf(": %s\n", ok ? [value description].UTF8String : error.description.UTF8String ?: "no");
 }
 
+/* What DesktopServices reads of a folder, one flag after the other. */
+static void
+flags_of(const char *path, bool anew)
+{
+	typedef Boolean (*copy_of)(CFURLRef, uint64_t, uint64_t *, void **, uint64_t, uint64_t *, CFErrorRef *);
+	typedef Boolean (*flags_get)(CFURLRef, uint64_t, uint64_t *, CFErrorRef *);
+	copy_of copy = (copy_of)dlsym(RTLD_DEFAULT, "_CFURLCopyResourcePropertyValuesAndFlags");
+	flags_get get = (flags_get)dlsym(RTLD_DEFAULT, "_CFURLGetResourcePropertyFlags");
+	NSURL *url = [NSURL fileURLWithPath:@(path) isDirectory:YES];
+
+	for (int bit = -2; bit < 17; bit++) {
+		const uint64_t ask = bit == -2 ? 0x1ffff : bit == -1 ? 0x1f5ef : 1ULL << bit;
+		uint64_t given = 0, seen = 0, alone = 0;
+		void *values[64] = { NULL };
+		CFErrorRef why = NULL, other = NULL;
+
+		if (anew) {
+			url = [NSURL fileURLWithPath:@(path) isDirectory:YES];
+		}
+		const Boolean ok = copy((__bridge CFURLRef)url, 0, &given, values, ask, &seen, &why);
+		const Boolean fine = get((__bridge CFURLRef)url, ask, &alone, &other);
+
+		printf("bug_probe: %s: flags %05llx: with values: %s %llx%s; alone: %s %llx%s\n", path, ask, ok ? "yes" : "NO", seen, why ? " (error)" : "",
+		    fine ? "yes" : "NO", alone, other ? " (error)" : "");
+	}
+}
+
 static void
 files(void)
 {
+	apart("flags", ^{ flags_of("/private/var/mobile", true); });
 	for (int i = 0; i < 5; i++) {
 		static const char *const at[] = { "/", "/System", "/Applications/Journal.app/Info.plist", "/private/var", "/private/var/mobile" };
 
@@ -166,23 +194,6 @@ files(void)
 			memcpy(&flags, is.info + 123, sizeof(flags));
 			printf("bug_probe: %s: TFSInfo: error %d, flags %#x (directory %d, volume %d), device's own file system: %s\n", path.UTF8String, error,
 			    flags, flags >> 5 & 1, flags >> 8 & 1, device ? "YES" : "no");
-			for (int at = 8; at <= 16; at += 8) {
-				CFTypeRef of;
-
-				memcpy(&of, is.info + at, sizeof(of));
-				printf("bug_probe: %s: its URL at %d: %s\n", path.UTF8String, at, of ? [(__bridge id)of description].UTF8String : "none");
-				for (int both = 2; of != NULL && both <= 3; both++) {
-					Boolean (*get)(CFURLRef, uint64_t, uint64_t *, void **, uint64_t, uint64_t *, CFErrorRef *) =
-					    (__typeof__(get))dlsym(RTLD_DEFAULT, "_CFURLCopyResourcePropertyValuesAndFlags");
-					uint64_t given[2] = { 0 }, seen = 0;
-					void *values[64] = { NULL };
-					CFErrorRef why = NULL;
-					Boolean ok = get != NULL && get(of, both, given, values, both == 3 ? 0x1ffff : 0x1f5ef, &seen, &why);
-
-					printf("bug_probe:   asked with %d: %s, given %llx, flags %llx, %s\n", both, get == NULL ? "no such function" : ok ? "yes" : "NO", given[0],
-					    seen, why ? [(__bridge NSError *)why description].UTF8String : "no error");
-				}
-			}
 			fflush(stdout);
 			memset(record, 0, sizeof(record));
 			error = ((int (*)(CFURLRef, void *))(0x2116416c4 + (uintptr_t)slide))(url, record);
