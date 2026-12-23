@@ -32,6 +32,7 @@
 #include "time.h"
 
 extern void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred, uint64_t avoided);
+extern bool sched_cores_of_two_kinds;                                  /* osfmk/kern/sched_prim.c */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
 extern uint8_t cluster_id_to_pset_id[];                                 /* osfmk/kern/processor.h, for its own */
 
