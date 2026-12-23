@@ -93,9 +93,40 @@ volume_flags(const char *path)
 	}
 }
 
+/* A file told by its number: what a file reference URL stands on. */
+static void
+by_number(const char *path)
+{
+	extern ssize_t fsgetpath(char *, size_t, fsid_t *, uint64_t);
+	NSURL *url = [NSURL fileURLWithPath:@(path)], *number = url.fileReferenceURL;
+	char vol[96], found[1024] = "";
+	struct stat st, by;
+	struct statfs f;
+	NSError *error = nil;
+	id value = nil;
+
+	if (stat(path, &st) != 0 || statfs(path, &f) != 0) {
+		return;
+	}
+	snprintf(vol, sizeof(vol), "/.vol/%d/%llu", st.st_dev, st.st_ino);
+	errno = 0;
+	int answer = stat(vol, &by);
+	printf("bug_probe: %s: dev %x, number %llu; %s: %s;", path, st.st_dev, st.st_ino, vol, answer == 0 ? "there" : strerror(errno));
+	errno = 0;
+	ssize_t got = fsgetpath(found, sizeof(found), &f.f_fsid, st.st_ino);
+	printf(" fsgetpath: %s; its URL %s", got > 0 ? found : strerror(errno), number.absoluteString.UTF8String ?: "NONE");
+	bool ok = [number getResourceValue:&value forKey:NSURLIsDirectoryKey error:&error];
+	printf(": %s\n", ok ? [value description].UTF8String : error.description.UTF8String ?: "no");
+}
+
 static void
 files(void)
 {
+	for (int i = 0; i < 5; i++) {
+		static const char *const at[] = { "/", "/System", "/Applications/Journal.app/Info.plist", "/private/var", "/private/var/mobile" };
+
+		apart(at[i], ^{ by_number(at[i]); });
+	}
 	apart("the volume flags of /", ^{ volume_flags("/"); });
 	apart("the volume flags of the data volume", ^{ volume_flags("/private/var"); });
 	apart("properties of /", ^{ properties("/"); });
@@ -199,7 +230,7 @@ looked_at(NSString *path, NSString *name, unsigned long long size)
 	}
 	if (size != 0) {
 		printf("bug_probe: %7llu %.4s %s: %s\n", size, (const char *)first + (first[0] == 0 ? 4 : 0), what,
-		    [name substringFromIndex:name.length > 110 ? name.length - 110 : 0].UTF8String);
+		    name.UTF8String);
 	}
 }
 
