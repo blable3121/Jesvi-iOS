@@ -129,6 +129,7 @@ bool hakios_max77705_lines(void) { return true; }
 static unsigned looks;
 bool hakios_max77705_look(void) { looks++; return true; }
 void hakios_max77705_say(void) { }
+void hakios_max77705_again(void) { }
 vm_offset_t
 hakios_dwc3_host(void)
 {

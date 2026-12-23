@@ -18,6 +18,7 @@ int hakios_max77705_port(void);         /* enum hakios_port; -1: the chip does n
 bool hakios_max77705_power(bool on);    /* 5 V to the port, or not */
 bool hakios_max77705_lines(void);       /* its D+ and D- to the processor */
 bool hakios_max77705_look(void);        /* devices are looked for too, not only computers and chargers */
-void hakios_max77705_say(void);         /* what the chip says of the port, into the log */
+void hakios_max77705_again(void);       /* ... from the beginning */
+void hakios_max77705_say(void);         /* what the chip says of the port, into the log if it is new */
 
 #endif /* _HAKIOS_USB_PORT_H_ */

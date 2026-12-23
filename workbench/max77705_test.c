@@ -280,7 +280,7 @@ main(int argc, char **argv)
 		    port_regs[PORT_ASK], port_regs[PORT_ASK + 1]);
 		port_regs[PORT_ANSWER] = 0x55;
 		(void)hakios_max77705_look();
-		CHECK(port_regs[PORT_ASK] == 0x0b, "the last of three: %02x", port_regs[PORT_ASK]);
+		CHECK(port_regs[PORT_ASK] == 0x0f, "the last of six: %02x", port_regs[PORT_ASK]);
 		hakios_max77705_say();
 		port_deaf = true;
 		CHECK(!hakios_max77705_lines(), "an answer from nobody");

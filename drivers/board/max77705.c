@@ -76,6 +76,9 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define ASK_LINES               0x06            /* "CTRL1": where D+ and D- go */
 #define ASK_LOOKS               0x0b            /* "CCCTRL1", read; one more: written */
 #define LOOK_FOR_ALL            0x1f            /* it looks (0), analog adapters and testers too (1, 2), and takes either part (3, 4) */
+#define ASK_AGAIN               0x0e            /* "CCCTRL2", written; one less: read */
+#define LOOK_AGAIN              0x84            /* what it holds of the port forgotten, as after an error */
+#define ASK_POWER_ITSELF        0x54            /* with 0: the 5 V for a device are the kernel's to switch, not the chip's own */
 #define LINES_TO_PROCESSOR      0x09
 
 #define ADC                     0x15c40000ull
@@ -321,10 +324,18 @@ hakios_max77705_lines(void)
 bool
 hakios_max77705_look(void)
 {
-	const int was = command(ASK_LOOKS, 0), now = command(ASK_LOOKS + 1, LOOK_FOR_ALL), is = command(ASK_LOOKS, 0);
+	const int power = command(ASK_POWER_ITSELF, 0), was = command(ASK_LOOKS, 0), now = command(ASK_LOOKS + 1, LOOK_FOR_ALL),
+	    is = command(ASK_LOOKS, 0), two = command(ASK_AGAIN - 1, 0), three = command(ASK_AGAIN + 1, 0);
 
-	hakios_say("usb-c: the chip looked for %x, asked for %x (%x), looks for %x\n", was, LOOK_FOR_ALL, now, is);
+	hakios_say("usb-c: the chip looked for %x, asked for %x (%x), looks for %x; its own 5 V off: %x; its other settings %x %x\n", was, LOOK_FOR_ALL,
+	    now, is, power, two, three);
 	return is == LOOK_FOR_ALL;
+}
+
+void
+hakios_max77705_again(void)
+{
+	hakios_say("usb-c: the chip looks again (%x)\n", command(ASK_AGAIN, LOOK_AGAIN));
 }
 
 static bool
@@ -333,13 +344,15 @@ status_read(void *value)
 	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_STATUS, value, 8);
 }
 
-/* What it has to say of the port, for the log. */
+/* What it has to say of the port, for the log, when that is something new. */
 void
 hakios_max77705_say(void)
 {
+	static uint8_t last[8];
 	uint8_t v[8];
 
-	if (at_bus(status_read, v)) {
+	if (at_bus(status_read, v) && memcmp(v, last, sizeof(v)) != 0) {
+		memcpy(last, v, sizeof(v));
 		hakios_say("usb-c: status %02x %02x, charger %02x, CC %02x %02x, power %02x %02x\n", v[0], v[1], v[2], v[4], v[5], v[6], v[7]);
 	}
 }
