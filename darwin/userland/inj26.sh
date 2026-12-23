@@ -105,7 +105,7 @@ $DYN -O2 -DHAKIOS_IOS27 -dynamiclib -install_name /hakios/lib/libhakios-capture.
 # locationd's Mescal signer given up before it waits on fairplayd for good (components/location/inject_locationd.c)
 $DYN -dynamiclib -install_name /hakios/lib/liblocationd-silo.dylib -lobjc -o "$O/liblocationd-silo.dylib" "$RN/../components/location/inject_locationd.c"
 # installd's look at an application's signature (components/installer/inject_installd.m)
-$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installd.dylib -framework Foundation -lobjc -o "$O/libhakios-installd.dylib" "$RN/../components/installer/inject_installd.m"
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installd.dylib -framework Foundation -lobjc -o "$O/libhakios-installd.dylib" "$RN/../components/installer/inject_installd.m" "$RN/../components/installer/resign.c"
 # the brightness slider and Auto-Brightness to the kernel's hw.backlight (any device: components/brightness/inject_brightness.c)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
 # Weather's saved state written in the order it is read (WeatherCore's AppConfiguration and five pieces of

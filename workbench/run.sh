@@ -230,10 +230,12 @@ fi
 DARWIN_STUBS=$WORK/darwin-headers
 for header in CoreFoundation/CoreFoundation.h CoreFoundation/CFPlugInCOM.h CoreAudioTypes/CoreAudioTypes.h mach/mach_time.h \
 	sys/ioccom.h objc/message.h objc/runtime.h dispatch/dispatch.h sys/sysctl.h CoreMedia/CoreMedia.h CoreVideo/CoreVideo.h \
-	IOSurface/IOSurfaceRef.h; do
+	IOSurface/IOSurfaceRef.h CommonCrypto/CommonDigest.h; do
 	mkdir -p "$DARWIN_STUBS/$(dirname "$header")"
 	: > "$DARWIN_STUBS/$header"
 done
+# (the signature of an installed application made to fit it again, components/installer/resign.c: a plain program)
+run resign_test "${SANITIZE[@]}" -std=gnu11 -I"$DARWIN_STUBS" "$HERE/resign_test.c"
 for test in audio_plugin_test record_analysis_test brightness_slider_test; do
 	echo "== $test (host${SANITIZE[0]:+, sanitizers})"
 	if "$CC" -std=gnu11 -Wall -Wextra -Werror -Wno-multichar -O2 -pthread "${SANITIZE[@]}" -I"$DARWIN_STUBS" "$HERE/$test.c" \

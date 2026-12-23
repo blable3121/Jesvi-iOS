@@ -15,7 +15,11 @@
 #import <stdio.h>
 #import <sys/mman.h>
 #import <sys/stat.h>
+#import <errno.h>
+#import <string.h>
 #import <unistd.h>
+
+#include "resign.h"
 
 @interface NSObject (hakiosInstaller)
 - (id)bundle;
@@ -136,6 +140,16 @@ taken_as_it_is(id self, SEL cmd, NSError **error)
 	bool is_signed = false;
 
 	(void)cmd;
+	/* (the application with all that is in it, then each of its parts once more: those are right by then) */
+	if ([bundle bundleURL] != nil) {
+		const long pages = resign_tree([bundle bundleURL].fileSystemRepresentation);
+
+		if (pages < 0) {
+			printf("installd: %s: its signature does not fit and cannot be made to: %s\n", identifier.UTF8String, strerror(errno));
+		} else if (pages > 0) {
+			printf("installd: %s: %ld pages were not what was signed (decrypted): signed anew\n", identifier.UTF8String, pages);
+		}
+	}
 	if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0) {
 		void *d = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 
