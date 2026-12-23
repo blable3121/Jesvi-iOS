@@ -72,7 +72,8 @@ why(NSError *error)
 	}
 	fflush(stdout);
 	[all appendFormat:@"%@ (%@ %ld)", error.localizedDescription, error.domain, (long)error.code];
-	return all;
+	/* (the way to the computer takes ASCII: Apple's apostrophes are not) */
+	return [all stringByApplyingTransform:@"Any-Latin; Latin-ASCII" reverse:NO] ?: all;
 }
 
 /* True once it is installed. */
@@ -200,6 +201,9 @@ serve(void)
 			got = 0;
 			percent = -1;
 			file = new_file(bytes);
+			if (file >= 0) {
+				tell("getting 0 %%");
+			}
 			printf("hakios-appd: %s, %llu bytes\n", name, bytes);
 			continue;
 		}
