@@ -28,6 +28,8 @@ static struct {
    uint64_t given;
    uint32_t chip;
    int refuse;            /* the next request with this selector fails */
+   uint64_t refuse_pass;  /* pass number refuse_pass, given with others, is not taken (once) */
+   unsigned calls;        /* that gave passes */
    uint8_t *surface[4];   /* the pixels of surfaces 1 to 3, 64 KiB each */
    uint8_t *shown_page;
 } K;
@@ -119,8 +121,9 @@ kern_return_t
 IOConnectCallStructMethod(io_connect_t connect, uint32_t selector, const void *in, size_t in_size, void *out, size_t *out_size)
 {
    static const size_t sizes[] = {sizeof(struct hakios_mali_open), sizeof(struct hakios_mali_buffer), sizeof(struct hakios_mali_buffer),
-                                  sizeof(struct hakios_mali_give), sizeof(struct hakios_mali_wait)};
-   if (connect != 9 || selector > HAKIOS_MALI_WAIT || *out_size != sizes[selector] ||
+                                  sizeof(struct hakios_mali_give), sizeof(struct hakios_mali_wait),
+                                  sizeof(struct hakios_mali_give_all)};
+   if (connect != 9 || selector > HAKIOS_MALI_GIVE_ALL || *out_size != sizes[selector] ||
        (selector == HAKIOS_MALI_OPEN ? in || in_size : in_size != sizes[selector]))
       return K.bad++, 0xe00002c2;
    if (K.refuse == (int)selector)
@@ -135,8 +138,26 @@ IOConnectCallStructMethod(io_connect_t connect, uint32_t selector, const void *i
    memmove(out, in, in_size);
    if (selector == HAKIOS_MALI_BUFFER)
       return k_buffer(out);
+   K.calls += selector == HAKIOS_MALI_GIVE || selector == HAKIOS_MALI_GIVE_ALL;
    if (selector == HAKIOS_MALI_GIVE)
       return k_give(out);
+   if (selector == HAKIOS_MALI_GIVE_ALL) {
+      struct hakios_mali_give_all *a = out;
+      const struct hakios_mali_give *gives = (const void *)(uintptr_t)a->gives;
+      K.bad += a->count > HAKIOS_MALI_GIVES;
+      for (a->taken = 0; a->taken < a->count; a->taken++) {
+         struct hakios_mali_give one = gives[a->taken];
+         if (K.given + 1 == K.refuse_pass) {
+            K.refuse_pass = 0;
+            a->result = 0xe00002bc;
+            return 0;
+         }
+         K.bad += one.number != K.given + 1; /* it foresaw the number */
+         if ((a->result = (uint32_t)k_give(&one)))
+            return 0;
+      }
+      return 0;
+   }
    if (selector == HAKIOS_MALI_FREE) {
       const uint32_t h = ((struct hakios_mali_buffer *)out)->handle;
       K.frees++;
@@ -316,6 +337,28 @@ test_wait(void)
    uint64_t none = 77;
    CHECK(!g->ops->submit(g->impl, bo.gpu, 0, &none) && none == 77 && strstr(mm_last_error(), "did not take"), "refused: %s", mm_last_error());
    CHECK(g->ops->submit(g->impl, bo.gpu, 0, &none) && none == 4, "and the next is the fourth");
+   /* several in one call; one refused in the middle: those before it are given, those after it not */
+   struct mm_give gives[MM_GIVES + 1];
+   unsigned given = 99;
+   for (unsigned i = 0; i <= MM_GIVES; i++)
+      gives[i] = (struct mm_give){NULL, bo.gpu, 0};
+   K.calls = 0;
+   CHECK(g->ops->give_all(g->impl, gives, 5, &given, &none) && given == 5 && none == 9 && K.given == 9 && K.calls == 1 && !K.bad,
+         "five in a call: %u, the last is %llu (%u calls, %u bad)", given, (unsigned long long)none, K.calls, K.bad);
+   for (unsigned i = 5; i <= 9; i++)
+      CHECK(K.pass[i].give.pass.after[HAKIOS_MALI_VERTEX] == i - 1, "pass %u after the one before it", i);
+   K.refuse_pass = 12;
+   CHECK(!g->ops->give_all(g->impl, gives, 4, &given, &none) && given == 2 && none == 11 && strstr(mm_last_error(), "did not take"),
+         "the third of four refused: %u given, the last is %llu: %s", given, (unsigned long long)none, mm_last_error());
+   CHECK(g->ops->submit(g->impl, bo.gpu, 0, &none) && none == 12 && K.pass[12].give.pass.after[HAKIOS_MALI_VERTEX] == 11,
+         "the next has the refused one's number, and waits for those that were given");
+   K.refuse_pass = 13;
+   none = 77;
+   CHECK(!g->ops->give_all(g->impl, gives, 3, &given, &none) && given == 0 && none == 77, "the first refused: none given");
+   K.refuse = HAKIOS_MALI_GIVE_ALL;
+   CHECK(!g->ops->give_all(g->impl, gives, 3, &given, &none) && given == 0 && none == 77, "the whole call refused");
+   CHECK(!g->ops->give_all(g->impl, gives, MM_GIVES + 1, &given, &none) && given == MM_GIVES && none == 12 + MM_GIVES && !K.bad,
+         "no more than a call takes: %u (%u bad)", given, K.bad);
    g->ops->bo_free(g->impl, &bo);
    g->ops->close(g->impl);
 }

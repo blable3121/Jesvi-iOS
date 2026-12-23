@@ -937,6 +937,16 @@ IOMobileFramebuffer::publishModes(void)
 	setNumber(refresh, "displayRefreshStep", 0);
 	setNumber(refresh, "displayRefreshStepMachTime", 0);
 	setProperty("IOMFBDisplayRefresh", refresh);
+	/*
+	 * What IOMobileFramebuffer.framework reads by name while it draws, and logs when it is not there. The scale (16.16)
+	 * at every begin; the others for a report that is due every 62 swaps -- and, as long as the first of them is
+	 * missing, tried again at every swap: 0.4 ms of each picture went into both.
+	 */
+	setProperty("Brightness_Scale", 1ULL << 16, 32);
+	setProperty("underrun", 0ULL, 32);
+	setProperty("vblank_duration_us", 0ULL, 32);    /* (not known) */
+	setProperty("decomp_fail", 0ULL, 32);
+	setProperty("downscale_fail", 0ULL, 32);
 out:
 	OSSafeReleaseNULL(timings);
 	OSSafeReleaseNULL(colors);

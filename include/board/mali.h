@@ -48,6 +48,7 @@ enum {
 	HAKIOS_MALI_FREE,                       /* struct hakios_mali_buffer: its handle. At once: the passes given before may use it still */
 	HAKIOS_MALI_GIVE,                       /* struct hakios_mali_give */
 	HAKIOS_MALI_WAIT,                       /* struct hakios_mali_wait */
+	HAKIOS_MALI_GIVE_ALL,                   /* struct hakios_mali_give_all: several GIVEs in one call */
 };
 
 #define HAKIOS_MALI_COHERENT    1u
@@ -79,6 +80,19 @@ struct hakios_mali_give {
 	uint32_t count;
 	uint32_t what;                          /* for gpu_log=1: HAKIOS_MALI_WHAT, or 0 */
 	uint64_t number;                        /* back: the pass's */
+};
+
+/*
+ * Passes are numbered from 1, one after another, for each program: who gives several at once knows their numbers. They
+ * are taken in order until one is refused; the call itself succeeds then too, and says how many were taken.
+ */
+#define HAKIOS_MALI_GIVES       64u             /* at most, in one call */
+struct hakios_mali_give_all {
+	uint64_t gives;                         /* where they are: struct hakios_mali_give each (its number is not written back) */
+	uint32_t count;
+	uint32_t taken;                         /* back */
+	uint32_t result;                        /* back: why the next one was not taken */
+	uint32_t reserved;
 };
 
 struct hakios_mali_wait {

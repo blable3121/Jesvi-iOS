@@ -27,6 +27,7 @@
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
+#include <sys/sysctl.h>
 #endif
 
 #include "mali_metal.h"
@@ -318,6 +319,7 @@ struct NmbQueue {
    pthread_cond_t sub_cond, cmp_cond, idle_cond;
    NmbCommandBuffer *sub_head, *sub_tail;
    NmbCommandBuffer *cmp_head, *cmp_tail;
+   NmbCommandBuffer *ended; /* finished and released: for the completion thread to destroy */
    uint64_t next_ticket;
    unsigned in_complete; /* handed to the completion thread and not yet retired (their GPU work not waited for) */
    bool submitting; /* a command buffer is off the list and not yet with the completion thread: the next waits (one order) */
@@ -1043,6 +1045,23 @@ mo_res_cache_finish(NmbDevice *d)
    pthread_mutex_destroy(&c->lock);
 }
 
+/* The window server draws a picture of glass through five to nine targets of the screen's size, 6 to 12 MiB each, and
+ * new ones at each turn of an animation: more than MM_RES_CACHE_LIMIT_DEFAULT, so it asked the kernel for memory (and
+ * gave as much back) picture by picture, 0.2 to 1.5 ms each. Where there is a lot of memory it keeps this much; memory
+ * pressure still gives back all. 0: no more than anyone. */
+static uint64_t
+mo_much_memory(void)
+{
+#ifdef __APPLE__
+   uint64_t bytes = 0;
+   size_t size = sizeof(bytes);
+   if (strcmp(getprogname(), "backboardd") == 0 && sysctlbyname("hw.memsize", &bytes, &size, NULL, 0) == 0 &&
+       bytes >= 5ull << 30)
+      return 256ull << 20;
+#endif
+   return 0;
+}
+
 /* loader: "fake" opens the host tests' fake GPU; NULL, "hakios", "panfrost" or "starbite" the phone's, whichever kernel it
  * has (src/gpu.c). */
 NmbDevice *
@@ -1082,7 +1101,8 @@ mmd_device_open(const char *loader, const char *cache)
    pthread_mutex_init(&d->imports_lock, NULL);
    pthread_mutex_init(&d->life_lock, NULL);
    pthread_mutex_init(&d->res_cache.lock, NULL);
-   d->res_cache.limit = MM_RES_CACHE_LIMIT_DEFAULT;
+   const uint64_t much = mo_much_memory();
+   d->res_cache.limit = much ? much : MM_RES_CACHE_LIMIT_DEFAULT;
    pthread_mutex_init(&d->trim_lock, NULL);
    pthread_cond_init(&d->trim_cond, NULL);
    {
@@ -1091,9 +1111,9 @@ mmd_device_open(const char *loader, const char *cache)
       /* P8: MM_IDLE_KEEP_KIB=pass,resource; P9: MM_IDLE_DEEP_MS and MM_IDLE_DEEP_KEEP_KIB=pass,resource (defaults in
        * mali_metal.h) */
       d->idle_keep_pass = MM_IDLE_KEEP_PASS_DEFAULT;
-      d->idle_keep_res = MM_IDLE_KEEP_RES_DEFAULT;
+      d->idle_keep_res = much ? much : MM_IDLE_KEEP_RES_DEFAULT;
       d->deep_keep_pass = MM_IDLE_DEEP_KEEP_PASS_DEFAULT;
-      d->deep_keep_res = MM_IDLE_DEEP_KEEP_RES_DEFAULT;
+      d->deep_keep_res = much ? much / 2 : MM_IDLE_DEEP_KEEP_RES_DEFAULT;
       const char *ih = getenv("MM_IDLE_HEAP");
       d->idle_heap = ih && strtoul(ih, NULL, 10) == 1;
       const char *dm = getenv("MM_IDLE_DEEP_MS");
@@ -4826,19 +4846,17 @@ mo_cb_destroy(NmbCommandBuffer *cb)
 
 static void mo_wait_watched(NmbCommandBuffer *cb, int what);
 
-/* A command buffer still running is not freed under the GPU. Released on a queue thread (a handler: its own, or
- * another command buffer's), it is marked and the completion thread destroys it once its completed handlers have
- * returned: that thread may be this one. From any other thread the release waits for it to finish, as it always has
- * (the frontend's last reference goes after its completed handler has returned, so that is the time the handler takes
- * to return), so it is gone when the release returns; that wait is watched (mo_wait_watched). */
+/* A command buffer still running is not freed under the GPU. It is marked, and the completion thread destroys it once its
+ * completed handlers have returned. One that finished goes to that thread too (q->ended): its passes' buffers go back to
+ * the cache one by one, a third of a millisecond of the window server's drawing thread at each picture, which released
+ * the picture before. A release waits for nothing, then. */
 void
 mmd_command_buffer_release(NmbCommandBuffer *cb)
 {
    if (!cb)
       return;
    if (cb->committed) {
-      if (!mo_tls_queue)
-         mo_wait_watched(cb, MO_FINISHED);
+      NmbQueue *q = cb->queue;
       pthread_mutex_lock(&cb->lock);
       while (!cb->finished && (mm_queue_mutation & MM_QM_RELEASE_WAITS)) /* the twin: before P1's fix */
          pthread_cond_wait(&cb->done, &cb->lock);
@@ -4847,6 +4865,18 @@ mmd_command_buffer_release(NmbCommandBuffer *cb)
       pthread_mutex_unlock(&cb->lock);
       if (later)
          return;
+      if (mo_tls_queue != q) {
+         pthread_mutex_lock(&q->lock);
+         const bool there = q->threads_started; /* (the command buffer holds the queue: they stay) */
+         if (there) {
+            cb->qnext = q->ended;
+            q->ended = cb;
+            pthread_cond_signal(&q->cmp_cond);
+         }
+         pthread_mutex_unlock(&q->lock);
+         if (there)
+            return;
+      }
    }
    mo_cb_destroy(cb);
 }
@@ -5535,8 +5565,15 @@ mo_complete_thread(void *arg)
    mo_tls_role = MO_ROLE_COMPLETE;
    for (;;) {
       pthread_mutex_lock(&q->lock);
-      while (!q->cmp_head && !q->stopping)
+      while (!q->cmp_head && !q->ended && !q->stopping)
          pthread_cond_wait(&q->cmp_cond, &q->lock);
+      if (q->ended) { /* (first: with always something to complete they would never go) */
+         NmbCommandBuffer *over = q->ended;
+         q->ended = over->qnext;
+         pthread_mutex_unlock(&q->lock);
+         mo_cb_destroy(over); /* (as in mo_finish_cb: maybe the queue's last reference, and it stops) */
+         continue;
+      }
       NmbCommandBuffer *cb = q->cmp_head;
       if (!cb && q->stopping) {
          pthread_mutex_unlock(&q->lock);
@@ -5652,17 +5689,33 @@ mo_run_plain_cb(NmbCommandBuffer *cb)
    const uint32_t limit = mm_switch_pass_limit();
    const unsigned sync_end = cb->nr_passes < limit ? cb->nr_passes : limit;
    mo_sync_segment(cb, gpu, 0, sync_end, false);
-   for (unsigned i = 0; i < cb->nr_passes; i++) {
-      if (i >= limit)
-         continue;
+   for (unsigned i = 0; i < sync_end && !cb->submit_failed;) {
       uint64_t seqno = 0;
-      if (!mo_submit_pass(cb, gpu, i, &seqno)) {
+      unsigned given = 0;
+      if (gpu->ops->give_all && !mm_verbose) { /* as many in a call as it takes */
+         struct mm_give gives[MM_GIVES];
+         const unsigned n = sync_end - i < MM_GIVES ? sync_end - i : MM_GIVES;
+         for (unsigned k = 0; k < n; k++) {
+            const struct mmd_pass *rec = &cb->passes[i + k];
+            mo_xr_pass(&cb->passes[i + k], false);
+            mo_pass_changed(&cb->passes[i + k], i + k, cb, false);
+            gives[k] = (struct mm_give){rec->pass, rec->vtc_jc, rec->frag_jc};
+         }
+         if (!gpu->ops->give_all(gpu->impl, gives, n, &given, &seqno)) {
+            snprintf(cb->error, sizeof(cb->error), "%s", mm_last_error());
+            cb->submit_failed = true;
+         }
+      } else if (mo_submit_pass(cb, gpu, i, &seqno)) {
+         given = 1;
+      } else {
          cb->submit_failed = true;
-         break;
       }
-      cb->last_seqno = seqno;
-      cb->has_gpu_wait = true;
-      cb->submitted_passes = i + 1;
+      if (given) {
+         i += given;
+         cb->last_seqno = seqno;
+         cb->has_gpu_wait = true;
+         cb->submitted_passes = i;
+      }
       mo_state(q, MO_ROLE_SUBMIT, MO_SUBMITTING, cb->ticket);
    }
    mo_scheduled(cb);

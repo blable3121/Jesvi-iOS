@@ -143,3 +143,12 @@ mm_order_given(struct mm_order *o, uint64_t number)
          o->half[h] = number;
    o->last = number;
 }
+
+/* The passes after NUMBER were not given after all. */
+void
+mm_order_back(struct mm_order *o, uint64_t number)
+{
+   for (unsigned h = 0; h < 2; h++)
+      o->half[h] = MIN2(o->half[h], number);
+   o->last = number;
+}

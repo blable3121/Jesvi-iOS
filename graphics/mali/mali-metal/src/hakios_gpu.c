@@ -325,29 +325,42 @@ one_more(struct hakios_gpu *g, const struct mm_range *range)
 }
 
 /* What the pass uses, as the order wants it (g->ranges): the ranges, and what they have of imported memory once more by
- * what it is; and the surfaces among it for the kernel (g->surfaces). A pass of which not everything is known may use,
- * and draw, every surface. */
+ * what it is; and the surfaces among it for the kernel (g->surfaces from AT on). A pass of which not everything is known
+ * may use, and draw, every surface. */
 static bool
-uses(struct hakios_gpu *g, const struct mm_range *ranges, unsigned n, bool all, unsigned *surfaces)
+uses(struct hakios_gpu *g, const struct mm_range *ranges, unsigned n, bool all, unsigned at, unsigned *surfaces)
 {
-   bool ok = true;
+   bool ok = true, sorted = true; /* (mostly they come by address, none over another: then most are never looked at) */
    *surfaces = g->nr_ranges = 0;
-   for (unsigned r = 0; ok && r < n; r++)
+   for (unsigned r = 0; ok && r < n; r++) {
       ok = one_more(g, &ranges[r]);
+      sorted &= r == 0 || ranges[r].gpu >= ranges[r - 1].gpu + ranges[r - 1].size;
+   }
    pthread_mutex_lock(&g->lock);
-   if (ok && g->cap_surfaces < g->nr_own) {
-      uint32_t *more = realloc(g->surfaces, 2 * g->nr_own * sizeof(*more));
+   if (ok && g->cap_surfaces < at + g->nr_own) {
+      uint32_t *more = realloc(g->surfaces, 2 * (at + g->nr_own) * sizeof(*more));
       if ((ok = more != NULL)) {
          g->surfaces = more;
-         g->cap_surfaces = 2 * g->nr_own;
+         g->cap_surfaces = 2 * (at + g->nr_own);
       }
    }
    for (unsigned i = 0; ok && i < g->nr_own; i++) {
       const struct own *o = &g->own[i];
+      const uint64_t end_o = o->gpu + o->size;
       bool used = all, drawn = all;
-      for (unsigned r = 0; ok && r < n; r++) {
+      unsigned r = 0;
+      for (unsigned hi = n; sorted && r < hi;) { /* the first that ends behind its begin */
+         const unsigned mid = (r + hi) / 2;
+         if (ranges[mid].gpu + ranges[mid].size > o->gpu)
+            hi = mid;
+         else
+            r = mid + 1;
+      }
+      for (; ok && r < n; r++) {
          struct mm_range part = ranges[r];
-         const uint64_t end_r = part.gpu + part.size, end_o = o->gpu + o->size, end = end_r < end_o ? end_r : end_o;
+         if (sorted && part.gpu >= end_o)
+            break;
+         const uint64_t end_r = part.gpu + part.size, end = end_r < end_o ? end_r : end_o;
          const uint64_t from = part.gpu > o->gpu ? part.gpu : o->gpu;
          if (from >= end)
             continue;
@@ -360,7 +373,7 @@ uses(struct hakios_gpu *g, const struct mm_range *ranges, unsigned n, bool all, 
          ok = ok && (!o->surface || one_more(g, &part));
       }
       if (used && o->surface)
-         g->surfaces[(*surfaces)++] = o->handle | (drawn ? HAKIOS_MALI_DRAWN : 0);
+         g->surfaces[at + (*surfaces)++] = o->handle | (drawn ? HAKIOS_MALI_DRAWN : 0);
    }
    pthread_mutex_unlock(&g->lock);
    if (!ok)
@@ -368,49 +381,88 @@ uses(struct hakios_gpu *g, const struct mm_range *ranges, unsigned n, bool all, 
    return ok;
 }
 
+/* Passes to the kernel, all in one call (one alone by GIVE). Theirs are the next numbers, so each one's order is known
+ * before the kernel has any of them. */
 static bool
-hakios_give(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+hakios_give_all(void *impl, const struct mm_give *gives, unsigned n, unsigned *given, uint64_t *seqno)
 {
    struct hakios_gpu *g = impl;
-   const struct mm_range *ranges = NULL;
-   bool all = pass == NULL, ok = false;
-   const unsigned n = pass ? mm_pass_uses(pass, &ranges, &all) : 0;
-   struct hakios_mali_give ask_give = {.pass.chain = {[HAKIOS_MALI_FRAGMENT] = frag_jc, [HAKIOS_MALI_VERTEX] = vtc_jc}};
-   unsigned surfaces = 0;
+   struct hakios_mali_give asks[MM_GIVES];
+   unsigned at = 0, ready = 0, taken = 0;
    kern_return_t r = 0;
 
-   if (pass) {
-      const struct mm_pass_about a = mm_pass_about(pass);
-      ask_give.what = HAKIOS_MALI_WHAT(a.width, a.height, a.draws, a.loads, a.targets);
-   }
+   _Static_assert(MM_GIVES <= HAKIOS_MALI_GIVES, "a call takes them");
+   if (n > MM_GIVES)
+      n = MM_GIVES;
    if (!g->gpu.sync_by_caller)
       clean(g, NULL, 0);
    pthread_mutex_lock(&g->give_lock);
-   if (uses(g, ranges, n, all, &surfaces) &&
-       mm_order_next(g->order, pass, g->ranges, g->nr_ranges, all, __atomic_load_n(&g->shown->done, __ATOMIC_ACQUIRE), ask_give.pass.after)) {
-      ask_give.surfaces = (uintptr_t)g->surfaces;
-      ask_give.count = surfaces;
-      mm_pass_barrier(); /* the pass's part of the tiler heap is written: out to the GPU */
-      r = ask(g, HAKIOS_MALI_GIVE, &ask_give, sizeof(ask_give));
-      ok = r == 0;
-      if (ok) {
-         mm_order_given(g->order, ask_give.number);
-         g->given = *seqno = ask_give.number;
-      } else {
-         mm_set_error("mali-metal: the kernel did not take a pass: %#x", (unsigned)r);
+   const uint64_t before = g->given, done = __atomic_load_n(&g->shown->done, __ATOMIC_ACQUIRE);
+   for (; ready < n; ready++) {
+      const struct mm_give *one = &gives[ready];
+      struct hakios_mali_give *a = &asks[ready];
+      const struct mm_range *ranges = NULL;
+      bool all = one->pass == NULL;
+      const unsigned nr = one->pass ? mm_pass_uses(one->pass, &ranges, &all) : 0;
+
+      *a = (struct hakios_mali_give){.pass.chain = {[HAKIOS_MALI_FRAGMENT] = one->frag_jc, [HAKIOS_MALI_VERTEX] = one->vtc_jc},
+                                     .number = before + ready + 1};
+      if (one->pass) {
+         const struct mm_pass_about about = mm_pass_about(one->pass);
+         a->what = HAKIOS_MALI_WHAT(about.width, about.height, about.draws, about.loads, about.targets);
       }
+      if (!uses(g, ranges, nr, all, at, &a->count) ||
+          !mm_order_next(g->order, one->pass, g->ranges, g->nr_ranges, all, done, a->pass.after))
+         break;
+      mm_order_given(g->order, a->number);
+      at += a->count;
    }
+   for (unsigned i = 0, from = 0; i < ready; from += asks[i++].count)
+      asks[i].surfaces = (uintptr_t)(g->surfaces + from); /* (now: the list may have moved as it grew) */
+   if (ready)
+      mm_pass_barrier(); /* the passes' parts of the tiler heap are written: out to the GPU */
+   if (ready == 1) {
+      const uint64_t number = asks[0].number;
+      r = ask(g, HAKIOS_MALI_GIVE, &asks[0], sizeof(asks[0]));
+      taken = r == 0;
+      if (taken && asks[0].number != number) { /* (never: no one else gives passes here) */
+         mm_log("mali-metal: pass %llu became %llu", (unsigned long long)number, (unsigned long long)asks[0].number);
+         mm_order_back(g->order, asks[0].number);
+      }
+      g->given = taken ? asks[0].number : before;
+   } else if (ready) {
+      struct hakios_mali_give_all together = {.gives = (uintptr_t)asks, .count = ready};
+      r = ask(g, HAKIOS_MALI_GIVE_ALL, &together, sizeof(together));
+      taken = r ? 0 : together.taken;
+      r = r ? r : (kern_return_t)together.result;
+      g->given = before + taken;
+   }
+   if (taken < ready) {
+      mm_order_back(g->order, g->given);
+      mm_set_error("mali-metal: the kernel did not take a pass: %#x", (unsigned)r);
+   }
+   if (taken)
+      *seqno = g->given;
+   *given = taken;
    pthread_mutex_lock(&g->lock);
-   g->stats.submits++;
+   g->stats.submits += ready;
    g->stats.last_submit_vtc = g->stats.last_submit_frag = (int)r;
    pthread_mutex_unlock(&g->lock);
-   if (mm_verbose)
+   for (unsigned i = 0; mm_verbose && i < ready; i++)
       fprintf(mm_verbose_out(), "mali-metal: pass %llu: vertices 0x%llx after %llu, pixels 0x%llx after %llu, %u surfaces: %#x\n",
-              (unsigned long long)ask_give.number, (unsigned long long)vtc_jc,
-              (unsigned long long)ask_give.pass.after[HAKIOS_MALI_VERTEX], (unsigned long long)frag_jc,
-              (unsigned long long)ask_give.pass.after[HAKIOS_MALI_FRAGMENT], surfaces, (unsigned)r);
+              (unsigned long long)asks[i].number, (unsigned long long)gives[i].vtc_jc,
+              (unsigned long long)asks[i].pass.after[HAKIOS_MALI_VERTEX], (unsigned long long)gives[i].frag_jc,
+              (unsigned long long)asks[i].pass.after[HAKIOS_MALI_FRAGMENT], asks[i].count, i < taken ? 0 : (unsigned)r);
    pthread_mutex_unlock(&g->give_lock);
-   return ok;
+   return taken == n;
+}
+
+static bool
+hakios_give(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno)
+{
+   const struct mm_give one = {pass, vtc_jc, frag_jc};
+   unsigned given = 0;
+   return hakios_give_all(impl, &one, 1, &given, seqno);
 }
 
 static bool
@@ -491,6 +543,7 @@ static const struct mm_gpu_ops hakios_ops = {
    .bo_free = hakios_bo_free,
    .submit = hakios_submit,
    .give = hakios_give,
+   .give_all = hakios_give_all,
    .wait = hakios_wait,
    .sync = hakios_sync,
    .is_imported = hakios_is_imported,

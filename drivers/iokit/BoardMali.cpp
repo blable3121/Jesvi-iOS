@@ -82,6 +82,7 @@ class HakiosMaliUserClient : public IOUserClient
 	IOReturn buffer(struct hakios_mali_buffer * ask);
 	IOReturn giveBack(uint32_t handle);
 	IOReturn give(struct hakios_mali_give * ask);
+	IOReturn giveAll(struct hakios_mali_give_all * ask);
 	void ready(struct mali_buffer * b);
 	void await(uint32_t ticket, struct hakios_mali_other * others, HakiosMaliUserClient ** clients, unsigned * count);
 
@@ -631,7 +632,7 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 	struct hakios_mali_other others[HAKIOS_MALI_OTHERS];
 	HakiosMaliUserClient * clients[HAKIOS_MALI_OTHERS];
 	unsigned waits = 0;
-	uint32_t * handles = NULL, ticket = 0;
+	uint32_t few[32], * handles = few, ticket = 0;
 	volatile const uint32_t * over = NULL;          /* (of a picture that waits for the panel or is on it, if the pass draws into it) */
 	uint32_t shows = 0;
 	IOReturn ret = kIOReturnSuccess;
@@ -639,15 +640,14 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 	if (ask->count > SURFACES_MOST) {
 		return kIOReturnBadArgument;
 	}
-	if (ask->count != 0) {
-		handles = IONewData(uint32_t, ask->count);
-		if (handles == NULL) {
-			return kIOReturnNoMemory;
-		}
-		if (copyin((user_addr_t) ask->surfaces, handles, ask->count * sizeof(*handles)) != 0) {
+	if (ask->count > sizeof(few) / sizeof(few[0]) && (handles = IONewData(uint32_t, ask->count)) == NULL) {
+		return kIOReturnNoMemory;
+	}
+	if (ask->count != 0 && copyin((user_addr_t) ask->surfaces, handles, ask->count * sizeof(*handles)) != 0) {
+		if (handles != few) {
 			IODeleteData(handles, uint32_t, ask->count);
-			return kIOReturnVMError;
 		}
+		return kIOReturnVMError;
 	}
 	IOLockLock(fLock);
 	for (uint32_t i = 0; i < ask->count && ret == kIOReturnSuccess; i++) {
@@ -681,10 +681,34 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 	}
 	reap();
 	IOLockUnlock(fLock);
-	if (handles != NULL) {
+	if (handles != few) {
 		IODeleteData(handles, uint32_t, ask->count);
 	}
 	return ret;
+}
+
+/* Several passes in one call: a picture of the window server has 30 to 60, and the calls alone took it a millisecond. */
+IOReturn
+HakiosMaliUserClient::giveAll(struct hakios_mali_give_all * ask)
+{
+	IOReturn ret = kIOReturnSuccess;
+
+	if (ask->count > HAKIOS_MALI_GIVES) {
+		return kIOReturnBadArgument;
+	}
+	for (ask->taken = 0; ask->taken < ask->count; ask->taken++) {
+		struct hakios_mali_give one;
+
+		if (copyin((user_addr_t) (ask->gives + ask->taken * sizeof(one)), &one, sizeof(one)) != 0) {
+			ret = kIOReturnVMError;
+			break;
+		}
+		if ((ret = give(&one)) != kIOReturnSuccess) {
+			break;
+		}
+	}
+	ask->result = (uint32_t) ret;
+	return kIOReturnSuccess;
 }
 
 /* ---- requests ----------------------------------------------------------------------------------------------------- */
@@ -709,16 +733,17 @@ IOReturn
 HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments * args,
     IOExternalMethodDispatch * dispatch, OSObject * target, void * reference)
 {
-	/* (in the order of the selectors: OPEN, BUFFER, FREE, GIVE, WAIT) */
+	/* (in the order of the selectors: OPEN, BUFFER, FREE, GIVE, WAIT, GIVE_ALL) */
 	static const uint32_t sizes[] = {
 		sizeof(struct hakios_mali_open), sizeof(struct hakios_mali_buffer), sizeof(struct hakios_mali_buffer),
-		sizeof(struct hakios_mali_give), sizeof(struct hakios_mali_wait),
+		sizeof(struct hakios_mali_give), sizeof(struct hakios_mali_wait), sizeof(struct hakios_mali_give_all),
 	};
 	union {
 		struct hakios_mali_open open;
 		struct hakios_mali_buffer buffer;
 		struct hakios_mali_give give;
 		struct hakios_mali_wait wait;
+		struct hakios_mali_give_all all;
 	} r;
 	IOReturn ret;
 	bool mine;
@@ -751,6 +776,9 @@ HakiosMaliUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 		break;
 	case HAKIOS_MALI_GIVE:
 		ret = give(&r.give);
+		break;
+	case HAKIOS_MALI_GIVE_ALL:
+		ret = giveAll(&r.all);
 		break;
 	default:
 		/* (a pass that was never given is never over) */

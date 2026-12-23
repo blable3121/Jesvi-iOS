@@ -76,6 +76,13 @@ enum { MM_CHAIN_FRAGMENT, MM_CHAIN_VERTEX, MM_CHAINS };
 struct mm_pass;
 struct mm_drm_stats;
 
+/* A pass for mm_gpu_ops.give_all: as give's arguments */
+#define MM_GIVES 64u
+struct mm_give {
+   struct mm_pass *pass;
+   uint64_t vtc_jc, frag_jc;
+};
+
 struct mm_gpu_ops {
    bool (*bo_new)(void *impl, uint64_t size, bool exec, const char *name, struct mm_bo *out);
    /* Maps caller-owned, page-aligned memory for the GPU (the IOSurface path); NULL where the backend cannot. */
@@ -89,6 +96,9 @@ struct mm_gpu_ops {
    /* The same for a backend that runs passes beside each other: PASS says what it uses, so that each chain waits for
     * what it needs and no more (src/order.c). NULL: submit, one after the other. */
    bool (*give)(void *impl, struct mm_pass *pass, uint64_t vtc_jc, uint64_t frag_jc, uint64_t *seqno);
+   /* Several, in their order, in one call to the kernel (at most MM_GIVES). *given: how many it took; seqno: the last
+    * one's, if any. False when it did not take all. NULL: one by one. */
+   bool (*give_all)(void *impl, const struct mm_give *gives, unsigned n, unsigned *given, uint64_t *seqno);
    /* 0 done, 1 timed out, -1 failed (fault). */
    int (*wait)(void *impl, uint64_t seqno, uint64_t timeout_ns);
    /* The caller's own memory (bo_import) kept coherent by hand, the Mali not snooping the processors' caches: the
@@ -797,6 +807,7 @@ void mm_order_free(struct mm_order *);
 bool mm_order_next(struct mm_order *, struct mm_pass *, const struct mm_range *ranges, unsigned n, bool all, uint64_t done,
                    uint64_t after[MM_CHAINS]);
 void mm_order_given(struct mm_order *, uint64_t number);
+void mm_order_back(struct mm_order *, uint64_t number);
 /* The most of the tiler heap the pass's draws may take (0: it draws nothing), the heap's size, and the part of it the
  * pass's tiler is to use, which is all of it until this says otherwise (before the pass is given to the GPU) */
 uint64_t mm_pass_heap_need(const struct mm_pass *);

@@ -1332,7 +1332,7 @@ static void waitForResource(id resource) {
  passLogEnter(self.passLog);
  if(self.refused)return;
  if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
- passLogName(self.passLog,[(NBRenderPipeline *)state passName].UTF8String);
+ if(self.passLog)passLogName(self.passLog,[(NBRenderPipeline *)state passName].UTF8String);
  [self.commandBuffer.resourceOwners addObject:state];
  NBRenderPipeline *pipeline=(NBRenderPipeline *)state;
  // A pipeline whose extended-range colors SWEET_MTL2_DEXR holds as RGBA16Float, drawn into a pass whose texture there kept
@@ -1765,9 +1765,10 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
 // The kernel driver's own submission times are not recorded: 0 is Metal's answer where they are unavailable.
 - (CFTimeInterval)kernelStartTime {return 0;}
 - (CFTimeInterval)kernelEndTime {return 0;}
-// The caller goes on only once this is submitted: it submits it itself, unless handlers of its own would then run on it.
+// The caller goes on only once this is submitted: it submits it itself. Its scheduled handlers run on it then, too: it
+// would wait for them anyway, so none of them can need what it holds.
 - (BOOL)commitAndWaitUntilSubmitted {
- @synchronized(self){_submitHere=_scheduledHandlers.count==0;}
+ _submitHere=YES;
  [(id<MTLCommandBuffer>)self commit];[self waitUntilScheduled];return !self.failedLocally;
 }
 - (CFTimeInterval)GPUStartTime {return nmb_command_buffer_gpu_time(_handle,false);}
@@ -1837,7 +1838,8 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  for(unsigned i=0;i<8;i++) {
   MTLRenderPassColorAttachmentDescriptor *c=d.colorAttachments[i];
   if(!attachment(c,pass.colors[i]))return [self refuseEncoder:[NBRenderEncoder new] why:@"foreign color attachment"];
-  if(c.texture && sweetExtendedRange(c.texture.pixelFormat))extendedRangeColors|=1u<<i;
+  if(!c.texture)continue;
+  if(sweetExtendedRange(c.texture.pixelFormat))extendedRangeColors|=1u<<i;
   pass.colors[i].clear[0]=c.clearColor.red;pass.colors[i].clear[1]=c.clearColor.green;pass.colors[i].clear[2]=c.clearColor.blue;pass.colors[i].clear[3]=c.clearColor.alpha;
  }
  if(!attachment(d.depthAttachment,pass.depth) || !attachment(d.stencilAttachment,pass.stencil))return [self refuseEncoder:[NBRenderEncoder new] why:@"foreign depth/stencil attachment"];
