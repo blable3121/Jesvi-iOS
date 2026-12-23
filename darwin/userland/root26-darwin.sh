@@ -83,6 +83,9 @@ pac_strip "$OBJ/record_test"
 $DYN -framework CoreFoundation -framework Security -o "$OBJ/wifipw_test" "$US/src/wifipw_test.c"
 pac_strip "$OBJ/wifipw_test"
 "$LDID" -S"$US/src/wifipw_test.entitlements" "$OBJ/wifipw_test"
+# what an application's crash hangs on, asked from outside it (darwin/userland/bug_probe.m)
+$DYN -fobjc-arc -framework Foundation -framework CoreGraphics -o "$OBJ/bug_probe" "$RN/userland/bug_probe.m"
+pac_strip "$OBJ/bug_probe"
 # applications a computer sends, installed by Apple's installer (components/installer/appd.m), with the rights Apple's own
 # mobile_installation_proxy has
 $DYN -fobjc-arc -framework Foundation -o "$OBJ/hakios-appd" "$RN/../components/installer/appd.m"
@@ -139,6 +142,7 @@ cp "$OBJ/pm_test" "$T/bin/pm_test"
 "$LDID" -S "$T/bin/pm_test"
 cp "$OBJ/record_test" "$T/bin/record_test"
 cp "$OBJ/wifipw_test" "$T/bin/wifipw_test"
+cp "$OBJ/bug_probe" "$T/bin/bug_probe"
 # the SSH server and its shell, when darwin/userland/ssh.sh has built them (rc.jobs.ssh starts the server); the keys of
 # this machine's ../ssh/ with them, unless SHARE=1 (an image for somebody else: no host key of ours in it). dropbear
 # refuses keys whose file or directory anyone but their owner may write: 600 and 700

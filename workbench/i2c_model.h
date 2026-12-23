@@ -14,7 +14,7 @@ struct chip {
 	bool (*has)(unsigned address);                          /* it answers to that */
 	bool was_scl, was_sda, sda_low, active, reading, first;
 	unsigned bit, count, hold;                              /* hold: looks at the clock it is held low for after a byte */
-	uint8_t shift, out, in[64];
+	uint8_t shift, out, in[160];
 };
 
 static bool low(const struct chip *c, unsigned pin) { return (c->bank->function >> pin * 4 & 0xf) == 1 && !(c->bank->level >> pin & 1); }

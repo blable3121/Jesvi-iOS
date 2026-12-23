@@ -136,6 +136,13 @@ config S2MPB02
 	help
 	  The lamp beside the cameras, lit by Samsung's S2MPB02 (board/s2mpb02.c, torch=3).
 
+config EXYNOS_HAPTIC
+	bool "The vibration motor of an Exynos 990 Galaxy"
+	default y
+	help
+	  Cirrus' CS40L25A with the phone's own firmware for it, and what Darwin plays on the motor (board/exynos_haptic.c,
+	  haptic=5).
+
 config EXYNOS_CAMERA
 	bool "The front camera of an Exynos 990 Galaxy Note20 Ultra"
 	default y

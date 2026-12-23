@@ -73,6 +73,7 @@ extern void hakios_exynos_clock_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_s2mpb02_quiesce(void);
 extern void hakios_exynos_camera_quiesce(void);
+extern void hakios_exynos_haptic_quiesce(void);
 extern void hakios_usb_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
@@ -767,6 +768,7 @@ loader_return(void)
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
 	hakios_exynos_camera_quiesce();        /* an Exynos phone's camera: nothing more written to memory; before its supplies' chip */
 	hakios_s2mpb02_quiesce();      /* ... and an Exynos phone's */
+	hakios_exynos_haptic_quiesce();        /* its motor still, the motor's chip in reset */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	hakios_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */
 	hakios_thermal_quiesce();       /* the processors' groups back at the rows they were found at */

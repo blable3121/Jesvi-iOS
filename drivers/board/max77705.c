@@ -23,6 +23,7 @@
  *   fuel=0     the battery is not looked at
  */
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -98,10 +99,12 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define THERMISTOR              4
 
 #define LOOK_SECONDS            10
+#define SOON_LOOKS              5               /* a second apart, after a cable came or went */
 #define TURN_US                 200000
 
 static struct i2c_gpio bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x20, 6), .sda = EXYNOS_PIN(PINS_PERIC0, 0x20, 7) };
 static bool leaving, at_the_bus;
+static volatile unsigned soon;                  /* looks still to be made a second apart */
 static uint8_t port_says[PORT_BYTES];     /* the port's thread's only */
 
 static bool
@@ -177,19 +180,21 @@ read_all(void *to)
 {
 	struct hakios_battery_state *b = to;
 	uint32_t status, level, volts, amps, charge, full, cycles;
-	uint8_t ok, does;
+	uint8_t ok, does, mode;
 
 	if (!gauge(GAUGE_STATUS, &status) || !gauge(GAUGE_LEVEL, &level) || !gauge(GAUGE_VOLTAGE, &volts) ||
 	    !gauge(GAUGE_CURRENT, &amps) || !gauge(GAUGE_CHARGE, &charge) ||
 	    !gauge(GAUGE_FULL, &full) || !gauge(GAUGE_CYCLES, &cycles) ||
 	    !i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_OK, &ok, 1) ||
-	    !i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_DOES, &does, 1)) {
+	    !i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_DOES, &does, 1) ||
+	    !i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_MODE, &mode, 1)) {
 		return false;
 	}
 	memset(b, 0, sizeof(*b));
 	b->size = sizeof(*b);
 	b->present = !(status & STATUS_NO_BATTERY);
-	b->external = (ok & (OK_CABLE | OK_WIRELESS)) != 0;
+	/* (the 5 V the phone itself gives headphones are seen as a cable's: nobody charges it then) */
+	b->external = (ok & OK_WIRELESS) != 0 || ((ok & OK_CABLE) && (mode & MODE_TO_PORT) != MODE_TO_PORT);
 	does &= 0xf;
 	b->status = !b->external ? 2 : does <= 2 ? 1 : does <= 4 ? 4 : 3;
 	b->percent_hundredths = (int32_t)(level * 100 / 256);
@@ -226,6 +231,14 @@ at_bus(bool (*do_it)(void *), void *with)
 	return done;
 }
 
+/* The port has changed: the battery thread looks at once, and each second for a while (the charger takes its time to start). */
+static void
+stirred(void)
+{
+	__atomic_store_n(&soon, SOON_LOOKS, __ATOMIC_RELEASE);
+	thread_wakeup((event_t)&soon);
+}
+
 /* Bits of a charger's register changed. */
 static bool
 charger_change(uint8_t reg, uint8_t clear, uint8_t set)
@@ -251,6 +264,7 @@ int
 hakios_max77705_port(void)
 {
 	static unsigned pins;                   /* looks in a row at which a pin was held, and nothing said to be there */
+	static uint8_t last;
 	uint8_t *v = port_says;
 	uint8_t cc;
 
@@ -258,6 +272,10 @@ hakios_max77705_port(void)
 		return -1;
 	}
 	cc = v[PORT_CC - PORT_EVENTS];
+	if (((v[PORT_CHARGER - PORT_EVENTS] & CHARGER_GIVES) | (cc & 7)) != last) {
+		last = (v[PORT_CHARGER - PORT_EVENTS] & CHARGER_GIVES) | (cc & 7);
+		stirred();                      /* (a cable came or went: the battery is asked now, not in LOOK_SECONDS) */
+	}
 	if ((cc & 7) != HAKIOS_PORT_EMPTY || cc >> 6 == 0) {
 		pins = 0;
 		return cc & 7;
@@ -408,7 +426,11 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 			hakios_say("battery: the MAX77705 does not answer\n");
 			silent = true;
 		}
-		delay_for_interval(LOOK_SECONDS, NSEC_PER_SEC);
+		assert_wait_timeout((event_t)&soon, THREAD_UNINT, soon != 0 ? 1 : LOOK_SECONDS, NSEC_PER_SEC);
+		if (soon != 0) {
+			soon--;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
 	}
 }
 
