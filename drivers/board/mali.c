@@ -323,7 +323,7 @@ static unsigned notes_made, notes_said;
 static uint32_t gpu_log;
 static struct ran {
 	uint64_t began;
-	uint32_t us, what, pass;
+	uint32_t us, what, pass, held;          /* held: how long it waited for the panel to let go of its picture, us */
 	uint8_t slot;
 	char name[15];
 } ran[1024];
@@ -514,7 +514,8 @@ over(unsigned slot, struct job *job, uint32_t fault)
 		struct ran *r = &ran[ran_made++ % (sizeof(ran) / sizeof(ran[0]))];
 
 		*r = (struct ran){ .began = slots[slot].since, .us = (uint32_t)(now_us() - slots[slot].since), .what = p->what,
-			           .pass = (uint32_t)job->pass, .slot = (uint8_t)slot };
+			           .pass = (uint32_t)job->pass, .slot = (uint8_t)slot,
+			           .held = slot == FRAGMENT && p->held_since != 0 ? (uint32_t)(slots[slot].since - p->held_since) : 0 };
 		strlcpy(r->name, s->name, sizeof(r->name));
 	}
 	job->space = NULL;
@@ -1236,8 +1237,8 @@ log_loop(void)
 			busy[r.slot] += r.us;
 			count[r.slot]++;
 			if (gpu_log > 1 && r.us >= (gpu_log < 100 ? gpu_log * 1000 : gpu_log)) {
-				hakios_tl("tl: j %s%u %u at %llu %s %ux%u %u%s\n", r.slot == FRAGMENT ? "p" : "v", r.pass, r.us, (unsigned long long)r.began,
-				    r.name, (r.what & 0xff) * 16, (r.what >> 8 & 0xff) * 16, r.what >> 16 & 1023, r.what >> 26 & 1 ? " L" : "");
+				hakios_tl("tl: j %s%u %u at %llu %s %ux%u %u%s held %u\n", r.slot == FRAGMENT ? "p" : "v", r.pass, r.us, (unsigned long long)r.began,
+				    r.name, (r.what & 0xff) * 16, (r.what >> 8 & 0xff) * 16, r.what >> 16 & 1023, r.what >> 26 & 1 ? " L" : "", r.held);
 			}
 			for (i = kept; i > 0 && most[i - 1].us < r.us; i--) {
 				if (i < sizeof(most) / sizeof(most[0])) {
