@@ -36,6 +36,7 @@ struct cputop_entry {
 static struct cputop_entry cputop_was[CPUTOP_PROCS], cputop_now[CPUTOP_PROCS];
 static uint32_t cputop_was_count, cputop_now_count, cputop_new;
 static uint32_t cputop_seconds;
+extern struct { uint64_t waits, shorts, ticks, pad[5]; } hakios_waits_of[8];     /* osfmk/arm64/cpu.c: a core's waiting */
 extern uint64_t hakios_tb_emulated_count(void);         /* machine_routines.c: a program's own reads of the timer, trapped */
 
 static int
@@ -147,7 +148,7 @@ cputop_threads(uint32_t place, int pid, const char *name)
 static void
 cputop_thread(void *arg __unused, wait_result_t w __unused)
 {
-	uint64_t reads, reads_was = 0;
+	uint64_t reads, reads_was = 0, waits_was[8][3] = { { 0 } };
 
 	for (;;) {
 		uint64_t all = 0, ns;
@@ -197,6 +198,20 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 		absolutetime_to_nanoseconds(all, &ns);
 		hakios_tl("cputop: %u s: %llu ms of CPU in %u processes (%u new, %u gone); most, ms:%s\n", cputop_seconds,
 		    ns / NSEC_PER_MSEC, cputop_now_count, cputop_new, gone, line);
+		at = 0;
+		for (unsigned c = 0; c < 8; c++) {
+			const uint64_t waits = hakios_waits_of[c].waits, shorts = hakios_waits_of[c].shorts, ticks = hakios_waits_of[c].ticks;
+
+			if (waits != waits_was[c][0] && at < (int)sizeof(line) - 60) {
+				at += snprintf(line + at, sizeof(line) - (size_t)at, " %u: %llu (%llu short) %llu%%", c,
+				    (waits - waits_was[c][0]) / cputop_seconds, (shorts - waits_was[c][1]) / cputop_seconds,
+				    (ticks - waits_was[c][2]) / (260000ull * cputop_seconds));
+			}
+			waits_was[c][0] = waits;
+			waits_was[c][1] = shorts;
+			waits_was[c][2] = ticks;
+		}
+		hakios_tl("cputop: the cores' waits a second, and of the time:%s\n", line);
 		reads = hakios_tb_emulated_count();
 		if (reads != reads_was) {
 			hakios_tl("cputop: programs read the clock %llu times a second\n", (reads - reads_was) / cputop_seconds);

@@ -548,7 +548,18 @@ diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/core
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -586,7 +586,12 @@ cpu_idle(void)
+@@ -473,6 +473,10 @@
+ 	return ipending || (nirqc != irqc);
+ }
+ 
++/* (hakios: what each core's waiting comes to, said with cputop=: how often it waited, how often for less than 20 us,
++ * and the counter's ticks spent so; by the core's number, a line of the cache each) */
++struct { uint64_t waits, shorts, ticks, pad[5]; } hakios_waits_of[8] __attribute__((aligned(64)));
++
+ /*
+  *	Routine:	cpu_idle
+  *	Function:
+@@ -586,7 +590,12 @@ cpu_idle(void)
  #endif /* CONFIG_CPU_COUNTERS */
  
  	if (wfi) {
@@ -562,6 +573,22 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  		platform_cache_idle_enter();
  #endif
  
+@@ -615,7 +624,15 @@ cpu_idle(void)
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+ #else
++		const uint64_t hakios_from = __builtin_arm_rsr64("CNTVCT_EL0");
+ 		__builtin_arm_wfi();
++		__builtin_arm_isb(ISB_SY);
++		const uint64_t hakios_waited = __builtin_arm_rsr64("CNTVCT_EL0") - hakios_from;
++		if (cpu_data_ptr->cpu_id < 8) {
++			hakios_waits_of[cpu_data_ptr->cpu_id].waits++;
++			hakios_waits_of[cpu_data_ptr->cpu_id].shorts += hakios_waited < 520;
++			hakios_waits_of[cpu_data_ptr->cpu_id].ticks += hakios_waited;
++		}
+ #endif
+ 
+ #if defined(APPLETYPHOON)
 diff --git a/osfmk/arm64/kpc.c b/osfmk/arm64/kpc.c
 --- a/osfmk/arm64/kpc.c
 +++ b/osfmk/arm64/kpc.c
