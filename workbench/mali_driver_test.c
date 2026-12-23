@@ -76,6 +76,8 @@ void HakiosMaliStart(void) { started++; }
 
 static volatile uint32_t left_panel;            /* how often the picture has left the panel */
 static volatile unsigned panel_looks, panel_leaves_after;
+void hakios_tl(const char *format, ...) { (void)format; }
+
 void
 hakios_display_poll_settle(void)
 {
@@ -158,6 +160,9 @@ walk(unsigned n, uint64_t va, bool write)
 	return (char *)table + (va & 4095);
 }
 
+static unsigned pauses_asked;
+static uint64_t goes_on_at;             /* what a chain that is paused gives as its rest; 0: its own start */
+
 static void
 slot_go(unsigned n)
 {
@@ -172,6 +177,7 @@ slot_go(unsigned n)
 	s->active = true;
 	s->next = false;
 	REG(SLOT(n, JS_COMMAND_NEXT)) = 0;
+	REG(SLOT(n, JS_HEAD_NEXT)) = REG(SLOT(n, JS_HEAD_NEXT) + 4) = 0;
 	REG(SLOT(n, JS_STATUS)) = 8;
 	CHECK(ready_now[SHADERS / 16] == CORES && s->affinity == CORES, "cores for a job: %#x of %#x", ready_now[0], s->affinity);
 	CHECK(s->config >> 16 == 8 || (s->config & JS_NO_DESCRIPTOR_BACK), "a job's config %#x", s->config);
@@ -414,6 +420,13 @@ gpu_write(uint32_t r, uint32_t value)
 			stops++;
 			if (s->active && !deaf) {
 				slot_end(n, STATUS_TERMINATED);
+			}
+		} else if (r == SLOT(n, JS_COMMAND) && (value == 4 || value == 6)) {
+			pauses_asked++;
+			if (s->active && !deaf && (s->config >> 11 & 1) == (value == 6)) {
+				REG(SLOT(n, JS_TAIL)) = (uint32_t)(goes_on_at != 0 ? goes_on_at : s->head);
+				REG(SLOT(n, JS_TAIL) + 4) = (uint32_t)((goes_on_at != 0 ? goes_on_at : s->head) >> 32);
+				slot_end(n, STATUS_PAUSED);
 			}
 		}
 	}
@@ -741,7 +754,7 @@ other_programs(void)
 	STAYS(!waits(FRAGMENT, shows) && !runs(FRAGMENT, shows), "b's is not: not begun");
 	CHECK(waits(FRAGMENT, next), "a's next goes before it");
 	end(FRAGMENT, 0);
-	SOON(b.shown.done == 1 && waits(FRAGMENT, shows), "b's too: next");
+	SOON(b.shown.done == 1 && runs(FRAGMENT, shows), "b's too: at once, a's next makes way");
 	end(FRAGMENT, 0);
 	end(FRAGMENT, 0);
 	SOON(w.shown.done == 1 && value_of(&w, 1) == 1, "shown");
@@ -1014,6 +1027,67 @@ many_programs(void)
 	for (unsigned n = 0; n < SPACES; n++) {
 		CHECK(spaces[n].owner == NULL || spaces[n].owner == own, "none is left in the chip");
 	}
+}
+
+/*
+ * the window server's pixels do not wait for another program's: what waits is taken out, what runs is paused and goes on
+ * after; and a pause that comes too late hits nobody
+ */
+static void
+makes_way(void)
+{
+	struct program a, b, w;
+	uint64_t one, two, rest, mine, more, last;
+
+	bring(ALWAYS_ON);
+	by_hand = true;
+	program(&a, "maps", false);
+	program(&b, "icons", false);
+	program(&w, "windows", true);
+	one = writes(&a, 0, 1);
+	two = writes(&b, 1, 2);
+	rest = writes(&a, 2, 3);
+	mine = writes(&w, 0, 4);
+	more = writes(&w, 1, 5);
+	last = writes(&a, 3, 6);
+
+	/* maps runs, icons waits; the window server comes */
+	pass(&a, 0, one, 0, 0);
+	pass(&b, 0, two, 0, 0);
+	SOON(runs(FRAGMENT, one) && waits(FRAGMENT, two), "two programs' pixels in the slot");
+	goes_on_at = rest;
+	pass(&w, 0, mine, 0, 0);
+	SOON(runs(FRAGMENT, mine), "the window server's at once");
+	CHECK(pauses_asked == 1 && stops == 0, "%u pauses, %u stops", pauses_asked, stops);
+	CHECK(a.shown.done == 0 && b.shown.done == 0 && a.shown.failed == 0, "nothing of theirs is over, nothing failed");
+	/* a second picture while one of the others waits again: it is taken out, and nobody is paused */
+	SOON(waits(FRAGMENT, two) || waits(FRAGMENT, rest), "one of them waits again");
+	pass(&w, 0, more, 0, 0);
+	SOON(waits(FRAGMENT, more), "the window server's next is the next");
+	end(FRAGMENT, 0);
+	SOON(runs(FRAGMENT, more) && w.shown.done == 1, "one after the other");
+	end(FRAGMENT, 0);
+	for (unsigned i = 0; i < 2; i++) {
+		SOON(!empty(FRAGMENT), "the others again");
+		CHECK(runs(FRAGMENT, two) || runs(FRAGMENT, rest), "maps goes on from where it was");
+		end(FRAGMENT, 0);
+	}
+	SOON(a.shown.done == 1 && b.shown.done == 1 && w.shown.done == 2 && pauses_asked == 1, "all over");
+	CHECK(value_of(&a, 2) == 3 && value_of(&b, 1) == 2 && a.shown.failed == 0 && b.shown.failed == 0, "and well");
+
+	/* one that does not heed it is waited for, as before */
+	deaf = true;
+	pass(&a, 0, last, 0, 0);
+	SOON(runs(FRAGMENT, last), "maps again");
+	pass(&w, 0, mine, 0, 0);
+	SOON(waits(FRAGMENT, mine), "behind it");
+	STAYS(runs(FRAGMENT, last) && pauses_asked == 2, "asked once: %u", pauses_asked);
+	deaf = false;
+	end(FRAGMENT, 0);
+	SOON(runs(FRAGMENT, mine) && a.shown.done == 2, "then the window server's");
+	end(FRAGMENT, 0);
+	SOON(w.shown.done == 3 && a.shown.failed == 0, "over");
+	CHECK(strstr(log_text, "failed") == NULL, "nothing said to have failed: %s", log_text);
 }
 
 /* the window server's go first, the others take turns */
@@ -1308,7 +1382,7 @@ static const struct { const char *name; void (*run)(void); } scenarios[] = {
 	{ "other_programs", other_programs }, { "on_the_panel", on_the_panel }, { "in_order", in_order },
 	{ "two_ends", two_ends }, { "job_fails", job_fails }, { "bus_fault", bus_fault }, { "page_fault", page_fault },
 	{ "job_hangs", job_hangs }, { "stop_not_heeded", stop_not_heeded }, { "chip_gone", chip_gone },
-	{ "many_programs", many_programs }, { "turns", turns }, { "power_goes_and_comes", power_goes_and_comes },
+	{ "many_programs", many_programs }, { "turns", turns }, { "makes_way", makes_way }, { "power_goes_and_comes", power_goes_and_comes },
 	{ "memory", memory }, { "remapped", remapped }, { "full", full }, { "program_ends", program_ends }, { "run_ends", run_ends },
 	{ "no_answer", no_answer }, { "stress", stress }, { "sees_the_caches", sees_the_caches }, { "says_it_sees", says_it_sees },
 	{ "hangs_on_the_caches", hangs_on_the_caches }, { "caches_left_alone", caches_left_alone },

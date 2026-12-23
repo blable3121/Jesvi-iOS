@@ -9,7 +9,8 @@
  *
  * Both job slots work at once, pixels on slot 0 and vertices, tiling and compute on slot 1. Each holds the job it runs and
  * the next, which it starts by itself: between two jobs the GPU does not wait for a processor. What follows is started
- * in the interrupt. Programs take turns, the window server before all others.
+ * in the interrupt. Programs take turns, the window server before all others: another program's pixels that are being drawn
+ * when it comes stop at the next tile, and go on from there once it has had its turn.
  *
  * With nothing to do for mali_idle_ms its power is switched off, as Samsung's kernel does; an idle GPU with its power on
  * kept the phone warm. A pass given meanwhile waits for the power, about a millisecond.
@@ -17,6 +18,7 @@
  *   mali=1            the GPU for the system
  *   mali_idle_ms=N    how long it stays on with nothing to do (100; 0: always on)
  *   mali_job_ms=N     how long one chain may take before it is stopped (2000)
+ *   mali_pause=0      the window server waits for the pixels that are being drawn
  *
  * The registers are those of Linux's panfrost and of Arm's published driver, the power sequence that of Samsung's
  * published kernel (cal-if's embedded_g3d); the code is this project's own. Of revision r0p1's faults these matter here:
@@ -125,11 +127,14 @@ enum { SHADERS = 0x00, TILER = 0x10, L2 = 0x20 };
 #define   JS_NOP                0u
 #define   JS_START              1u
 #define   JS_HARD_STOP          3u
+#define   JS_PAUSE(flag)        (4u + 2u * (flag))      /* at the next tile, if it is the chain of that flag */
+#define   JS_CHAIN_FLAG         (1u << 11)
 #define   JS_START_FLUSH        (3u << 8)       /* clean and invalidate ... */
 #define   JS_FLUSH_REDUCTION    (1u << 14)      /* ... unless that has been done since JS_FLUSH_ID was read */
 #define   JS_END_CLEAN          (1u << 12)
 #define   JS_NO_DESCRIPTOR_BACK (1u << 15)
 #define   JS_PRIORITY           (8u << 16)
+#define STATUS_PAUSED           0x03u           /* JS_TAIL has where it is to go on */
 #define STATUS_TERMINATED       0x04u
 #define STATUS_BUS_FAULT        0x48u
 
@@ -270,11 +275,13 @@ static unsigned turn[SLOTS][2];                 /* whose the slot's last job was
 struct job {
 	struct mali_space *space;       /* NULL: none */
 	uint64_t pass;
+	uint32_t flag;                  /* 0 and 1 by turns: a pause for one that is just over does not hit the next */
 };
 static struct slot {
 	struct job runs, next;
 	uint64_t since;                 /* when `runs` began, us */
-	bool stopping;
+	bool stopping, pausing;
+	uint32_t flag;                  /* the last chain's */
 } slots[SLOTS];
 
 static struct chip_space {
@@ -293,7 +300,8 @@ static bool kicked;                             /* the thread has something to l
 static bool resting;                            /* it sleeps as long as nothing is given to the GPU */
 static bool reachable;                          /* (for the run's end: its registers answer) */
 static uint64_t quiet_since;
-static uint32_t idle_ms = 100, job_ms = 2000;
+static uint32_t idle_ms = 100, job_ms = 2000, pause_wanted = 1;
+static uint32_t pauses;                         /* how often a chain made way */
 static uint32_t coherent_wanted = 1;            /* mali_coherent=0: as if it could not be */
 static bool coherent;                           /* ... and try_shared() found it to be so */
 static struct mali_space *own;                  /* the kernel's */
@@ -518,7 +526,7 @@ slot_step(unsigned slot, uint32_t fault)
 	sl->runs = sl->next;
 	sl->next.space = NULL;
 	sl->since = now_us();
-	sl->stopping = false;
+	sl->stopping = sl->pausing = false;
 }
 
 /* What the slot was to do next is not begun. */
@@ -532,6 +540,23 @@ slot_take_back(unsigned slot)
 		next->space->at[slot] = next->pass;
 		next->space = NULL;
 	}
+}
+
+/* The chain a slot runs has made way for the window server's: its turn comes again, from where it was. */
+static void
+slot_paused(unsigned slot, uint64_t rest)
+{
+	struct job *job = &slots[slot].runs;
+	struct mali_space *s = job->space;
+
+	if (rest != 0) {
+		pass_of(s, job->pass)->chain[slot] = rest;
+	}
+	spaces[s->here].jobs--;
+	s->at[slot] = job->pass;
+	job->space = NULL;
+	slots[slot].pausing = slots[slot].stopping = false;
+	pauses++;
 }
 
 /* Whether the program's next chain for this slot can go in: all it waits for is over, or over before it on this very slot. */
@@ -608,6 +633,40 @@ start(unsigned slot, unsigned space, uint64_t chain, uint32_t config, uint32_t f
 	out(SLOT(slot, JS_COMMAND_NEXT), JS_START);
 }
 
+/*
+ * THE WINDOW SERVER'S PIXELS GO BEFORE WHAT IS THERE. An icon's glass, a widget, a page of a browser take the GPU 10 to 90 ms
+ * in one piece, and a picture of the screen has 8: drawn after them it was late every time. So what another program has
+ * waiting in the slot is taken out, and what it runs is told to stop at the next tile (well under a millisecond).
+ */
+static void
+make_way(unsigned slot)
+{
+	struct slot *sl = &slots[slot];
+	bool comes = sl->next.space != NULL && sl->next.space->first;
+
+	if (pause_wanted == 0 || slot != FRAGMENT || !on || stuck || sl->stopping || sl->runs.space == NULL ||
+	    (sl->runs.space->first && (sl->next.space == NULL || comes))) {
+		return;
+	}
+	for (unsigned n = 0; n < PROGRAMS && !comes; n++) {
+		comes = programs[n] != NULL && programs[n]->first && ready(programs[n], slot);
+	}
+	if (!comes) {
+		return;
+	}
+	if (sl->next.space != NULL && !sl->next.space->first) {
+		out(SLOT(slot, JS_COMMAND_NEXT), JS_NOP);
+		if (in64(SLOT(slot, JS_HEAD_NEXT)) == 0) {
+			return;                 /* (it has begun, the one before is over: the interrupt comes, and asks again) */
+		}
+		slot_take_back(slot);
+	}
+	if (!sl->runs.space->first && !sl->pausing) {
+		sl->pausing = true;
+		out(SLOT(slot, JS_COMMAND), JS_PAUSE(sl->runs.flag));
+	}
+}
+
 /* Both slots are given all they can take. */
 static void
 fill(void)
@@ -615,6 +674,7 @@ fill(void)
 	for (unsigned slot = 0; slot < SLOTS; slot++) {
 		struct slot *sl = &slots[slot];
 
+		make_way(slot);
 		while (on && !stuck && !sl->stopping && sl->next.space == NULL) {
 			struct mali_space *s;
 			struct job job;
@@ -626,11 +686,12 @@ fill(void)
 			if ((s = whose_turn(slot)) == NULL || stuck) {
 				break;
 			}
-			job = (struct job){ s, s->at[slot]++ };
+			job = (struct job){ s, s->at[slot]++, sl->flag ^= 1 };
 			spaces[s->here].jobs++;
 			spaces[s->here].used = now_us();
 			start(slot, (unsigned)s->here, pass_of(s, job.pass)->chain[slot],
-			    JS_START_FLUSH | JS_FLUSH_REDUCTION | JS_END_CLEAN | JS_PRIORITY, pass_of(s, job.pass)->flush_id);
+			    JS_START_FLUSH | JS_FLUSH_REDUCTION | JS_END_CLEAN | JS_PRIORITY | (job.flag ? JS_CHAIN_FLAG : 0),
+			    pass_of(s, job.pass)->flush_id);
 			if (sl->runs.space == NULL) {
 				sl->runs = job;
 				sl->since = now_us();
@@ -661,9 +722,17 @@ job_interrupt(__unused void *context, __unused uint32_t intid)
 			if (raw & 0x10000u << slot) {
 				uint32_t status = in(SLOT(slot, JS_STATUS));
 				struct job *runs = &slots[slot].runs;
+				bool paused = (status & 0xff) == STATUS_PAUSED && slots[slot].pausing && runs->space != NULL;
 
 				/* (the next is not begun until the failure has been cleared: taken back, and given again below) */
 				out(SLOT(slot, JS_COMMAND_NEXT), JS_NOP);
+				if (paused) {
+					slot_take_back(slot);
+					slot_paused(slot, in64(SLOT(slot, JS_TAIL)));
+					seen |= 1u << slot;
+					failed |= 1u << slot;
+					continue;
+				}
 				if (runs->space != NULL && !slots[slot].stopping) {
 					note("a chain of jobs failed", runs->space, slot, runs->pass, status, in64(SLOT(slot, JS_TAIL)));
 				}
@@ -1176,8 +1245,8 @@ log_loop(void)
 			    r->what >> 16 & 1023, r->what >> 26 & 1 ? "L" : "", r->what >> 28 > 1 ? "m" : "", r->us / 1000, r->us / 100 % 10,
 			    (unsigned)(r->began / 1000 % 100000), (unsigned)(r->began / 100 % 10));
 		}
-		hakios_say("gpu: %u pixels %llu ms, %u vertices %llu ms%s\n", count[FRAGMENT],
-		    (unsigned long long)(busy[FRAGMENT] / 1000), count[VERTEX], (unsigned long long)(busy[VERTEX] / 1000), line);
+		hakios_say("gpu: %u pixels %llu ms, %u paused so far, %u vertices %llu ms%s\n", count[FRAGMENT],
+		    (unsigned long long)(busy[FRAGMENT] / 1000), pauses, count[VERTEX], (unsigned long long)(busy[VERTEX] / 1000), line);
 	}
 }
 
@@ -1401,6 +1470,7 @@ hakios_mali_init(void)
 	PE_parse_boot_argn("mali_idle_ms", &idle_ms, sizeof(idle_ms));
 	PE_parse_boot_argn("mali_job_ms", &job_ms, sizeof(job_ms));
 	PE_parse_boot_argn("mali_coherent", &coherent_wanted, sizeof(coherent_wanted));
+	PE_parse_boot_argn("mali_pause", &pause_wanted, sizeof(pause_wanted));
 	PE_parse_boot_argn("gpu_log", &gpu_log, sizeof(gpu_log));
 	if (gpu_log != 0 && kernel_thread_start(log_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "hakios mali log");
