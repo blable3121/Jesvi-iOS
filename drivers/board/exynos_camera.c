@@ -518,6 +518,21 @@ writer_rings(__unused void *context, __unused uint32_t intid)
 	}
 }
 
+/* The first time only: where it is, in the log at once (a write the chip refuses stops the kernel a while after it, with no word of which). */
+static void
+step(unsigned n)
+{
+	static unsigned furthest;
+
+	if (n > furthest) {
+		furthest = n;
+		hakios_barrier();
+		(void)rd(WRITER_CONTROL);
+		spin_us(200);
+		hakios_say("camera: the writer: step %u\n", n);
+	}
+}
+
 static bool
 writer_set(const struct ctab_mode *m)
 {
@@ -527,9 +542,13 @@ writer_set(const struct ctab_mode *m)
 		hakios_say("camera: the writer is at work already\n");
 		return false;
 	}
+	step(1);
 	hakios_cache_flush(memory, memory + MEMORY);            /* (nothing of ours is to be written over a frame) */
+	step(2);
 	wr(block[SYSTEM] + 0x418, 1);
+	step(3);
 	wr(all + 0x08, rd(all + 0x08) | 1u << 1);
+	step(4);
 	wr(WRITER_STOP, rd(WRITER_STOP) & ~1u);
 	wr(WRITER_INPUT, rd(WRITER_INPUT) & ~1u);
 	wr(WRITER_BITS, rd(WRITER_BITS) & ~3u);
@@ -541,17 +560,22 @@ writer_set(const struct ctab_mode *m)
 		wr(WRITER_PLACES + 4 * i, memory_physical + buffer_at(m, i % BUFFERS));
 	}
 	wr(WRITER_PLACES_USED, ~0u);
+	step(5);
 	wr(all + 0x24, 0x00804640);                             /* (its pattern's shape; the pattern itself stays off) */
 	wr(all + 0x28, m->height << 16 | m->width);
 	wr(all + 0x20, 0x400fffff);
+	step(6);
 	wr(WRITER_EVENTS, EVENTS);
 	ended = wrong = wrong_events = 0;
 	flowing = true;
 	wr(WRITER_ASKS, EVENTS);
+	step(7);
 	if (!attached) {
 		attached = gic_v3_spi_attach(FRAMES_INTERRUPT, false, writer_rings, NULL) == KERN_SUCCESS;
 	}
+	step(8);
 	wr(WRITER_CONTROL, 3);
+	step(9);
 	return true;
 }
 

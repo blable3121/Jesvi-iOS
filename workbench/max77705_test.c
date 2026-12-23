@@ -42,7 +42,7 @@ chip_wrote(const uint8_t *b, unsigned count)
 
 		writes++;
 		if (addressed == CHARGER_ADDRESS) {
-			CHECK(reg == CHARGER_LOCK || (reg == CHARGER_LIMITS || reg == CHARGER_MODE), "charger %02x written", reg);
+			CHECK(reg == CHARGER_LOCK || reg == CHARGER_LIMITS || reg == CHARGER_MODE || reg == CHARGER_VOLTS || reg == CHARGER_INPUT, "charger %02x written", reg);
 			CHECK(reg == CHARGER_LOCK || (charger_regs[CHARGER_LOCK] & LOCK_OPEN) == LOCK_OPEN, "%02x written while locked", reg);
 			if (!charger_stuck || reg != CHARGER_MODE) {
 				charger_regs[reg] = b[i];
@@ -143,6 +143,24 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 
 static struct hakios_board phone = { .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
+static bool screen;
+bool hakios_backlight_display_on(void) { return screen; }
+
+/* the charging, looked at once with the battery at DEGREES (hundredths), and what the chip is then told */
+static void
+charged(int degrees, bool on, unsigned given, unsigned volts, unsigned taken)
+{
+	struct hakios_battery_state b;
+
+	CHECK(at_bus(read_all, &b), "no answer");
+	b.temperature_hundredths = degrees;
+	charging(&b);
+	CHECK((charger_regs[CHARGER_MODE] & 0xf) == (on ? 5 : 4), "at %d: mode %02x", degrees, charger_regs[CHARGER_MODE]);
+	CHECK((charger_regs[CHARGER_LIMITS] & 0x3f) == given / 50, "at %d: %02x is not %u mA", degrees, charger_regs[CHARGER_LIMITS], given);
+	CHECK(charger_regs[CHARGER_VOLTS] == volts, "at %d: volts %02x", degrees, charger_regs[CHARGER_VOLTS]);
+	CHECK(charger_regs[CHARGER_INPUT] == taken / 25 - 1, "at %d: %02x is not %u mA", degrees, charger_regs[CHARGER_INPUT], taken);
+}
+
 void hakios_battery_report(const struct hakios_battery_state *b) { (void)b; }
 
 int
@@ -151,7 +169,7 @@ main(int argc, char **argv)
 	struct hakios_battery_state b;
 
 	if (argc < 2) {
-		printf("what_it_reads\nno_chip\nits_turn\nthe_port\n");
+		printf("what_it_reads\nno_chip\nits_turn\nthe_port\ncharging\n");
 		return 0;
 	}
 	exynos_pins_map();
@@ -240,6 +258,73 @@ main(int argc, char **argv)
 		CHECK(!hakios_max77705_lines(), "an answer from nobody");
 		absent = true;
 		CHECK(hakios_max77705_port() == -1 && !hakios_max77705_power(true), "no chip");
+	} else if (strcmp(argv[1], "charging") == 0) {
+		const uint8_t cold_volts = 0x18;        /* 4400 mV, after 200 cycles */
+
+		writes_allowed = true;
+		charger_regs[CHARGER_OK] = 0x5f;
+		charger_regs[CHARGER_MODE] = 0x04;      /* as the firmware leaves it: the cable feeds the phone, not the battery */
+		charger_regs[CHARGER_DOES] = 0x38;
+		charger_regs[CHARGER_LIMITS] = 0x49;
+		gauge_regs[GAUGE_CYCLES] = 25000;
+		port_regs[PORT_CHARGER] = 0x81;         /* a computer */
+		port_regs[PORT_CC] = 0x51;
+		charged(2500, true, 2000, cold_volts, 500);
+		CHECK((charger_regs[CHARGER_LIMITS] & 0xc0) == 0x40, "the port's own limit: %02x", charger_regs[CHARGER_LIMITS]);
+		charger_regs[CHARGER_DOES] = 0x31;
+		writes = 0;
+		charged(2500, true, 2000, cold_volts, 500);
+		CHECK(writes == 0, "%u writes of what was so already", writes);
+		port_regs[PORT_CHARGER] = 0x83;         /* a charger */
+		charged(2500, true, 2000, cold_volts, 1800);
+		port_regs[PORT_CHARGER] = 0x81;
+		port_regs[PORT_CC] = 0x61;              /* a computer with a USB-C port that gives 1.5 A */
+		charged(2500, true, 2000, cold_volts, 1500);
+		screen = true;
+		charged(2500, true, 1000, cold_volts, 1500);
+		charged(4050, true, 500, cold_volts, 1500);
+		screen = false;
+		charged(300, true, 400, cold_volts, 1500);
+		charged(-100, false, 400, cold_volts, 1500);
+		charged(100, false, 400, cold_volts, 1500);     /* (not before 2 degrees) */
+		charged(250, true, 400, cold_volts, 1500);
+		charged(4200, true, 1500, 4, 1500);
+		charged(4100, true, 1500, 4, 1500);             /* (not before 40) */
+		charged(5000, false, 1500, 4, 1500);
+		charged(4900, false, 1500, 4, 1500);
+		charged(4700, true, 1500, 4, 1500);
+		charged(2500, true, 2000, cold_volts, 1500);
+		charged(-27300, false, 400, cold_volts, 1500);  /* nobody knows how warm it is */
+		charged(2500, true, 2000, cold_volts, 1500);
+		/* it holds itself back: a minute, off, and on again */
+		charger_regs[CHARGER_DOES] = 0x36;
+		for (unsigned i = 0; i < 5; i++) {
+			charged(2500, true, 2000, cold_volts, 1500);
+		}
+		charged(2500, false, 2000, cold_volts, 1500);
+		charged(2500, true, 2000, cold_volts, 1500);
+		/* its watchdog is fed */
+		charger_regs[CHARGER_DOES] = 0x31;
+		charger_regs[CHARGER_MODE] |= 0x10;
+		charger_regs[CHARGER_LOCK] = 0x8c;
+		charged(2500, true, 2000, cold_volts, 1500);
+		CHECK(charger_regs[CHARGER_LOCK] == 0x8d && charger_regs[CHARGER_MODE] == 0x15, "%02x %02x", charger_regs[CHARGER_LOCK], charger_regs[CHARGER_MODE]);
+		/* no cable */
+		charger_regs[CHARGER_OK] = 0x1f;
+		charged(2500, false, 2000, cold_volts, 1500);
+		/* measured on its battery */
+		charger_regs[CHARGER_OK] = 0x5f;
+		hakios_battery_alone = 1;
+		CHECK(at_bus(read_all, &b), "no answer");
+		charging(&b);
+		CHECK((charger_regs[CHARGER_MODE] & 0xf) == 0, "%02x", charger_regs[CHARGER_MODE]);
+		hakios_battery_alone = 0;
+		charged(2500, true, 2000, cold_volts, 1500);
+		/* headphones have the port: nothing of it is touched */
+		charger_regs[CHARGER_MODE] = 0x0a;
+		writes = 0;
+		charging(&b);
+		CHECK(writes == 0 && charger_regs[CHARGER_MODE] == 0x0a, "%u writes", writes);
 	} else {
 		hakios_exynos_bank_busy = 1;            /* the touch screen's driver is at its power chip */
 		CHECK(!at_bus(read_all, &b), "did not wait its turn");

@@ -1,18 +1,22 @@
 /*
- * bug_probe files | images BUNDLE NAME... : what an application's crash hangs on, asked from outside it.
+ * bug_probe files | images BUNDLE NAME... | gallery [new] : what an application's crash hangs on, asked from outside it.
  *
  *   files    DesktopServices' idea of the start volume (the Files application's "On My iPhone" stands on it): the error its
  *            volume record is made with, and the properties of "/" and of the data volume it asks CoreFoundation for
- *   images   UIImage's answer for pictures of an application's own catalogue, and CoreUI's
+ *   images   UIImage's answer for pictures of an application's own catalogue
+ *   gallery  the pictures PosterBoard keeps of the wallpapers one can add; "new": its index put aside, so that it draws them again
  *
  * Each question is asked in a process of its own: a crash is an answer too. The addresses are build 24B119's.
  */
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -61,9 +65,39 @@ properties(const char *path)
 	}
 }
 
+/* CoreFoundation's flags of a volume, one after the other: DesktopServices asks for 0x2323ca00000002cf at once and has none if one fails. */
+static void
+volume_flags(const char *path)
+{
+	Boolean (*get)(CFURLRef, uint64_t, uint64_t *, CFErrorRef *) =
+	    (Boolean (*)(CFURLRef, uint64_t, uint64_t *, CFErrorRef *))dlsym(RTLD_DEFAULT, "_CFURLGetVolumePropertyFlags");
+	CFURLRef url = (__bridge CFURLRef)[NSURL fileURLWithPath:@(path) isDirectory:YES];
+	const uint64_t all = 0x2323ca00000002cfULL;
+
+	for (int bit = -1; get != NULL && bit < 64; bit++) {
+		const uint64_t ask = bit < 0 ? all : 1ULL << bit;
+		uint64_t flags = 0;
+		CFErrorRef error = NULL;
+
+		if ((all & ask) == 0) {
+			continue;
+		}
+		if (!get(url, ask, &flags, &error)) {
+			printf("bug_probe: %s: volume flags %#llx FAIL: %s\n", path, ask, error ? [(__bridge NSError *)error description].UTF8String : "?");
+		} else if (bit < 0) {
+			printf("bug_probe: %s: volume flags %#llx\n", path, flags);
+		}
+	}
+	if (get == NULL) {
+		printf("bug_probe: no _CFURLGetVolumePropertyFlags\n");
+	}
+}
+
 static void
 files(void)
 {
+	apart("the volume flags of /", ^{ volume_flags("/"); });
+	apart("the volume flags of the data volume", ^{ volume_flags("/private/var"); });
 	apart("properties of /", ^{ properties("/"); });
 	apart("properties of the data volume", ^{ properties("/private/var/mobile"); });
 	apart("DesktopServices", ^{
@@ -79,6 +113,7 @@ files(void)
 			return;
 		}
 		for (int i = 0; i < 2; i++) {
+			access(i == 0 ? "/ask-the-volume-of-root" : "/ask-the-volume-of-var", F_OK);    /* (a mark in a trace of its system calls) */
 			CFURLRef url = (__bridge CFURLRef)[NSURL fileURLWithPath:i == 0 ? @"/" : @"/private/var" isDirectory:YES];
 			int error = ((int (*)(CFURLRef, uint32_t, void **))add)(url, 0, volume);
 
@@ -110,24 +145,36 @@ images(NSString *path, NSArray<NSString *> *names)
 			fflush(stdout);
 		}
 	});
-	apart("CoreUI", ^{
-		dlopen("/System/Library/PrivateFrameworks/CoreUI.framework/CoreUI", RTLD_NOW);
-		id made = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("CUICatalog"), sel_registerName("alloc"));
-		NSError *error = nil;
-		id catalog = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(made, sel_registerName("initWithURL:error:"),
-		    [NSURL fileURLWithPath:[path stringByAppendingPathComponent:@"Assets.car"]], &error);
+}
 
-		printf("bug_probe: catalogue %s %s\n", catalog ? "open" : "NOT OPEN", error ? error.description.UTF8String : "");
-		for (NSString *name in names) {
-			__block int n = 0;
+static void
+gallery(bool anew)
+{
+	static const char *const at = "/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore";
+	NSDirectoryEnumerator *all = [NSFileManager.defaultManager enumeratorAtPath:@(at)];
+	unsigned files = 0, small = 0, said = 0;
+	unsigned long long bytes = 0;
 
-			((void (*)(id, SEL, id, id))objc_msgSend)(catalog, sel_registerName("enumerateNamedLookupsWithName:usingBlock:") , name, ^(id lookup) {
-				if (n++ < 6) {
-					printf("bug_probe: %s: %s\n", name.UTF8String, [lookup description].UTF8String);
-				}
-			});
+	for (NSString *name in all) {
+		if (![name.pathComponents.lastObject containsString:@"gallery"] && ![name containsString:@"gallery/"]) {
+			continue;
 		}
-	});
+		const unsigned long long size = all.fileAttributes.fileSize;
+
+		files++;
+		bytes += size;
+		small += size < 8192;
+		if (said++ < 12 || [name hasSuffix:@"index.json"]) {
+			printf("bug_probe: %8llu %s\n", size, name.UTF8String);
+		}
+		if (anew && [name hasSuffix:@"gallery-index.json"]) {
+			NSString *from = [@(at) stringByAppendingPathComponent:name], *to = [from stringByAppendingString:@".old"];
+
+			unlink(to.fileSystemRepresentation);
+			printf("bug_probe: put aside: %s\n", rename(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0 ? "yes" : strerror(errno));
+		}
+	}
+	printf("bug_probe: gallery: %u files, %llu bytes, %u of them under 8 KB\n", files, bytes, small);
 }
 
 int
@@ -143,8 +190,10 @@ main(int argc, char **argv)
 				[names addObject:@(argv[i])];
 			}
 			images(@(argv[2]), names);
+		} else if (argc > 1 && strcmp(argv[1], "gallery") == 0) {
+			gallery(argc > 2 && strcmp(argv[2], "new") == 0);
 		} else {
-			printf("bug_probe files | images BUNDLE NAME...\n");
+			printf("bug_probe files | images BUNDLE NAME... | gallery [new]\n");
 		}
 	}
 	return 0;

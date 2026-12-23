@@ -40,6 +40,11 @@ static void (*old_remove_all)(id, SEL);
 static NSDictionary *(*old_all)(id, SEL);
 static BOOL (*old_allow)(id, SEL, NSInteger, NSError **);
 static BOOL (*old_allow_known)(id, SEL, id, NSInteger, id, BOOL *, id, NSError **, NSUInteger *);
+static BOOL (*old_allow_candidate)(id, SEL, id, NSInteger, BOOL *, NSError **, NSUInteger *);
+static NSArray *(*old_scan)(id, SEL, NSArray *, NSArray *, BOOL, NSUInteger, NSUInteger, BOOL, BOOL, BOOL, id, NSError **);
+static BOOL (*old_match)(id, SEL, NSArray *, BOOL, id, NSError **);
+static BOOL (*old_discover)(id, SEL, id, NSError **);
+static BOOL (*old_associate)(id, SEL, id, NSError **);
 
 static bool
 is_known(id store)
@@ -170,6 +175,62 @@ new_allow_known(id self, SEL cmd, id network, NSInteger trigger, id seamless, BO
 	return yes;
 }
 
+/* The steps after a network is allowed: the scan, what of it is a network that is known, whether that one may be joined, and the join. */
+static NSArray *
+new_scan(id self, SEL cmd, NSArray *channels, NSArray *names, BOOL passive, NSUInteger dwell, NSUInteger age, BOOL cached, BOOL before, BOOL known,
+    id context, NSError **error)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	NSArray *found = old_scan(self, cmd, channels, names, passive, dwell, age, cached, before, known, context, to);
+
+	say("auto-join: a scan of %lu channels for %lu names%s%s: %lu found%s%s", (unsigned long)channels.count, (unsigned long)names.count,
+	    cached ? ", from what is kept" : "", before ? ", before a join" : "", (unsigned long)found.count, *to != nil ? "; " : "",
+	    *to != nil ? reason_of(*to).UTF8String : "");
+	return found;
+}
+
+static BOOL
+new_match(id self, SEL cmd, NSArray *found, BOOL scan, id context, NSError **error)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	const BOOL yes = old_match(self, cmd, found, scan, context, to);
+
+	say("auto-join: %lu found, matched and joined: %s%s", (unsigned long)found.count, yes ? "yes" : "no: ", yes ? "" : reason_of(*to).UTF8String);
+	return yes;
+}
+
+static BOOL
+new_allow_candidate(id self, SEL cmd, id candidate, NSInteger trigger, BOOL *defer, NSError **error, NSUInteger *reason)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	NSUInteger why = 0;
+	const BOOL yes = old_allow_candidate(self, cmd, candidate, trigger, defer, to, reason != NULL ? reason : &why);
+
+	say("auto-join, trigger %ld: a candidate is %s%s (%lu%s)", (long)trigger, yes ? "allowed" : "NOT allowed: ",
+	    yes ? "" : reason_of(*to).UTF8String, (unsigned long)(reason != NULL ? *reason : why), defer != NULL && *defer ? ", later" : "");
+	return yes;
+}
+
+static BOOL
+new_discover(id self, SEL cmd, id context, NSError **error)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	const BOOL yes = old_discover(self, cmd, context, to);
+
+	say("auto-join: looking for the known networks: %s%s", yes ? "one is joined" : "none joined: ", yes ? "" : reason_of(*to).UTF8String);
+	return yes;
+}
+
+static BOOL
+new_associate(id self, SEL cmd, id parameters, NSError **error)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	const BOOL yes = old_associate(self, cmd, parameters, to);
+
+	say("auto-join: the join: %s%s", yes ? "done" : "FAILED: ", yes ? "" : reason_of(*to).UTF8String);
+	return yes;
+}
+
 __attribute__((constructor)) static void
 start(void)
 {
@@ -184,6 +245,12 @@ start(void)
 		{ "__allowAutoJoinWithTrigger:error:", "Bq^", (IMP)new_allow, &old_allow },
 		{ "__calloutToAllowKnownNetwork:trigger:allowForSeamlessSSIDTransition:defer:queue:error:reason:", "B@q@^@^^",
 		  (IMP)new_allow_known, &old_allow_known },
+		{ "__calloutToAllowJoinCandidate:trigger:defer:error:reason:", "B@q^^^", (IMP)new_allow_candidate, &old_allow_candidate },
+		{ "__performScanWithChannelList:SSIDList:passive:dwellTime:maxCacheAge:cacheOnly:isPreAssociationScan:checkForKnownNetworks:context:error:",
+		  "@@@BQQBBB@^", (IMP)new_scan, &old_scan },
+		{ "__matchAndJoinScanResults:allowPreAssociationScan:context:error:", "B@B@^", (IMP)new_match, &old_match },
+		{ "__discoverKnownNetworksWithContext:error:", "B@^", (IMP)new_discover, &old_discover },
+		{ "__calloutToAssociateWithParameters:error:", "B@^", (IMP)new_associate, &old_associate },
 	};
 	Class store = objc_getClass("CWFKeyValueStore"), joiner = objc_getClass("CWFAutoJoinManager");
 
@@ -195,6 +262,7 @@ start(void)
 	list = [[HakiosKnownList alloc] initWithFile:LIST_FILE];
 	/* (all of the list's or none: a store read through us and written past us would bring back what was forgotten) */
 	replace(store, stores, sizeof(stores) / sizeof(stores[0]));
-	replace(joiner, &joins[0], 1);
-	replace(joiner, &joins[1], 1);
+	for (unsigned i = 0; i < sizeof(joins) / sizeof(joins[0]); i++) {
+		replace(joiner, &joins[i], 1);
+	}
 }

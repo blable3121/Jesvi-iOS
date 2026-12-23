@@ -61,17 +61,23 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define CHARGER_MODE            0xb7            /* its low four bits: 1 charging, 2 to the port, 4 the phone fed, 8 boosting */
 #define MODE_TO_PORT            0x0a
 #define MODE_CHARGES            0x01
-#define CHARGER_LIMITS          0xb9
+#define MODE_FEEDS              0x04
+#define MODE_WATCHED            (1u << 4)       /* its watchdog runs: no more charging if nobody feeds it */
+#define CHARGER_LIMITS          0xb9            /* its low six bits: what the battery is given at most, in 50 mA */
+#define LIMIT_TO_BATTERY        0x3fu
+#define CHARGER_VOLTS           0xbb            /* its low six bits: where charging ends */
+#define CHARGER_INPUT           0xc0            /* its low seven bits: what is taken from a cable at most, in 25 mA, less one */
 #define LIMIT_TO_PORT           (3u << 6)       /* what the port is given at most: 0 500 mA, 1 900 mA, ... */
 #define LIMIT_900_MA            (1u << 6)
 #define CHARGER_LOCK            0xbd
 #define LOCK_OPEN               (3u << 2)       /* both: the registers above may be written */
+#define WATCHDOG_FED            0x01u
 
 #define PORT_ADDRESS            0x25
 #define PORT_EVENTS             0x02            /* read, it is 0 again */
 #define EVENT_ANSWERED          (1u << 7)
 #define PORT_BYTES              12              /* from the events to the last of the status */
-#define PORT_CHARGER            0x08
+#define PORT_CHARGER            0x08            /* its low two bits: a computer 1, one that gives 1.5 A 2, a charger 3 */
 #define CHARGER_GIVES           (1u << 7)       /* there are 5 V in the port */
 #define PORT_CC                 0x0a            /* its low three bits: enum hakios_port; its high two: the pin that is held */
 #define PINS_ENOUGH             3
@@ -252,6 +258,101 @@ charger_change(uint8_t reg, uint8_t clear, uint8_t set)
 	return i2c_gpio_write_regs(&bus, CHARGER_ADDRESS, reg, &v, 1);
 }
 
+/*
+ * The charging. The firmware leaves it as it happens to stand, most often off: the phone then lives on what a cable gives
+ * and takes the rest from its battery. Samsung's own numbers for this battery (the phone's device tree, sec_battery;
+ * facts): it is charged between 0 and 50 degrees, slower when it is cold, and to a lower voltage from 42 on; the voltage
+ * goes down with its age. While the screen is on it gets 1 A at most (SIOP): the phone warms itself enough then.
+ * Boot-arg charge=0: all left as the firmware had it.
+ */
+extern bool hakios_backlight_display_on(void);
+volatile uint32_t hakios_battery_alone;         /* not 0 (written from the host): on the battery, cable or not, to measure what it gives */
+
+struct charging { const struct hakios_battery_state *battery; bool screen, changed; uint8_t was[20]; unsigned given, volts, taken; bool on; };
+
+/* The bits MASK of a charger's register, if they are not so already. */
+static bool
+charger_set(uint8_t reg, uint8_t mask, uint8_t value, bool *changed)
+{
+	uint8_t v;
+
+	if (!i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, reg, &v, 1)) {
+		return false;
+	}
+	if ((v & mask) == value) {
+		return true;
+	}
+	*changed = true;
+	return charger_change(reg, mask, value);
+}
+
+static bool
+charging_look(void *with)
+{
+	static bool hot, away;                  /* over 42 degrees; and out of what it may be charged at */
+	static unsigned held;                   /* looks in a row at which the chip did not do what it was to */
+	struct charging *c = with;
+	const struct hakios_battery_state *b = c->battery;
+	const int degrees = b->temperature_hundredths;
+	uint8_t mode, does, port[3];
+	unsigned kind, may;
+
+	if (!i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_OK, c->was, sizeof(c->was)) ||
+	    !i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_CHARGER, port, sizeof(port))) {
+		return false;
+	}
+	mode = c->was[CHARGER_MODE - CHARGER_OK];
+	does = c->was[CHARGER_DOES - CHARGER_OK] & 0xf;
+	if ((mode & MODE_TO_PORT) != 0) {
+		return true;                    /* (it runs backwards, for headphones) */
+	}
+	hot = degrees >= 4200 || (hot && degrees > 4000);
+	away = degrees >= 5000 || degrees < 0 || (away && (degrees > 4800 || degrees < 200));
+	c->on = b->external && b->present && !away;
+	c->given = hot ? 1500 : degrees < 500 ? 400 : degrees < 1500 || c->screen ? 1000 : 2000;
+	c->given = c->screen && degrees >= 4000 ? 500 : c->given;
+	c->volts = hot ? 4200 : b->cycles < 200 ? 4420 : b->cycles < 300 ? 4400 : b->cycles < 700 ? 4380 : b->cycles < 1000 ? 4360 : 4310;
+	kind = port[0] & 3;
+	may = port[PORT_CC - PORT_CHARGER] >> 4 & 3;            /* what whoever is there says it gives: 0.5, 1.5 or 3 A */
+	c->taken = may == 3 || kind == 3 ? 1800 : may == 2 || kind == 2 ? 1500 : 500;
+
+	if (!charger_set(CHARGER_LOCK, LOCK_OPEN, LOCK_OPEN, &c->changed)) {
+		return false;
+	}
+	if ((mode & MODE_WATCHED) && !charger_change(CHARGER_LOCK, 3, WATCHDOG_FED)) {
+		return false;
+	}
+	c->changed = false;
+	if (hakios_battery_alone != 0) {
+		c->on = false;
+		return charger_set(CHARGER_MODE, 0xf, 0, &c->changed);
+	}
+	/* (done, and the battery down again; or it has held itself back for a minute: off, and on with the next look) */
+	held = c->on && (does > 4 || (does == 4 && b->voltage_uv < (int32_t)c->volts * 1000 - 70000)) ? held + 1 : 0;
+	if (held >= 6 && (mode & MODE_CHARGES)) {
+		held = 0;
+		c->on = false;
+	}
+	return charger_set(CHARGER_VOLTS, 0x3f, (uint8_t)(c->volts <= 4200 ? (c->volts - 4000) / 50 : (c->volts - 4200) / 10 + 4), &c->changed) &&
+	       charger_set(CHARGER_LIMITS, LIMIT_TO_BATTERY, (uint8_t)(c->given / 50), &c->changed) &&
+	       charger_set(CHARGER_INPUT, 0x7f, (uint8_t)(c->taken / 25 - 1), &c->changed) &&
+	       charger_set(CHARGER_MODE, 0xf, c->on ? MODE_FEEDS | MODE_CHARGES : MODE_FEEDS, &c->changed);
+}
+
+static void
+charging(const struct hakios_battery_state *battery)
+{
+	struct charging c = { .battery = battery, .screen = hakios_backlight_display_on() };
+	const uint8_t *w = c.was;
+
+	if (at_bus(charging_look, &c) && c.changed) {
+		hakios_say("battery: %s: up to %u mA to %u mV, up to %u mA from the cable (%02x %02x %02x %02x, %02x %02x %02x %02x %02x %02x %02x %02x, %02x)\n",
+		    c.on ? "to be charged" : hakios_battery_alone ? "alone" : "not to be charged", c.given, c.volts, c.taken, w[0], w[1], w[2], w[3], w[5], w[6],
+		    w[7], w[8], w[9], w[10], w[11], w[12], w[14]);
+		stirred();
+	}
+}
+
 /* The port's events (four kinds, 0 once read: what is not read holds the chip up) and what it says of itself (eight). */
 static bool
 port_read(void *value)
@@ -406,11 +507,13 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 	struct hakios_battery_state b;
 	int said = 0;
 	unsigned looks = 0;
+	uint32_t charge = 1;
 	uint32_t each = 6;                                      /* (boot-arg battery_say=N: every Nth look said, to measure by) */
 	bool silent = false;
 
 	(void)PE_parse_boot_argn("battery_say", &each, sizeof(each));
 	each = each == 0 ? 6 : each;
+	(void)PE_parse_boot_argn("charge", &charge, sizeof(charge));
 	while (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		if (at_bus(read_all, &b)) {
 			hakios_battery_report(&b);
@@ -422,6 +525,9 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 				said = b.status;
 			}
 			silent = false;
+			if (charge != 0) {
+				charging(&b);
+			}
 		} else if (!silent) {
 			hakios_say("battery: the MAX77705 does not answer\n");
 			silent = true;

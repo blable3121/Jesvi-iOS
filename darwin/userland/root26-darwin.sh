@@ -529,6 +529,11 @@ echo "/hakios/lib/libhakios-locationd.dylib locationd" >> $T/etc/inject.conf
 # saves written in the order it is read, so it reads back at launch (darwin/userland/inject_weather.c; WeatherCore's
 # part in every one of them, Weather's own only in Weather)
 echo "/hakios/lib/libhakios-weather.dylib Weather WeatherWidget WeatherIntents WeatherAppIntents WeatherDiagnosticExtension WeatherPoster Fitness" >> $T/etc/inject.conf
+# fairplayd.H2 declines to serve FairPlay here and exits at once, so that a program that asks AppleMediaServices to sign a
+# request waits for an answer for good: Weather stays empty, Stocks turns its wheel on its first page. Inside fairplayd.H2
+# this takes the com.apple.fairplayd service over and answers every routine with an error, so that such a call fails at once and
+# the program goes on without (components/apple-id/first-generation/inject_fairplay.c; HAKIOS_FP_WATCH_ONLY=1: only watching).
+echo "/hakios/lib/libhakios-fairplay.dylib fairplayd.H2" >> $T/etc/inject.conf
 # STOREFRONT=1: the App Store's SAP (Mescal) signature from sapd on the phone, and a storefront answered, so the
 # storefront-token request is signed and amp-api returns the catalog (components/apple-id/src/inject_store.c, inject_mescal.m).
 # STORE_FROM_VAR=1 puts the store library in /var instead, with a copy of it in var.skel so it is always
@@ -579,11 +584,6 @@ if [ -n "${STOREFRONT:-}" ]; then
 	# own Wi-Fi. No host. (If the system image was built without SAPD_DIR, the start line below just finds no
 	# binary and the store falls back to signing on the device, as before.)
 	SAPD_RC=1
-	# fairplayd.H2 declines to serve FairPlay here and exits at once, so an AMS thread blocks for ever on a
-	# FairPlay MIG RPC and the whole App Store bootstrap stalls behind it. Inside fairplayd.H2 this takes the
-	# com.apple.fairplayd service over and answers every routine with a MIG error, so each AMS FairPlay call
-	# fails fast and the catalog proceeds (components/apple-id/first-generation/inject_fairplay.c; HAKIOS_FP_WATCH_ONLY=1 reverts to watching).
-	echo "/hakios/lib/libhakios-fairplay.dylib fairplayd.H2" >> $T/etc/inject.conf
 	# STORE_CONF="KEY=VALUE;KEY=VALUE": the store library's switches, in the file it reads on the phone
 	# (/var/hakios-store.conf). They have to be there before the daemons start, and /var is new every
 	# boot, so the file comes from the image. HAKIOS_MAKE_TYPES=1 is the one that matters: with it
