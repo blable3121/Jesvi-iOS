@@ -1117,6 +1117,15 @@ hk_crash_report(const char *name, int pid, int sig)
 	    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2),
 	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16));
 	loader_log_line(line);
+	if (sig == SIGILL) {    /* which instruction, with the three before it: code made as the program runs is in no file */
+		uint32_t code[8] = { 0 };
+		const uint64_t from = (HK_USER_ADDR(get_saved_state_pc(ss)) & ~3ull) - 12;
+		const int error = copyin((user_addr_t)from, code, sizeof(code));
+
+		snprintf(line, sizeof(line), "hakios:   x0 code from %llx (%d): %08x %08x %08x [%08x] %08x %08x %08x %08x\n", from, error, code[0],
+		    code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+		loader_log_line(line);
+	}
 	fp = get_saved_state_fp(ss);
 	for (int i = 0; i < 24 && fp != 0 && (fp & 7) == 0; i++) {
 		if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
