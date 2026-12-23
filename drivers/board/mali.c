@@ -1208,7 +1208,8 @@ mali_loop(void)
 
 /*
  * gpu_log=1: every second in which the GPU ran, how long each slot was at work and the chains that took the longest: whose,
- * the picture's size, its draws, L: what was there read first. gpu_log=MS (2 or more): each chain that took that long, too.
+ * the picture's size, its draws, L: what was there read first. gpu_log=MS (2 or more): each chain that took that long, too;
+ * gpu_log=US (100 or more): that long in microseconds.
  */
 static void
 log_loop(void)
@@ -1222,7 +1223,7 @@ log_loop(void)
 		unsigned count[SLOTS] = { 0 }, kept = 0, made;
 		size_t at = 0;
 
-		assert_wait_timeout((event_t)&ran_made, THREAD_UNINT, 1, NSEC_PER_SEC);
+		assert_wait_timeout((event_t)&ran_made, THREAD_UNINT, gpu_log < 100 ? 1000 : 150, NSEC_PER_MSEC);
 		thread_block(THREAD_CONTINUE_NULL);
 		made = ran_made;
 		if (made - said > sizeof(ran) / sizeof(ran[0])) {
@@ -1234,8 +1235,9 @@ log_loop(void)
 
 			busy[r.slot] += r.us;
 			count[r.slot]++;
-			if (gpu_log > 1 && r.us >= gpu_log * 1000) {
-				hakios_tl("tl: j %s%u %u at %llu %s\n", r.slot == FRAGMENT ? "p" : "v", r.pass, r.us, (unsigned long long)r.began, r.name);
+			if (gpu_log > 1 && r.us >= (gpu_log < 100 ? gpu_log * 1000 : gpu_log)) {
+				hakios_tl("tl: j %s%u %u at %llu %s %ux%u %u%s\n", r.slot == FRAGMENT ? "p" : "v", r.pass, r.us, (unsigned long long)r.began,
+				    r.name, (r.what & 0xff) * 16, (r.what >> 8 & 0xff) * 16, r.what >> 16 & 1023, r.what >> 26 & 1 ? " L" : "");
 			}
 			for (i = kept; i > 0 && most[i - 1].us < r.us; i--) {
 				if (i < sizeof(most) / sizeof(most[0])) {
