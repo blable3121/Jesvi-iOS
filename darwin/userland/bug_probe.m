@@ -260,6 +260,23 @@ gallery(bool anew)
 		"/private/var/mobile/Library/Caches", "/private/var/mobile/Library/SpringBoard", "/private/var/mobile/Containers/Data",
 	};
 
+	if (anew) {
+		/* the snapshots a poster's preview is made of: caches, made again when they are wanted */
+		NSFileManager *files = NSFileManager.defaultManager;
+		NSMutableArray<NSString *> *caches = [NSMutableArray array];
+		unsigned gone = 0;
+
+		for (NSString *name in [files enumeratorAtPath:@(places[0])]) {
+			if ([name.lastPathComponent isEqual:@"SnapshotCache.cachedb"]) {
+				[caches addObject:[@(places[0]) stringByAppendingPathComponent:name]];
+			}
+		}
+		for (NSString *cache in caches) {
+			gone += [files removeItemAtPath:cache error:NULL];
+		}
+		printf("bug_probe: %u of %u snapshot caches thrown away\n", gone, (unsigned)caches.count);
+		return;
+	}
 	for (unsigned i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
 		NSDirectoryEnumerator *all = [NSFileManager.defaultManager enumeratorAtPath:@(places[i])];
 		unsigned files = 0, said = 0;
@@ -277,12 +294,6 @@ gallery(bool anew)
 			bytes += size;
 			if (size > 3000 && said++ < 60) {
 				looked_at(whole, name, size);
-			}
-			if (anew && [name hasSuffix:@"gallery-index.json"]) {
-				NSString *to = [whole stringByAppendingString:@".old"];
-
-				unlink(to.fileSystemRepresentation);
-				printf("bug_probe: put aside: %s\n", rename(whole.fileSystemRepresentation, to.fileSystemRepresentation) == 0 ? "yes" : strerror(errno));
 			}
 		}
 		printf("bug_probe: %s: %u files of it, %llu bytes\n", places[i], files, bytes);
