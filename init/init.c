@@ -1026,21 +1026,62 @@ boot_arg_preferences(void)
  * there to be asked, and who asks is told so at once. (Refusing its program alone, exec_deny=, leaves its ports open and
  * nobody to read them: Settings waited for bluetoothd for ever as it went to the background, and was white when it came
  * back.) Without the argument a list written here is taken away again; one of launchd's own is left.
+ * "quiet" in it stands for the services below: what counts, reports and learns, fetches models and trials, keeps a watch or
+ * a headset company, or updates parts and a system that are not Apple's here. They made a start's first minutes hot and slow.
  */
 #define SERVICES_OFF_DIR        "/private/var/db/com.apple.xpc.launchd"
 #define SERVICES_OFF_FILE       SERVICES_OFF_DIR "/disabled.plist"
 #define SERVICES_OFF_MARK       "<!-- init: services_off= -->"
 
+static const char *const quiet[] = {
+	/* counting and reporting */
+	"osanalytics.osanalyticshelper", "osanalytics.osanalyticshelper.agent", "analyticsagent", "audioanalyticsd", "ecosystemanalyticsd",
+	"geoanalyticsd", "inputanalyticsd", "wifianalyticsd", "cloudtelemetryd", "hangtelemetryd", "libsqlite3.dbtelemetryd",
+	"usbctelemetryd", "rtcreportingd", "diagnosticspushd", "logd_reporter", "signpost.signpost_reporter",
+	"systemstats.microstackshot_periodic", "nand.aspcarry", "proactiveeventtrackerd", "Maps.geocorrectiond", "ap.adprivacyd",
+	"wirelessinsightsd", "OTACrashCopier", "OTATaskingAgent", "DumpBasebandCrash",
+	/* learning and guessing, and the models for it */
+	"contextstored", "coreduetd", "suggestd", "siriknowledged", "modelcatalogd", "modelmanagerd", "visualintelligenced",
+	"intelligenceflowd", "intelligencecontextd", "intelligenceplatformd", "intelligencetasksd", "callintelligenced",
+	"fitnessintelligenced", "servicesintelligenced", "spotlightknowledged", "spotlightknowledged.updater", "parsecd", "triald",
+	"ospredictiond",
+	/* a watch, a headset, a class */
+	"fitcore", "fitcore.session", "activityawardsd", "activitysharingd", "nanoprefsyncd.2", "wcd", "replicatord",
+	"nanotimekitcompaniond", "watchpresenced", "visioncompaniond", "accessibility.heard",
+	/* parts this phone does not have, and their updates */
+	"batterytrapd", "peakpowermanagerd", "accessoryupdaterd", "uarpassetmanagerd", "uarpd", "uarphidd", "uarppersonalizationd",
+	"usbsmartcardreaderd", "retimerd", "corerepaird", "sensorkitd", "SensorKitALSHelper", "facemetricsd", "nearbyd", "nfcd",
+	"terminusd", "mobile.softwareupdated",
+};
+
+static size_t
+service_put(char *to, const char *company, const char *label, size_t length)
+{
+	static const char before[] = "\t<key>", after[] = "</key>\n\t<true/>\n";
+	size_t n = 0;
+
+	memcpy(to, before, sizeof(before) - 1);
+	n += sizeof(before) - 1;
+	memcpy(to + n, company, strlen(company));
+	n += strlen(company);
+	memcpy(to + n, label, length);
+	n += length;
+	memcpy(to + n, after, sizeof(after) - 1);
+	return n + sizeof(after) - 1;
+}
+
 static void
 services_off(void)
 {
+	const unsigned quiets = sizeof(quiet) / sizeof(quiet[0]);
 	static const char head[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
 	    "<plist version=\"1.0\">\n" SERVICES_OFF_MARK "\n<dict>\n";
-	static const char before[] = "\t<key>", after[] = "</key>\n\t<true/>\n", tail[] = "</dict>\n</plist>\n";
-	static char plist[sizeof(head) + 128 * (sizeof(before) + sizeof(after)) + sizeof(tail)];
+	static const char tail[] = "</dict>\n</plist>\n";
+	static char plist[16384];       /* (128 characters make 64 labels at most; "quiet" is taken once) */
 	const char *list = boot_arg("services_off");    /* (127 characters at most) */
 	size_t n = sizeof(head) - 1;
+	int hushed = 0;
 	int put;
 
 	if (list == NULL || *list == 0) {
@@ -1058,12 +1099,13 @@ services_off(void)
 		    list[k] == '.' || list[k] == '-' || list[k] == '_') {
 			k++;
 		}
-		if (k > 0) {
-			memcpy(plist + n, before, sizeof(before) - 1);
-			memcpy(plist + n + sizeof(before) - 1, list, k);
-			n += sizeof(before) - 1 + k;
-			memcpy(plist + n, after, sizeof(after) - 1);
-			n += sizeof(after) - 1;
+		if (k == 5 && strncmp(list, "quiet", 5) == 0) {
+			for (unsigned i = 0; i < quiets && !hushed; i++) {
+				n += service_put(plist + n, "com.apple.", quiet[i], strlen(quiet[i]));
+			}
+			hushed = 1;
+		} else if (k > 0) {
+			n += service_put(plist + n, "", list, k);
 		}
 		list += k + (list[k] != 0);     /* (whatever ends a label) */
 	}

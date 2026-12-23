@@ -425,6 +425,8 @@ headphones_thread(__unused void *argument, __unused wait_result_t result)
 	unsigned seen = 0, failed = 0;
 	int was = -2;
 
+	delay_for_interval(5, NSEC_PER_SEC);    /* (nothing is plugged in as it starts; the start's own work first) */
+	(void)hakios_max77705_look();
 	while (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		const int port = hakios_max77705_port();
 
@@ -432,6 +434,7 @@ headphones_thread(__unused void *argument, __unused wait_result_t result)
 			static const char *const names[] = { "nothing", "a computer or a charger", "a device", "an adapter this phone cannot use" };
 
 			hakios_say("headphones: in the USB port: %s (%d)\n", port >= 0 && port < 4 ? names[port] : "?", port);
+			hakios_max77705_say();
 			was = port;
 		}
 		if (port != HAKIOS_PORT_DEVICE) {

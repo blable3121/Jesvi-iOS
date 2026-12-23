@@ -1156,6 +1156,21 @@ scenario_services_off(void)
 	CHECK(strstr(text, "<dict>\n\t<key>com.apple.bluetoothd</key>\n\t<true/>\n\t<key>a-b_c</key>\n\t<true/>\n\t<key>x</key>\n\t<true/>\n"
 	    "\t<key>.1</key>\n\t<true/>\n</dict>\n</plist>\n") != NULL, "the list as launchd reads it: %s", text);
 	CHECK(strncmp(text, "<?xml version=\"1.0\"", 19) == 0, "a property list: %s", text);
+	boot_line = "rd=md0 services_off=quiet,com.apple.one,quiet";
+	services_off();
+	{
+		static char now[16384];
+		const ssize_t got = read_whole(SERVICES_OFF_FILE, now, sizeof(now) - 1);
+		unsigned keys = 0;
+
+		CHECK(got > 3000 && got < 12000, "the quiet ones: %d bytes", (int)got);
+		now[got > 0 ? got : 0] = 0;
+		for (const char *p = now; (p = strstr(p, "<key>")) != NULL; p++) {
+			keys++;
+		}
+		CHECK(keys == sizeof(quiet) / sizeof(quiet[0]) + 1 && strstr(now, "<key>com.apple.triald</key>\n\t<true/>\n") != NULL &&
+		    strstr(now, "<key>com.apple.one</key>") != NULL, "%u services", keys);
+	}
 	boot_line = "rd=md0 services_off=other";
 	services_off();
 	text = file_text(in_root(SERVICES_OFF_FILE));

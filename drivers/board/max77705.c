@@ -72,7 +72,10 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define PORT_ASK                0x21            /* a command, up to 32 bytes with it; the last of them written is the word to go */
 #define PORT_ASK_END            0x41
 #define PORT_ANSWER             0x51
+#define PORT_STATUS             0x06            /* eight: the chip's (two), a charger's kind, -, CC (two), power delivery (two) */
 #define ASK_LINES               0x06            /* "CTRL1": where D+ and D- go */
+#define ASK_LOOKS               0x0b            /* "CCCTRL1", read; one more: written */
+#define LOOK_FOR_ALL            0x1f            /* it looks (0), analog adapters and testers too (1, 2), and takes either part (3, 4) */
 #define LINES_TO_PROCESSOR      0x09
 
 #define ADC                     0x15c40000ull
@@ -265,42 +268,80 @@ hakios_max77705_power(bool on)
 	return at_bus(port_power, &on);
 }
 
+struct command { uint8_t ask[2], answer[2]; };
+
 static bool
-lines_ask(__unused void *with)
+command_ask(void *with)
 {
-	const uint8_t ask[2] = { ASK_LINES, LINES_TO_PROCESSOR }, go = 0;
+	const struct command *c = with;
+	const uint8_t go = 0;
 	uint8_t old;
 
 	/* (an answer nobody took is not this one's) */
 	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_EVENTS, &old, 1) &&
-	       i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK, ask, 2) && i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK_END, &go, 1);
+	       i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK, c->ask, 2) && i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK_END, &go, 1);
 }
 
 static bool
-lines_answered(void *with)
+command_answered(void *with)
 {
+	struct command *c = with;
 	uint8_t events;
 
 	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_EVENTS, &events, 1) && (events & EVENT_ANSWERED) &&
-	       i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_ANSWER, with, 1);
+	       i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_ANSWER, c->answer, 2);
+}
+
+/* The port's own processor asked WHAT with one byte: the byte it answers, or -1: no answer. */
+static int
+command(uint8_t what, uint8_t with)
+{
+	struct command c = { .ask = { what, with } };
+
+	if (!at_bus(command_ask, &c)) {
+		return -1;
+	}
+	for (unsigned ms = 0; ms < 500; ms += 20) {
+		delay_for_interval(20, NSEC_PER_MSEC);
+		if (at_bus(command_answered, &c)) {
+			return c.answer[0] == what ? c.answer[1] : -1;
+		}
+	}
+	return -1;
 }
 
 /* The port's D+ and D- to the processor (they may go to a modem, or nowhere). True if the chip has answered that. */
 bool
 hakios_max77705_lines(void)
 {
-	uint8_t answer = 0;
+	return command(ASK_LINES, LINES_TO_PROCESSOR) >= 0;
+}
 
-	if (!at_bus(lines_ask, NULL)) {
-		return false;
+/* The chip looks for whatever may be plugged in, not only for who gives it power. True if it has taken that. */
+bool
+hakios_max77705_look(void)
+{
+	const int was = command(ASK_LOOKS, 0), now = command(ASK_LOOKS + 1, LOOK_FOR_ALL), is = command(ASK_LOOKS, 0);
+
+	hakios_say("usb-c: the chip looked for %x, asked for %x (%x), looks for %x\n", was, LOOK_FOR_ALL, now, is);
+	return is == LOOK_FOR_ALL;
+}
+
+static bool
+status_read(void *value)
+{
+	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_STATUS, value, 8);
+}
+
+/* What it has to say of the port, for the log. */
+void
+hakios_max77705_say(void)
+{
+	uint8_t v[8];
+
+	if (at_bus(status_read, v)) {
+		hakios_say("usb-c: status %02x %02x, charger %02x, CC %02x %02x, power %02x %02x\n", v[0], v[1], v[2], v[4], v[5], v[6], v[7]);
 	}
-	for (unsigned ms = 0; ms < 500; ms += 20) {
-		delay_for_interval(20, NSEC_PER_MSEC);
-		if (at_bus(lines_answered, &answer)) {
-			return answer == ASK_LINES;
-		}
-	}
-	return false;
 }
 
 static void

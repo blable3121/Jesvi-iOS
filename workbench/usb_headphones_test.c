@@ -126,6 +126,9 @@ hakios_max77705_power(bool on)
 	return true;
 }
 bool hakios_max77705_lines(void) { return true; }
+static unsigned looks;
+bool hakios_max77705_look(void) { looks++; return true; }
+void hakios_max77705_say(void) { }
 vm_offset_t
 hakios_dwc3_host(void)
 {
@@ -541,6 +544,7 @@ wait_for(bool (*yes)(void), unsigned ms)
 	return yes();
 }
 static bool playing(void) { return __atomic_load_n(&sink, __ATOMIC_SEQ_CST) != NULL; }
+static bool looked_for(void) { return __atomic_load_n(&looks, __ATOMIC_SEQ_CST) == 1; }
 static bool given_back(void) { return !__atomic_load_n(&lent, __ATOMIC_SEQ_CST) && borrowed != 0 && !turned; }
 
 static void
@@ -625,6 +629,7 @@ played(bool fast, const uint8_t *d, uint32_t length, const char *requests)
 	begin();
 	usleep(20000);
 	CHECK(borrowed == 0, "the port taken with nothing in it");
+	CHECK(wait_for(looked_for, 8000), "the chip is not asked to look for them");
 	plugged = true;
 	in_port = HAKIOS_PORT_DEVICE;
 	CHECK(wait_for(playing, 20000), "they do not play: %s", log_text);
@@ -714,7 +719,7 @@ not_ours(void)
 	ends = 0;
 	in_port = HAKIOS_PORT_DEVICE;
 	begin();
-	usleep(100000);
+	usleep(7000000);
 	CHECK(ends == 0 && !turned, "touched");
 	finish();
 }

@@ -14,6 +14,7 @@
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,26 @@ list_of(const char *file, const struct stat *st)
 	return list;
 }
 
+/* Every file of DIR that has to do with Wi-Fi: its name, size and age */
+static void
+wifi_files(const char *dir)
+{
+	DIR *d = opendir(dir);
+	struct dirent *e;
+
+	while (d != NULL && (e = readdir(d)) != NULL) {
+		char path[1024];
+		struct stat st;
+
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		if (strcasestr(e->d_name, "wifi") != NULL && stat(path, &st) == 0)
+			printf("wifipw_test: %s: %lld bytes, user %d, written %ld s ago\n", path, (long long)st.st_size, (int)st.st_uid,
+			    (long)(time(NULL) - st.st_mtime));
+	}
+	if (d != NULL)
+		closedir(d);
+}
+
 static void
 kept(void)
 {
@@ -86,6 +107,10 @@ kept(void)
 		if (list != NULL)
 			CFRelease(list);
 	}
+	wifi_files("/private/var/preferences");
+	wifi_files("/private/var/preferences/SystemConfiguration");
+	wifi_files("/private/var/root/Library/Preferences");
+	wifi_files("/private/var/mobile/Library/Preferences");
 	for (unsigned i = 0; i < sizeof(chains) / sizeof(chains[0]); i++) {
 		if (stat(chains[i], &st) == 0)
 			printf("wifipw_test: %s: %lld bytes, written %ld s ago\n", strrchr(chains[i], '/') + 1, (long long)st.st_size,
