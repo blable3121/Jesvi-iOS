@@ -644,9 +644,78 @@ watchdogs_off_later(void *context)
 	render_timeouts_longer();
 }
 
+/*
+ * Boot-arg poster_say=1: what each picture that PosterBoard takes of a wallpaper (-[_FBSSnapshot capture], done by the
+ * render server) was of, and what is in it: the small pictures of Settings' wallpaper page are made of these.
+ */
+static bool (*original_capture)(id, SEL);
+
+static bool
+capture_said(id self, SEL selector)
+{
+	const CFAbsoluteTime from = CFAbsoluteTimeGetCurrent();
+	const bool done = original_capture(self, selector);
+	id context = NULL, layers = NULL;
+	char line[400];
+	int at;
+	void *surface = (void *)send(self, "IOSurface");
+	size_t (*wide)(void *) = dlsym(RTLD_DEFAULT, "IOSurfaceGetWidth"), (*high)(void *) = dlsym(RTLD_DEFAULT, "IOSurfaceGetHeight"),
+	    (*row)(void *) = dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRow");
+	uint32_t (*format)(void *) = dlsym(RTLD_DEFAULT, "IOSurfaceGetPixelFormat");
+	void *(*base)(void *) = dlsym(RTLD_DEFAULT, "IOSurfaceGetBaseAddress");
+	int (*lock)(void *, uint32_t, uint32_t *) = dlsym(RTLD_DEFAULT, "IOSurfaceLock"), (*unlock)(void *, uint32_t, uint32_t *) =
+	    dlsym(RTLD_DEFAULT, "IOSurfaceUnlock");
+	Ivar i = class_getInstanceVariable(object_getClass(self), "_context");
+
+	if (i != NULL) {
+		context = object_getIvar(self, i);
+	}
+	at = snprintf(line, sizeof(line), "hakios: PosterBoard: a picture taken: %s, %d ms;", done ? "yes" : "NO",
+	    (int)((CFAbsoluteTimeGetCurrent() - from) * 1000));
+	layers = send(context, "layers");
+	if (layers != nil) {
+		const unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(layers, sel_registerName("count"));
+
+		at += snprintf(line + at, sizeof(line) - (size_t)at, " %lu layers:", n);
+		if (class_respondsToSelector(object_getClass(layers), sel_registerName("objectAtIndex:"))) {
+			for (unsigned long k = 0; k < n && k < 6; k++) {
+				id layer = ((id (*)(id, SEL, unsigned long))objc_msgSend)(layers, sel_registerName("objectAtIndex:"), k);
+
+				at += snprintf(line + at, sizeof(line) - (size_t)at, " %x",
+				    ((unsigned (*)(id, SEL))objc_msgSend)(layer, sel_registerName("contextID")));
+			}
+		}
+	}
+	if (surface != NULL && wide && high && row && format && base && lock && unlock) {
+		const size_t w = wide(surface), h = high(surface), bytes = row(surface);
+		const uint32_t f = format(surface);
+
+		lock(surface, 1, NULL);
+		at += snprintf(line + at, sizeof(line) - (size_t)at, "; %zux%zu %c%c%c%c:", w, h, f >> 24, f >> 16 & 255, f >> 8 & 255, f & 255);
+		for (int k = 1; k < 8 && base(surface) != NULL; k++) {
+			at += snprintf(line + at, sizeof(line) - (size_t)at, " %08x",
+			    *(const uint32_t *)((const char *)base(surface) + h * (size_t)k / 8 * bytes + w / 3 * 4));
+		}
+		unlock(surface, 1, NULL);
+	} else {
+		at += snprintf(line + at, sizeof(line) - (size_t)at, "; no surface");
+	}
+	snprintf(line + at, sizeof(line) - (size_t)at, "\n");
+	say(line);
+	return done;
+}
+
 __attribute__((constructor)) static void
 poster_init(void)
 {
+	if (boot_arg_given("poster_say=1")) {
+		Method m = class_getInstanceMethod(objc_getClass("_FBSSnapshot"), sel_registerName("capture"));
+
+		if (m != NULL) {
+			original_capture = (bool (*)(id, SEL))method_setImplementation(m, (IMP)capture_said);
+		}
+		say(m != NULL ? "hakios: PosterBoard: each picture is said (poster_say=1)\n" : "hakios: PosterBoard: no such capture\n");
+	}
 	if (software_metal()) {
 		watchdogs_off();
 		snapshot_timeouts_longer();
