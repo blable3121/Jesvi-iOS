@@ -442,7 +442,7 @@ nmd_on_refusal(const char *call, const char *reason)
 
 /* mali-metal's command buffers, as the frontend releases them: a failed one is a refusal of the process, a completed one
  * is counted in the armed marker (at 1, 10, 100, ...). */
-static void (*nmd_mm_release)(NmbCommandBuffer *);
+static void (*nmd_mm_release)(NmbCommandBuffer *), (*nmd_mm_release_later)(NmbCommandBuffer *);
 static uint64_t (*nmd_mm_status)(const NmbCommandBuffer *);
 static size_t (*nmd_mm_error)(const NmbCommandBuffer *, char *, size_t);
 static int (*nmd_mm_wait)(NmbCommandBuffer *, uint64_t);
@@ -477,10 +477,10 @@ nmd_failed_exit(void)
 }
 
 static void
-nmd_command_buffer_release(NmbCommandBuffer *cb)
+nmd_release(NmbCommandBuffer *cb, void (*release)(NmbCommandBuffer *))
 {
    uint64_t status = cb ? nmd_mm_status(cb) : 0;
-   if (status == 2 || status == 3) { /* committed, still running: mali-metal's release waits for it anyway (but on
+   if ((status == 2 || status == 3) && release == nmd_mm_release) { /* committed, still running: mali-metal's release waits for it anyway (but on
                                       * its queue's own threads, from a handler, it does not: P1; nor does this) */
       nmd_mm_wait(cb, UINT64_MAX);
       status = nmd_mm_status(cb);
@@ -543,8 +543,11 @@ nmd_command_buffer_release(NmbCommandBuffer *cb)
          pthread_mutex_unlock(&nmd_marker_lock);
       }
    }
-   nmd_mm_release(cb);
+   release(cb);
 }
+
+static void nmd_command_buffer_release(NmbCommandBuffer *cb) { nmd_release(cb, nmd_mm_release); }
+static void nmd_command_buffer_release_later(NmbCommandBuffer *cb) { nmd_release(cb, nmd_mm_release_later); }
 
 /* An app in the background is not armed: runningboardd suspends it there and may kill it at any time (memory, the
  * app switcher), which is no failure of mali-metal's, yet before 14 December it left the armed file, and the next launch
@@ -726,7 +729,9 @@ nmd_device_open(const char *loader, const char *cache)
    nmd_mm_status = t.command_buffer_status;
    nmd_mm_error = t.command_buffer_error;
    nmd_mm_wait = t.command_buffer_wait;
+   nmd_mm_release_later = t.command_buffer_release_later;
    t.command_buffer_release = nmd_command_buffer_release;
+   t.command_buffer_release_later = nmd_command_buffer_release_later;
    nmd = t;
    /* Metal's texture swizzle: beside the ABI, so a library from before it still loads (and swizzles nothing, as before) */
    nmd_texture_swizzle = (bool (*)(NmbTexture *, uint64_t))dlsym(h, "mm_texture_swizzle");

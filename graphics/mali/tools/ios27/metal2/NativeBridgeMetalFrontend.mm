@@ -1715,7 +1715,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  if(self){createdUs=nowUs();gCommandBuffersLive++;}
  return self;
 }
-- (void)dealloc {gCommandBuffersLive--;if(_lazyTextures.count)[NBTexture lazySurfacesDone:[_lazyTextures allObjects]];nmb_command_buffer_release(_handle);}
+- (void)dealloc {gCommandBuffersLive--;if(_lazyTextures.count)[NBTexture lazySurfacesDone:[_lazyTextures allObjects]];nmb_command_buffer_release_later(_handle);}
 - (id<MTLCommandQueue>)commandQueue {return (id<MTLCommandQueue>)_queue;}
 - (BOOL)retainedReferences {return YES;}
 // Protected content is not supported (the runtime's AppleOnlyCall::SetProtectionOptions takes Metal's default only): any other option fails

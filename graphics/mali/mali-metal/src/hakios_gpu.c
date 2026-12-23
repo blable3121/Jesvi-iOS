@@ -392,6 +392,7 @@ hakios_give_all(void *impl, const struct mm_give *gives, unsigned n, unsigned *g
    kern_return_t r = 0;
 
    _Static_assert(MM_GIVES <= HAKIOS_MALI_GIVES, "a call takes them");
+   const unsigned asked = n;
    if (n > MM_GIVES)
       n = MM_GIVES;
    if (!g->gpu.sync_by_caller)
@@ -454,7 +455,7 @@ hakios_give_all(void *impl, const struct mm_give *gives, unsigned n, unsigned *g
               (unsigned long long)asks[i].pass.after[HAKIOS_MALI_VERTEX], (unsigned long long)gives[i].frag_jc,
               (unsigned long long)asks[i].pass.after[HAKIOS_MALI_FRAGMENT], asks[i].count, i < taken ? 0 : (unsigned)r);
    pthread_mutex_unlock(&g->give_lock);
-   return taken == n;
+   return taken == asked;
 }
 
 static bool

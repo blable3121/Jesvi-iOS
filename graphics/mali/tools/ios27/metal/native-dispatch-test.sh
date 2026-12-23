@@ -116,6 +116,11 @@ mmd_command_buffer_release(NmbCommandBuffer *cb)
 {
    printf("RELEASED\n");
 }
+void
+mmd_command_buffer_release_later(NmbCommandBuffer *cb)
+{
+   printf("RELEASED\n");
+}
 uint64_t
 mmd_command_buffer_status(const NmbCommandBuffer *cb)
 {

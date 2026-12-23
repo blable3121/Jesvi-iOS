@@ -4846,17 +4846,22 @@ mo_cb_destroy(NmbCommandBuffer *cb)
 
 static void mo_wait_watched(NmbCommandBuffer *cb, int what);
 
-/* A command buffer still running is not freed under the GPU. It is marked, and the completion thread destroys it once its
- * completed handlers have returned. One that finished goes to that thread too (q->ended): its passes' buffers go back to
- * the cache one by one, a third of a millisecond of the window server's drawing thread at each picture, which released
- * the picture before. A release waits for nothing, then. */
-void
-mmd_command_buffer_release(NmbCommandBuffer *cb)
+/* A command buffer still running is not freed under the GPU. Released on a queue thread (a handler: its own, or
+ * another command buffer's), it is marked and the completion thread destroys it once its completed handlers have
+ * returned: that thread may be this one. From any other thread the release waits for it to finish, so what its handlers
+ * use may go when the release returns; that wait is watched (mo_wait_watched).
+ * WAIT false is for a caller whose handlers hold what they use: one still running is only marked, and one that finished
+ * goes to the completion thread too (q->ended): its passes' buffers go back to the cache one by one, a third of a
+ * millisecond of the window server's drawing thread at each picture, which released the picture before. */
+static void
+mo_cb_release(NmbCommandBuffer *cb, bool wait)
 {
    if (!cb)
       return;
    if (cb->committed) {
       NmbQueue *q = cb->queue;
+      if (wait && !mo_tls_queue)
+         mo_wait_watched(cb, MO_FINISHED);
       pthread_mutex_lock(&cb->lock);
       while (!cb->finished && (mm_queue_mutation & MM_QM_RELEASE_WAITS)) /* the twin: before P1's fix */
          pthread_cond_wait(&cb->done, &cb->lock);
@@ -4865,7 +4870,7 @@ mmd_command_buffer_release(NmbCommandBuffer *cb)
       pthread_mutex_unlock(&cb->lock);
       if (later)
          return;
-      if (mo_tls_queue != q) {
+      if (!wait && mo_tls_queue != q) {
          pthread_mutex_lock(&q->lock);
          const bool there = q->threads_started; /* (the command buffer holds the queue: they stay) */
          if (there) {
@@ -4879,6 +4884,18 @@ mmd_command_buffer_release(NmbCommandBuffer *cb)
       }
    }
    mo_cb_destroy(cb);
+}
+
+void
+mmd_command_buffer_release(NmbCommandBuffer *cb)
+{
+   mo_cb_release(cb, true);
+}
+
+void
+mmd_command_buffer_release_later(NmbCommandBuffer *cb)
+{
+   mo_cb_release(cb, false);
 }
 
 bool

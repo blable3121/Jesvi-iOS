@@ -214,6 +214,8 @@ NmbQueue *nmb_queue_new(NmbDevice *);
 void nmb_queue_release(NmbQueue *);
 NmbCommandBuffer *nmb_command_buffer_new(NmbQueue *);
 void nmb_command_buffer_release(NmbCommandBuffer *);
+// The same without a wait for its handlers to return: they hold what they use.
+void nmb_command_buffer_release_later(NmbCommandBuffer *);
 /* 1 storage dependency, 0 unrelated/already complete, -1 unknown (caller must wait).
  * Includes texture roots, buffer-backed textures, heaps and overlapping imported host ranges.
  * This frontend does not rebind/remap live backing ranges. */

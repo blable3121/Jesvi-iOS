@@ -540,6 +540,40 @@ case_queue_release(void)
    return qt_queues_gone() && !qt_bad ? 0 : 1;
 }
 
+/* release_later, by the thread that commits: before the commit, right after it, after a while, after the completed
+ * handler: it waits for nothing, everything goes (the sanitizer sees what stays), and with the queue released first the
+ * last of them ends the queue on its own thread. */
+static int
+case_release_later(void)
+{
+   struct qctx c;
+   if (!qt_open(&c))
+      return 1;
+   for (unsigned n = 0, committed = 0; n < 400; n++) {
+      const unsigned r = n * 2654435761u >> 16;
+      NmbCommandBuffer *cb = qt_cb(&c, c.q, 1 + r % 4, r % 11 == 0);
+      if (n == 399) /* the queue's own reference goes before the last command buffer's */
+         mmd_queue_release(c.q);
+      if (r % 13 == 0 && n != 399) {
+         mmd_command_buffer_release_later(cb);
+         continue;
+      }
+      if (!mmd_command_buffer_on_completed(cb, qt_counted, NULL) ||
+          !(r % 3 ? mmd_command_buffer_commit_here(cb) : mmd_command_buffer_commit(cb)))
+         return 1;
+      committed++;
+      if (r % 5 == 1)
+         qt_sleep_ms(1);
+      if (r % 5 == 2 || n == 399)
+         qt_wait_completed(committed);
+      mmd_command_buffer_release_later(cb);
+   }
+   qt_close_objects(&c);
+   const bool gone = qt_queues_gone();
+   mmd_device_release(c.dev);
+   return gone && !qt_bad ? 0 : 1;
+}
+
 /* The watchdog: long GPU work that makes progress does not fire it (120 ms a command buffer, 16 of them, 0.4 s bound,
  * the render thread waiting about 2 s in all). */
 static const struct mm_gpu_ops *wd_real;
@@ -635,7 +669,7 @@ mm_test_queue_child(int argc, char **argv)
       {"handler-commits", case_handler_commits},     {"handler-waits", case_handler_waits},
       {"two-producers", case_two_producers},         {"queue-release", case_queue_release},
       {"watchdog-progress", case_watchdog_progress}, {"watchdog-stays", case_watchdog_stays},
-      {"commit-here", case_commit_here},
+      {"commit-here", case_commit_here},             {"release-later", case_release_later},
    };
    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
       if (!strcmp(cases[i].name, name))
@@ -722,6 +756,8 @@ mm_test_queue(void)
    CHECK(r.status == 0, "queue case commit-here: exit %d in %.1f s:\n%s", r.status, r.seconds, r.out);
    qt_run("commit-here", MM_QM_COMMIT_THERE, "5", 60, false, &r);
    CHECK(r.status == 3, "queue case commit-here, its mutation twin: the submit thread's passes are seen: exit %d:\n%s", r.status, r.out);
+   qt_run("release-later", 0, "5", 60, false, &r);
+   CHECK(r.status == 0, "queue case release-later: exit %d in %.1f s:\n%s", r.status, r.seconds, r.out);
    /* the same cases with the watchdog at its default: it never fires on them */
    qt_run("two-producers", 0, "5", 60, false, &r);
    CHECK(r.status == 0 && !strstr(r.out, "watchdog"), "two producers under the default watchdog: exit %d:\n%s", r.status,
