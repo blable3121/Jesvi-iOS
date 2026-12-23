@@ -475,6 +475,7 @@ dcs_send(uint32_t raw)
 
 extern int hakios_exynos_panel_light(uint32_t number);  /* board/exynos_dpp.h */
 extern void hakios_exynos_panel_dark(bool dark);
+extern void hakios_touch_dark(bool dark);                /* board/sec_ts.c */
 
 static bool
 darkens(void)
@@ -567,6 +568,7 @@ apply_dark(void)
 		shade = 0;
 		darken();
 		if (profile.backend == BL_LINK) {
+			hakios_touch_dark(true);
 			hakios_exynos_panel_dark(true);
 		}
 		break;
@@ -606,6 +608,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 				shade = shade > step ? shade - step : 0;
 			} else {
 				if (dark && profile.backend == BL_LINK) {
+					hakios_touch_dark(false);
 					hakios_exynos_panel_dark(false);
 					dark = false;
 				}

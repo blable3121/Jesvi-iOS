@@ -187,6 +187,7 @@ power_off(bool spin)
 
 #define TOUCH_ADDRESS           0x48
 #define CMD_SENSE               0x10
+#define CMD_NO_SENSE            0x11            /* it looks for no finger any more, and rests */
 #define CMD_FIRMWARE_OK         0x21            /* bit 7: its firmware is whole */
 #define CMD_DEVICE_ID           0x22
 #define CMD_PANEL               0x23            /* the largest x and y, most significant byte first, and more */
@@ -451,6 +452,45 @@ bring_up(void)
 	return false;
 }
 
+/*
+ * The display off: the controller looks for fingers a hundred times a second whether anybody sees where to put them, and
+ * takes a good part of what the whole phone does then. It is told to stop, and to go on when there is a picture again.
+ * Boot-arg touch_rest=0: it goes on.
+ */
+static volatile bool dark;
+static bool resting;
+static TUNABLE(uint32_t, touch_rest, "touch_rest", 1);
+
+void
+hakios_touch_dark(bool is)
+{
+	dark = is && touch_rest != 0;
+	thread_wakeup((event_t)&wake);
+}
+
+/* (with the bus) */
+static void
+rest_as_told(void)
+{
+	const bool to = dark;
+
+	if (to == resting) {
+		return;
+	}
+	if (to) {
+		lift_all();
+		if (!command(CMD_NO_SENSE, NULL, 0)) {
+			return;
+		}
+	} else {
+		(void)command(CMD_FORGET_EVENTS, NULL, 0);
+		if (!sense()) {
+			return;
+		}
+	}
+	resting = to;
+}
+
 /* Until something is to be read, or it is time to look anyway. */
 static void
 wait_for_attention(bool attached)
@@ -459,6 +499,16 @@ wait_for_attention(bool attached)
 
 	for (unsigned i = 0; i < FINGERS; i++) {
 		touched |= finger[i].down;
+	}
+	if (resting) {
+		assert_wait_timeout((event_t)&wake, THREAD_UNINT, LOOK_ANYWAY_MS, NSEC_PER_MSEC);
+		if (!dark) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			return;
+		}
+		attention_again();
+		thread_block(THREAD_CONTINUE_NULL);
+		return;
 	}
 	if (!attached) {
 		sleep_ms(touched ? LOOK_TOUCHED_MS : LOOK_MS);
@@ -481,6 +531,7 @@ touch_loop(void)
 	while (begin()) {
 		uint64_t now = now_us();
 
+		rest_as_told();
 		if (!waiting() || read_events()) {
 			silent_since = 0;
 			forgot = false;

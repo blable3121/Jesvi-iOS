@@ -929,7 +929,13 @@ soft_quiesce(void)
 static int link_says = 1;               /* 1: told, 0: not now, -1: another panel */
 static volatile uint32_t link_number, link_calls;
 
-static bool panel_told_dark;
+static bool panel_told_dark, touch_told_dark;
+void
+hakios_touch_dark(bool dark)
+{
+	touch_told_dark = dark;
+}
+
 void
 hakios_exynos_panel_dark(bool dark)
 {
