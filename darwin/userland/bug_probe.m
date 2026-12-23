@@ -147,6 +147,41 @@ images(NSString *path, NSArray<NSString *> *names)
 	});
 }
 
+/* A picture of the gallery: its size, its first bytes, and how bright it is where. */
+static void
+looked_at(NSString *path, NSString *name, unsigned long long size)
+{
+	typedef void *(*source_of)(CFURLRef, CFDictionaryRef);
+	typedef CGImageRef (*picture_of)(void *, size_t, CFDictionaryRef);
+	void *library = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_NOW);
+	source_of from = (source_of)dlsym(library, "CGImageSourceCreateWithURL");
+	picture_of picture = (picture_of)dlsym(library, "CGImageSourceCreateImageAtIndex");
+	uint8_t pixels[4 * 4 * 4] = { 0 }, first[8] = { 0 };
+	FILE *file = fopen(path.fileSystemRepresentation, "rb");
+	char what[160] = "no picture";
+	void *source;
+	CGImageRef image;
+
+	if (file != NULL) {
+		(void)fread(first, 1, sizeof(first), file);
+		fclose(file);
+	}
+	if (from != NULL && picture != NULL && (source = from((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL)) != NULL &&
+	    (image = picture(source, 0, NULL)) != NULL) {
+		CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+		CGContextRef to = CGBitmapContextCreate(pixels, 4, 4, 8, 16, space, kCGImageAlphaPremultipliedLast);
+
+		CGContextDrawImage(to, CGRectMake(0, 0, 4, 4), image);
+		snprintf(what, sizeof(what), "%zux%zu, %zu bits; %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", CGImageGetWidth(image),
+		    CGImageGetHeight(image), CGImageGetBitsPerComponent(image), pixels[4], pixels[5], pixels[6], pixels[7], pixels[24], pixels[25],
+		    pixels[26], pixels[27], pixels[52], pixels[53], pixels[54], pixels[55]);
+	}
+	if (size != 0) {
+		printf("bug_probe: %7llu %.4s %s: %s\n", size, (const char *)first + (first[0] == 0 ? 4 : 0), what,
+		    [name substringFromIndex:name.length > 110 ? name.length - 110 : 0].UTF8String);
+	}
+}
+
 static void
 gallery(bool anew)
 {
@@ -164,8 +199,8 @@ gallery(bool anew)
 		files++;
 		bytes += size;
 		small += size < 8192;
-		if (said++ < 12 || [name hasSuffix:@"index.json"]) {
-			printf("bug_probe: %8llu %s\n", size, name.UTF8String);
+		if (said++ < 200) {
+			looked_at([@(at) stringByAppendingPathComponent:name], name, size);
 		}
 		if (anew && [name hasSuffix:@"gallery-index.json"]) {
 			NSString *from = [@(at) stringByAppendingPathComponent:name], *to = [from stringByAppendingString:@".old"];
