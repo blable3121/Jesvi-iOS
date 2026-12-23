@@ -14,7 +14,8 @@
  * (xnuloader/loader.c, hc_take_back), and neither reads nor writes for the kernel or for its log
  * while another list is in. While this kernel's list is in, it asks the loader for nothing.
  *
- * Nothing else of the controller is changed: no reset, no link startup, no UIC command, no
+ * Nothing else of the controller is changed: no reset, no link startup, no UIC command (but the
+ * two that put the link to sleep and wake it, on an Exynos: hc_link_sleep), no
  * interrupt aggregation, clock or power setting; the task management list is not touched; IS
  * and UTRLCNR are only read (but for an Exynos, hc_retire). On a board whose interrupt is known
  * here, IE has "a transfer request is done" while this kernel's list is in, and UEFI's value
@@ -53,6 +54,7 @@
 #include <kern/locks.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <os/atomic_private.h>
 #include <libkern/libkern.h>
 #include <stdarg.h>
@@ -103,11 +105,23 @@ extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler
 #define UFSHC_UTMRLDBR      0x78
 #define UFSHC_UTMRLRSR      0x80
 
+#define UFSHC_UICCMD        0x90
+#define UFSHC_UCMDARG1      0x94
+#define UFSHC_UCMDARG2      0x98
+#define UFSHC_UCMDARG3      0x9c
+
 #define CAP_NUTRS(c)        (((c) & 0x1f) + 1)
 #define CAP_64AS            (1u << 24)
 #define HCS_DP              (1u << 0)
 #define HCS_UTRLRDY         (1u << 1)
+#define HCS_UCRDY           (1u << 3)
+#define HCS_UPMCRS(h)       ((h) >> 8 & 7)      /* how the last change of the link's power went: 1 is well */
 #define IS_UTRCS            (1u << 0)           /* a transfer request is done */
+#define IS_UHXS             (1u << 5)           /* the link is awake */
+#define IS_UHES             (1u << 6)           /* the link sleeps */
+#define IS_UCCS             (1u << 10)
+#define UIC_HIBER_ENTER     0x17
+#define UIC_HIBER_EXIT      0x18
 #define IS_FATAL            ((1u << 2) | (1u << 11) | (1u << 12) | (1u << 16) | (1u << 17))  /* UE, DFES, UTPES, HCFES, SBFES */
 
 /* the request descriptor's first word: command type, data direction */
@@ -663,6 +677,188 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 	return 0;
 }
 
+/*
+ * The link's sleep (Exynos 990).  Left awake it runs at full speed with nothing to say, and that costs a third of a
+ * watt here and more in the storage chip.  So after ufs_rest= milliseconds (12, as Samsung has it; 0: never) without a
+ * request, both ends are told to hibernate (UniPro's HIBERN8), and the host's analogue half is turned down; the next
+ * doorbell wakes them first.  All of it under hc_lock, but at the end of a run, when nobody else runs.
+ */
+#define PMA_990             0x13104000u
+#define PMA_SIZE            0x3000
+#define PMA_LANE            0x800
+#define LANES               2
+static vm_offset_t hc_pma;
+static uint32_t hc_rest_ms, hc_rest_phy = 1;
+static bool hc_link_asleep, hc_rest_armed;
+static uint64_t hc_last_use, hc_rests, hc_wake_us, hc_wake_most_us;
+static thread_call_t hc_rest_call;
+
+struct pma_word { uint16_t at, value; bool lanes; };
+static const struct pma_word pma_down[] = {
+	{ 0x988, 0x08, true }, { 0x994, 0x0a, true }, { 0x004, 0x08, false }, { 0x000, 0x86, false }, { 0x020, 0x60, false },
+	{ 0x888, 0x08, true }, { 0x918, 0x01, true },
+}, pma_up[] = {
+	{ 0x000, 0xc6, false }, { 0x004, 0x0c, false }, { 0x988, 0x00, true }, { 0x994, 0x00, true }, { 0x020, 0xe0, false },
+	{ 0x918, 0x03, true }, { 0x888, 0x18, true },
+};
+
+static void
+hc_pma_set(const struct pma_word *w, unsigned count)
+{
+	for (unsigned i = 0; i < count; i++) {
+		for (unsigned lane = 0; lane < (w[i].lanes ? LANES : 1); lane++) {
+			wr(hc_pma + w[i].at + lane * PMA_LANE, w[i].value);
+		}
+	}
+	hakios_barrier();
+}
+
+/* The clock of what comes in, found again on every lane. */
+static bool
+hc_pma_locked(void)
+{
+	for (unsigned lane = 0; lane < LANES; lane++) {
+		unsigned tries = 0;
+
+		for (;; tries++) {
+			delay(10);
+			if (rd(hc_pma + 0xce4 + lane * PMA_LANE) & 0x08) {
+				break;
+			}
+			if (tries == 400) {
+				return false;
+			}
+			if (tries % 4 == 3) {
+				wr(hc_pma + 0x888 + lane * PMA_LANE, 0x10);
+				wr(hc_pma + 0x888 + lane * PMA_LANE, 0x18);
+			}
+		}
+	}
+	return true;
+}
+
+/* One of the two commands, and what the controller says of it: 0, or the reason it gives. */
+static uint32_t
+hc_link_command(uint32_t command, uint32_t done)
+{
+	uint64_t t = mach_absolute_time();
+	uint32_t is;
+
+	while ((hc_read(UFSHC_HCS) & HCS_UCRDY) == 0) {
+		if (hc_us_since(t) > 5000) {
+			return 0x100;
+		}
+	}
+	hc_write(UFSHC_IS, IS_UHXS | IS_UHES | IS_UCCS);
+	hc_write(UFSHC_UCMDARG1, 0);
+	hc_write(UFSHC_UCMDARG2, 0);
+	hc_write(UFSHC_UCMDARG3, 0);
+	hc_write(UFSHC_UICCMD, command);
+	for (t = mach_absolute_time(); ((is = hc_read(UFSHC_IS)) & done) == 0;) {
+		if (hc_us_since(t) > 100000) {
+			return 0x200 | (is & IS_UCCS ? 1 : 0);
+		}
+		delay(2);
+	}
+	hc_write(UFSHC_IS, IS_UHXS | IS_UHES | IS_UCCS);
+	return HCS_UPMCRS(hc_read(UFSHC_HCS)) == 1 ? 0 : 0x300 | HCS_UPMCRS(hc_read(UFSHC_HCS));
+}
+
+static void
+hc_link_sleep(void)
+{
+	const uint32_t why = hc_link_command(UIC_HIBER_ENTER, IS_UHES);
+
+	hc_link_asleep = true;                  /* (after a failure too: only a waking brings it back) */
+	if (why != 0) {
+		hc_rest_ms = 0;
+		hc_say("ufs: native: the link does not go to sleep (%x): left awake from now on\n", why);
+		return;
+	}
+	if (hc_rest_phy != 0) {
+		hc_pma_set(pma_down, sizeof(pma_down) / sizeof(pma_down[0]));
+	}
+	if (++hc_rests == 1 || hc_rests == 10 || hc_rests == 100 || hc_rests % 1000 == 0) {
+		hc_say_late("ufs: native: the link sleeps for the %llu. time; awake again in %llu us, %llu at most\n", hc_rests,
+		    hc_wake_us / hc_rests, hc_wake_most_us);
+	}
+}
+
+static void
+hc_link_wake(void)
+{
+	const uint64_t t = mach_absolute_time();
+	uint32_t why = 0;
+	bool locked = true;
+
+	if (!hc_link_asleep) {
+		return;
+	}
+	for (unsigned tries = 0; tries < 3; tries++) {
+		if (hc_rest_phy != 0) {
+			hc_pma_set(pma_up, sizeof(pma_up) / sizeof(pma_up[0]));
+			locked = hc_pma_locked();
+		}
+		if ((why = hc_link_command(UIC_HIBER_EXIT, IS_UHXS)) == 0) {
+			break;
+		}
+	}
+	hc_link_asleep = false;
+	if (why != 0 || !locked) {
+		hc_rest_ms = 0;
+		hc_say_late("ufs: native: the link wakes badly (%x, %s): it sleeps no more\n", why, locked ? "locked" : "not locked");
+	}
+	hc_wake_us += hc_us_since(t);
+	if (hc_us_since(t) > hc_wake_most_us) {
+		hc_wake_most_us = hc_us_since(t);
+	}
+}
+
+static void
+hc_rest_in(uint64_t us)
+{
+	uint64_t when;
+
+	hc_rest_armed = true;
+	nanoseconds_to_absolutetime(us * NSEC_PER_USEC, &when);
+	thread_call_enter_delayed(hc_rest_call, mach_absolute_time() + when);
+}
+
+/* (one timer for many requests: it finds the last one's time, and waits for the rest of it) */
+static void
+hc_rest_tick(thread_call_param_t a __unused, thread_call_param_t b __unused)
+{
+	uint64_t idle;
+
+	lck_mtx_lock(&hc_lock);
+	hc_rest_armed = false;
+	if (hc_in && !hc_closed && !hc_dead && !hc_link_asleep && hc_in_flight == 0 && hc_rest_ms != 0) {
+		idle = hc_us_since(hc_last_use);
+		if (idle + 500 < (uint64_t)hc_rest_ms * 1000) {
+			hc_rest_in((uint64_t)hc_rest_ms * 1000 - idle);
+		} else if (hc_read(UFSHC_UTRLDBR) == 0 && hc_read(UFSHC_UTMRLDBR) == 0) {
+			hc_link_sleep();
+		}
+	}
+	lck_mtx_unlock(&hc_lock);
+}
+
+static void
+hc_rest_start(void)
+{
+	uint32_t ms = 12;
+
+	if (!hc_exynos || hc_pma != 0 || UFSHC_PHYS != 0x13100000) {
+		return;
+	}
+	(void)PE_parse_boot_argn("ufs_rest", &ms, sizeof(ms));
+	(void)PE_parse_boot_argn("ufs_rest_phy", &hc_rest_phy, sizeof(hc_rest_phy));
+	if (ms != 0 && (hc_rest_call = thread_call_allocate_with_options(hc_rest_tick, NULL, THREAD_CALL_PRIORITY_KERNEL, 0)) != NULL &&
+	    (hc_pma = ml_io_map(PMA_990, PMA_SIZE)) != 0) {
+		hc_rest_ms = ms;
+	}
+}
+
 /* The doorbell: only while this kernel's list is the one in, running, and the loader not taking it back */
 static int
 hc_ring(struct hc_slot *s)
@@ -672,6 +868,8 @@ hc_ring(struct hc_slot *s)
 	bool ok;
 
 	lck_mtx_lock(&hc_lock);
+	hc_link_wake();
+	hc_last_use = mach_absolute_time();
 	istate = ml_set_interrupts_enabled(FALSE);
 	ok = hc_in && (hc_proven || s->number == SLOT_PROOF) && !hc_closed && !hc_dead && *hc_loader.take_back == 0 &&
 	    hc_read(UFSHC_UTRLBA) == hc_list_lo && hc_read(UFSHC_UTRLBAU) == hc_list_hi &&
@@ -1031,6 +1229,10 @@ hc_give(struct hc_slot *s)
 		hc_free |= bit;
 	}
 	hc_in_flight--;
+	hc_last_use = mach_absolute_time();
+	if (hc_in_flight == 0 && hc_rest_ms != 0 && !hc_rest_armed && !hc_link_asleep) {
+		hc_rest_in((uint64_t)hc_rest_ms * 1000);
+	}
 	if (hc_free == 0 && hc_in_flight == 0) {
 		hc_dead = true;                 /* (every slot retired: nothing left to read with) */
 	}
@@ -1463,6 +1665,7 @@ hc_put_back(struct hc_put_back_result *r)
 	uint64_t t;
 
 	bzero(r, sizeof(*r));
+	hc_link_wake();                         /* (UEFI's driver knows nothing of a link that sleeps) */
 	if (hc_irq) {
 		hc_write(UFSHC_IE, hc_ie_in);
 	}
@@ -1943,6 +2146,7 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	}
 	hc_nslots = slots;
 	hc_free = (uint32_t)(((1ULL << (slots + 1)) - 1) & ~1ULL);       /* slots 1..n */
+	hc_rest_start();
 	hc_usable = true;
 	hc_say("ufs: native: usable: a list of %u slots at %llx (the loader's), reads in %u of them, %u KB each (the logical units reads may go to are set by board/ufs.c)%s\n",
 	    SLOTS, loader->area_pa, slots, hc_slot_buffer >> 10, hc_leave ? "; ufs_native_leave=1: the list is left in "
