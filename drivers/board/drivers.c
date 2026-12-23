@@ -32,6 +32,7 @@ extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
 extern void hakios_exynos_sound_init(void);
 extern void hakios_exynos_mic_init(void);
+extern void hakios_exynos_bt_init(void);
 extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
 extern void hakios_sec_ts_init(void);           /* bsd/dev/board/sec_ts.c */
@@ -201,6 +202,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_BT_WCN6750) {
 		hakios_bt_wcn6750_init();  /* boot-arg bt=N: a WCN6750 wired as redwood's, for bluetoothd */
+	}
+	if (CONFIG_BT_EXYNOS990 && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
+		hakios_exynos_bt_init();  /* boot-arg bt=1: an Exynos phone's BCM4375 */
 	}
 
 	/* storage that is not the phone's own */

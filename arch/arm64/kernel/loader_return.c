@@ -67,6 +67,7 @@ extern void hakios_bcm4775_quiesce(void);
 extern void hakios_max77705_quiesce(void);
 extern void hakios_exynos_sound_quiesce(void);
 extern void hakios_exynos_mic_quiesce(void);
+extern void hakios_exynos_bt_quiesce(void);
 extern void hakios_exynos_clock_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_usb_quiesce(void);
@@ -683,6 +684,7 @@ loader_return(void)
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
 	hakios_exynos_clock_quiesce();
 	hakios_max77705_quiesce();
+	hakios_exynos_bt_quiesce();
 	hakios_exynos_mic_quiesce();
 	hakios_exynos_sound_quiesce(); /* ... its speakers' amplifiers in their reset, the sound block's DMAs off */
 	hakios_sec_ts_quiesce();       /* ... and Samsung's, on an Exynos phone */

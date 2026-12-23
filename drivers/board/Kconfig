@@ -381,6 +381,13 @@ config SOUND_EXYNOS990
 	  The SoC's sound block without its firmware, two CS35L41 amplifiers, the main microphone (board/exynos_sound.c,
 	  board/exynos_mic.c, sound=1).
 
+config BT_EXYNOS990
+	bool "Bluetooth of an Exynos 990 Galaxy"
+	default y
+	help
+	  The BCM4375's Bluetooth half on its UART, given the phone's patch and handed to bluetoothd (board/exynos_bt.c,
+	  board/bt_host.c, bt=1).
+
 config VIRTIO_SOUND
 	bool "QEMU's sound device"
 	default y
