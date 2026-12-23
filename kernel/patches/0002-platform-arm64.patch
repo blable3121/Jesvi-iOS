@@ -573,7 +573,7 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  		platform_cache_idle_enter();
  #endif
  
-@@ -615,7 +624,15 @@ cpu_idle(void)
+@@ -615,7 +624,14 @@ cpu_idle(void)
  #if HAS_RETENTION_STATE
  		arm64_retention_wfi();
  #else
@@ -581,11 +581,10 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  		__builtin_arm_wfi();
 +		__builtin_arm_isb(ISB_SY);
 +		const uint64_t hakios_waited = __builtin_arm_rsr64("CNTVCT_EL0") - hakios_from;
-+		if (cpu_data_ptr->cpu_id < 8) {
-+			hakios_waits_of[cpu_data_ptr->cpu_id].waits++;
-+			hakios_waits_of[cpu_data_ptr->cpu_id].shorts += hakios_waited < 520;
-+			hakios_waits_of[cpu_data_ptr->cpu_id].ticks += hakios_waited;
-+		}
++		const unsigned hakios_core = (unsigned)processor->cpu_id & 7u;
++		hakios_waits_of[hakios_core].waits++;
++		hakios_waits_of[hakios_core].shorts += hakios_waited < 520;
++		hakios_waits_of[hakios_core].ticks += hakios_waited;
  #endif
  
  #if defined(APPLETYPHOON)
