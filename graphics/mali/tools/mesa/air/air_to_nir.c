@@ -2320,10 +2320,23 @@ fcp_pred(struct air_ctx *c, const struct air_block *blk, unsigned depth)
       if (!cur->num_insts)
          return NULL;
       const struct air_inst *t = cur->insts[cur->num_insts - 1];
-      if (t->op != AIR_OP_BR || !t->num_targets)
+      if ((t->op != AIR_OP_BR && t->op != AIR_OP_SWITCH) || !t->num_targets)
          return NULL;
       const struct air_block *next = t->targets[0];
-      if (t->num_targets == 2) {
+      if (t->op == AIR_OP_SWITCH) {
+         /* target 0 is where no case holds; case k is operand k and target k */
+         struct fcp_val k, w;
+         if (!fcp_eval(c, t->operands[0], &k, depth + 1) || k.n != 1)
+            return NULL;
+         for (unsigned i = 1; i < t->num_targets && i < t->num_operands; i++) {
+            if (!fcp_eval(c, t->operands[i], &w, depth + 1) || w.n != 1)
+               return NULL;
+            if (w.e[0] == k.e[0]) {
+               next = t->targets[i];
+               break;
+            }
+         }
+      } else if (t->num_targets == 2) {
          struct fcp_val k;
          if (!fcp_eval(c, t->operands[0], &k, depth + 1) || k.n != 1)
             return NULL;
@@ -2455,9 +2468,13 @@ fcp_eval(struct air_ctx *c, const struct air_value *v, struct fcp_val *out, unsi
       if (!callee || callee->kind != AIR_VALUE_FUNCTION || !callee->name || in->num_operands != 2)
          return false;
       if (!strcmp(callee->name, "air.is_function_constant_defined")) {
-         const int64_t index = in->operands[1] && in->operands[1]->kind == AIR_VALUE_GLOBAL
-                                  ? fcp_index_of(c, in->operands[1])
-                                  : -1;
+         /* the constant's global, or, where pointers have types (VideoToolbox's modules), a cast of it to i8 * */
+         const struct air_value *g = in->operands[1];
+         while (g && g->kind == AIR_VALUE_CONSTANT) {
+            const struct air_constant *k = (const struct air_constant *)g;
+            g = k->ckind == AIR_CONST_EXPR && k->expr_op == AIR_OP_CAST && k->num_operands ? k->operands[0] : NULL;
+         }
+         const int64_t index = g && g->kind == AIR_VALUE_GLOBAL ? fcp_index_of(c, g) : -1;
          if (index < 0)
             return false;
          out->n = 1;
@@ -2511,6 +2528,41 @@ fc_condition(struct air_ctx *c, const struct air_md *node, const struct air_md *
          copy->ops[j++] = node->ops[i];
    *rest = copy;
    return val.e[0] & 1;
+}
+
+/* A texture's or sampler's slot, `[[texture(n)]]`. n is a number, or an expression of function constants: AIR then has
+ * a global in the number's place (`!"air.location_index", ptr @__metal_implicit_attr_int_expr_81`), which the module's
+ * air.static_init stores as it does the predicates. VideoToolbox's kernels have all their textures so
+ * (VTMTSComputeFunction: 24 of them): read as slot 0 every one, the kernel wrote its result over the picture it read,
+ * and the picture asked for stayed as it was. *said is whether the slot is known: one that is not matters only to an
+ * argument that is there. */
+static bool
+location_index(struct air_ctx *c, const struct air_md *node, bool present, uint64_t *index, bool *said)
+{
+   const int i = md_key(node, "air.location_index");
+   const struct air_md *v = i >= 0 && (unsigned)i + 1 < node->num_ops ? node->ops[i + 1] : NULL;
+   const struct air_value *g = v && v->kind == AIR_MD_VALUE ? v->value : NULL;
+   struct fcp_val val;
+
+   *said = true;
+   if (!g || g->kind != AIR_VALUE_GLOBAL) {
+      *index = 0;
+      md_key_int(node, "air.location_index", index);
+      return true;
+   }
+   *index = 0;
+   *said = false;
+   if (!present)
+      return true;
+   if (!fcp_global(c, g, &val, 0) || val.n != 1)
+      return air_error(c, "interface: a texture's or sampler's slot is %s, which this cannot evaluate",
+                       g->name ? g->name : "(no name)");
+   const int32_t slot = (int32_t)val.e[0];
+   if (slot < 0 || slot > 127)
+      return air_error(c, "interface: a texture's or sampler's slot, %s, is %d", g->name ? g->name : "(no name)", slot);
+   *index = (uint32_t)slot;
+   *said = true;
+   return true;
 }
 
 static bool
@@ -2593,7 +2645,9 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
 
    if (md_key(node, "air.texture") >= 0) {
       uint64_t index = 0;
-      md_key_int(node, "air.location_index", &index);
+      bool said;
+      if (!location_index(c, node, present, &index, &said))
+         return false;
       bool sample = md_key(node, "air.sample") >= 0;
       bool read = md_key(node, "air.read") >= 0;
       bool write = md_key(node, "air.write") >= 0 || md_key(node, "air.read_write") >= 0;
@@ -2605,17 +2659,21 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          .binding = index,
          .is_image = write,
       };
-      add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
-                   sample || read, write, param, node);
+      if (said)
+         add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
+                      sample || read, write, param, node);
       c->params[param] = air_val_ptr(c, p);
       return true;
    }
 
    if (md_key(node, "air.sampler") >= 0) {
       uint64_t index = 0;
-      md_key_int(node, "air.location_index", &index);
+      bool said;
+      if (!location_index(c, node, present, &index, &said))
+         return false;
       struct air_ptr p = { .class = AIR_PTR_SAMPLER, .binding = index };
-      add_resource(c, AIR_RESOURCE_SAMPLER, index, 0, true, false, param, node);
+      if (said)
+         add_resource(c, AIR_RESOURCE_SAMPLER, index, 0, true, false, param, node);
       c->params[param] = air_val_ptr(c, p);
       return true;
    }

@@ -125,7 +125,7 @@ read_file(const char *path, size_t *size)
 
 /* ---- the journal's R line ------------------------------------------------------------------------------------- */
 
-#define MAX_CONSTANTS 64
+#define MAX_CONSTANTS 512
 
 struct fn_spec {
    char name[160];

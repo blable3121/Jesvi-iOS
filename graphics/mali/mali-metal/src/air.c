@@ -1625,6 +1625,24 @@ mm_lower_tex_queries(nir_shader *nir, const char *entry, int *table, uint32_t *t
    return true;
 }
 
+/* Texture slots that are expressions of function constants (air_to_nir.c, location_index) were all read as slot 0
+ * once, and the kernels kept from then are wrong: a kernel of a module with such expressions gets a key of its own.
+ * Every other key stays what it was: the image brings a pack of binaries made beforehand. */
+static void
+mm_key_slots(struct mesa_blake3 *b, const void *bitcode, size_t size)
+{
+   static const char name[] = "implicit_attr_int_expr";
+   const char *at = bitcode, *end = at + size;
+
+   while ((size_t)(end - at) >= sizeof(name) - 1 && (at = memchr(at, name[0], (size_t)(end - at) - (sizeof(name) - 2)))) {
+      if (!memcmp(at, name, sizeof(name) - 1)) {
+         _mesa_blake3_update(b, "slots", 5);
+         return;
+      }
+      at++;
+   }
+}
+
 bool
 mm_compile_air(struct mm_device *dev, const struct mm_air_function *fn, const struct mm_air_function *vs_fn,
                const struct pan_varying_layout *vs_layout, struct pan_varying_layout *vs_layout_out,
@@ -2018,6 +2036,7 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
    _mesa_blake3_update(&b, &stage, sizeof(stage));
    _mesa_blake3_update(&b, fn->entry, strlen(fn->entry) + 1);
    _mesa_blake3_update(&b, fn->bitcode, fn->size);
+   mm_key_slots(&b, fn->bitcode, fn->size);
    if (fn->specialized) {
       _mesa_blake3_update(&b, "specialized", 11);
       _mesa_blake3_update(&b, fn->fc_hash, sizeof(fn->fc_hash));
