@@ -681,7 +681,8 @@ limit_by_heat(uint32_t chip, int battery)
  * 18 ns, for they have that much cache, and the middle ones 50 to 110. (Opening an application is code and data not
  * touched for a while: SpringBoard's main thread waited for them half of its time, on a middle core -- the first with
  * nothing to do, by number.) Said to the scheduler as Apple's performance controller says it: the cores it looks at
- * first, and those a thread leaves when another has nothing to do. Boot-arg big_first=0: by number.
+ * first, and those a thread leaves when another has nothing to do; the threads nobody waits for at the screen go the
+ * other way about (sched_prim.c, sched_cores_of_two_kinds). Boot-arg big_first=0: by number; 2: all to the big ones.
  */
 static void
 prefer_big(const ml_topology_info_t *topology)
@@ -695,6 +696,7 @@ prefer_big(const ml_topology_info_t *topology)
 
 		if (cluster == topology->cpus[__builtin_ctz(middle)].cluster_id) {
 			sched_perfcontrol_edge_cpu_rotation_bitmasks_set((uint32_t)cluster_id_to_pset_id[cluster], big, middle);
+			sched_cores_of_two_kinds = on != 2;
 			hakios_say("clocks: work goes to the big cores first (%x, then %x)\n", big, middle);
 		}
 	}
