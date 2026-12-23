@@ -1117,7 +1117,7 @@ hk_crash_report(const char *name, int pid, int sig)
 	    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2),
 	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16));
 	loader_log_line(line);
-	if (sig == SIGILL) {    /* which instruction, with the three before it: code made as the program runs is in no file */
+	if (sig == 4 /* SIGILL */) {    /* which instruction, with the three before it: code made as the program runs is in no file */
 		uint32_t code[8] = { 0 };
 		const uint64_t from = (HK_USER_ADDR(get_saved_state_pc(ss)) & ~3ull) - 12;
 		const int error = copyin((user_addr_t)from, code, sizeof(code));
