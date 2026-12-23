@@ -66,6 +66,8 @@
 #define KEEP_FRAMES             960u            /* 20 ms: how far behind the microphone a reader is kept */
 #define MOST_FRAMES             4800u           /* 100 ms: more than this waiting, and the oldest is skipped */
 #define TRIES                   3
+#define SETTLES_FRAMES          4800u           /* 100 ms: the microphone's own knock as it comes to life, as loud as can be */
+#define RISES_FRAMES            2400u           /* 50 ms: and from silence up to what it hears */
 
 static vm_offset_t abox, sound_clocks, apm, apm_pll, apm_system, bus1, vts, system_vts, slink, buffer;
 static uint32_t buffer_physical;
@@ -295,7 +297,7 @@ static bool
 listen(void)
 {
 	const vm_offset_t dma = abox + LINK_DMA;
-	uint32_t last, heard = 0, loudest = 0, seconds = 0;
+	uint32_t last, heard = 0, loudest = 0, seconds = 0, young = 0;
 	uint64_t moved = now_us(), sum = 0, total = 0;
 	bool ok = true;
 
@@ -309,7 +311,13 @@ listen(void)
 		uint32_t in = ring_in;
 
 		for (; last != at; last = (last + 1) % DMA_FRAMES) {
-			const int16_t sample = (int16_t)(((volatile uint32_t *)buffer)[last * CHANNELS] >> 8);
+			int16_t sample = (int16_t)(((volatile uint32_t *)buffer)[last * CHANNELS] >> 8);
+
+			if (young < SETTLES_FRAMES + RISES_FRAMES) {
+				sample = young < SETTLES_FRAMES ? 0 :
+				    (int16_t)((int32_t)sample * (int32_t)(young - SETTLES_FRAMES) / (int32_t)RISES_FRAMES);
+				young++;
+			}
 			const uint32_t level = (uint32_t)(sample < 0 ? -(int32_t)sample : sample);
 
 			ring[in++ % RING_FRAMES] = sample;

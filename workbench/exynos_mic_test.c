@@ -113,11 +113,14 @@ void hakios_exynos_gpp4(unsigned pin, bool high) { CHECK(pin == 1, "%u", pin); s
 bool hakios_exynos_abox(vm_offset_t *r, vm_offset_t *c) { *r = BLOCK; *c = SOUND; return true; }
 vm_offset_t hakios_exynos_abox_memory(uint32_t at, uint32_t size, uint32_t *p) { CHECK(size == sizeof(memory), "%x", size); *p = 0xd8000000 + at; return (vm_offset_t)memory; }
 
-/* a program reads for MS, ten milliseconds at a time; how many frames came, all of them one after the other */
+/*
+ * a program reads for MS, ten milliseconds at a time; how many frames came: silence while the microphone comes to life, a
+ * rise, and from there on all of them one after the other
+ */
 static uint32_t
 darwin_records(uint32_t ms)
 {
-	uint32_t came = 0, breaks = 0;
+	uint32_t came = 0, breaks = 0, knocks = 0;
 	int16_t piece[512], last = 0;
 
 	for (const uint64_t began = now_us(); now_us() - began < ms * 1000ull; usleep(10000)) {
@@ -125,11 +128,12 @@ darwin_records(uint32_t ms)
 
 		CHECK(fake_dev_pread("hakios-mic", piece, sizeof(piece), 0, &done) == 0, "a read");
 		for (size_t i = 0; i < done / 2; i++, came++) {
-			breaks += came != 0 && piece[i] != (int16_t)(last == 9999 ? -10000 : last + 1);
+			knocks += came < SETTLES_FRAMES && piece[i] != 0;
+			breaks += came > SETTLES_FRAMES + RISES_FRAMES && piece[i] != (int16_t)(last == 9999 ? -10000 : last + 1);
 			last = piece[i];
 		}
 	}
-	CHECK(breaks == 0, "%u breaks", breaks);
+	CHECK(breaks == 0 && knocks == 0, "%u breaks, %u frames of its start", breaks, knocks);
 	return came;
 }
 
