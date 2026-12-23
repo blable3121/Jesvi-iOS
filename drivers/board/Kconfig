@@ -130,6 +130,12 @@ config MAX77705
 	help
 	  The fuel gauge and the charger of Maxim's MAX77705, read over I2C (board/max77705.c).
 
+config S2MPB02
+	bool "The flashlight of an Exynos 990 Galaxy"
+	default y
+	help
+	  The lamp beside the cameras, lit by Samsung's S2MPB02 (board/s2mpb02.c, torch=3).
+
 config EXYNOS_KEYS
 	bool "The power and volume keys of an Exynos 990"
 	default y

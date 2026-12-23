@@ -1103,13 +1103,19 @@ supply_on(void)
 static bool
 power_on(void)
 {
+	bool turn;
+
 	if (!supply_on()) {
 		return false;
 	}
 	spi_on(&bus);
+	turn = exynos_bank_take(200000);        /* (the bank's pins 2 and 3 are s2mpb02.c's) */
 	for (unsigned i = 0; i < 4; i++) {
 		exynos_pin_set_field(SPI_PIN(i), BANK_PULL, 0);
 		exynos_pin_function(SPI_PIN(i), SPI_FUNCTION);
+	}
+	if (turn) {
+		exynos_bank_release();
 	}
 	exynos_pin_set_field(MCU_RESP, BANK_PULL, 0);
 	exynos_pin_function(MCU_RESP, PIN_INPUT);

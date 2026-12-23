@@ -30,6 +30,7 @@ extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
+extern void hakios_s2mpb02_init(void);
 extern void hakios_exynos_sound_init(void);
 extern void hakios_exynos_mic_init(void);
 extern void hakios_headphones_init(void);
@@ -133,6 +134,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_MAX77705) {
 		hakios_max77705_init();  /* an Exynos Galaxy's battery (fuel=0: not looked at) */
+	}
+	if (CONFIG_S2MPB02) {
+		hakios_s2mpb02_init();  /* boot-arg torch=N: its flashlight */
 	}
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		hakios_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */

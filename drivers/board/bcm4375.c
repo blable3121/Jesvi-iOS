@@ -234,6 +234,7 @@ static bool running, gone, console_wanted;        /* the firmware runs; the chip
 static const char *doing = "";                    /* at what, for the log */
 static uint32_t console_read;
 static bool runner;                             /* bcm_runs() does */
+static bool settled;                            /* it has answered once, or will not */
 
 /* ---- the chip's bus ---- */
 
@@ -1510,6 +1511,29 @@ trial(unsigned rounds)
 	}
 }
 
+/*
+ * The chip's Bluetooth half is given its patch only once the Wi-Fi half has answered, or will not: in each of the 4 starts of
+ * 18 in which the patch went in among the first messages here, the chip fell silent. (exynos_bt.c)
+ */
+bool
+hakios_bcm4375_settled(void)
+{
+	return __atomic_load_n(&settled, __ATOMIC_ACQUIRE);
+}
+
+static void
+settle(void)
+{
+	__atomic_store_n(&settled, true, __ATOMIC_RELEASE);
+}
+
+static void
+start_ends(void)
+{
+	settle();
+	thread_terminate(current_thread());
+}
+
 static void
 start_runs(__unused void *parameter, __unused wait_result_t result)
 {
@@ -1518,14 +1542,14 @@ start_runs(__unused void *parameter, __unused wait_result_t result)
 
 	exynos_pcie_survey();
 	if (stage < 2 || !exynos_pins_map()) {
-		thread_terminate(current_thread());
+		start_ends();
 	}
 	hakios_say("bcm4375: its power was %s\n", exynos_pin_level(PIN_WLAN_POWER) ? "on" : "off");
 	(void)PE_parse_boot_argn("bcm_way", &way, sizeof(way));
 	if (PE_parse_boot_argn("bcm_trial", &rounds, sizeof(rounds)) && rounds > 0) {
 		stage = 4;
 		trial((unsigned)rounds);
-		thread_terminate(current_thread());
+		start_ends();
 	}
 	for (;;) {
 		for (unsigned i = 0; i < 8 && !fine; i++) {
@@ -1541,6 +1565,7 @@ start_runs(__unused void *parameter, __unused wait_result_t result)
 		if (!fine || stage < 5) {
 			break;
 		}
+		settle();
 		if (before) {
 			bcm_sta_again();
 		} else {
@@ -1559,7 +1584,7 @@ start_runs(__unused void *parameter, __unused wait_result_t result)
 		chip_stop();
 		sleep_ms(1000);
 	}
-	thread_terminate(current_thread());
+	start_ends();
 }
 
 void
@@ -1573,6 +1598,7 @@ hakios_bcm4375_init(void)
 		wanted = 6;
 	}
 	if (wanted <= 0) {
+		settle();
 		return;
 	}
 	stage = (unsigned)wanted;
@@ -1582,5 +1608,7 @@ hakios_bcm4375_init(void)
 	if (kernel_thread_start(start_runs, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "wifi-start");
 		thread_deallocate(thread);
+	} else {
+		settle();
 	}
 }

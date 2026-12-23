@@ -80,6 +80,7 @@ extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler
 #define PIN_AWAKE               EXYNOS_PIN(PINS_PERIC1, 0xc0, 1)
 
 #define SLOW                    115200u
+#define WIFI_FIRST_MS           10000           /* how long the chip's other half is waited for */
 #define FIRMWARE                "bcm4375B1_semco.hcd"
 #define RING                    65536u          /* a power of two */
 
@@ -476,6 +477,8 @@ address_of(uint8_t address[6])
 	return true;
 }
 
+extern bool hakios_bcm4375_settled(void);
+
 static bool
 chip_up(void)
 {
@@ -535,6 +538,10 @@ bt_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	wr(uart + UART_MASK, 0xf & ~(INTERRUPT_IN | INTERRUPT_ERROR));
+	/* (one chip: its Wi-Fi half first, see hakios_bcm4375_settled()) */
+	for (unsigned waited = 0; !hakios_bcm4375_settled() && waited < WIFI_FIRST_MS && !leaving; waited += 20) {
+		sleep_ms(20);
+	}
 	for (unsigned tried = 0; !up && tried < 3 && !leaving; tried++) {
 		up = chip_up();
 	}
