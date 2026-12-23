@@ -20,7 +20,7 @@
 #define METER_PLACE             2               /* bit 7 on; 5-0 which of its words the next register is */
 #define METER_WORD              3
 
-#define SAMPLES_4096            0x29u           /* a mean over some 4 s, renewed when asked */
+#define SAMPLES_2048            0x28    /* (a mean over about two seconds) */
 #define HOW_ASK                 0x80u
 #define HOW_CALIBRATED          0x40u
 #define PLACE_ON                0x80u
@@ -64,7 +64,7 @@ void hakios_exynos_rails_init(void);
 static void
 choose(const struct chip *c, unsigned turn)
 {
-	(void)hakios_exynos_power_write(c->meter + METER_SAMPLES, SAMPLES_4096);
+	(void)hakios_exynos_power_write(c->meter + METER_SAMPLES, SAMPLES_2048);
 	(void)hakios_exynos_power_write(c->meter + METER_HOW, HOW_CALIBRATED);
 	for (unsigned i = 0; i < CHANNELS; i++) {
 		(void)hakios_exynos_power_write(c->meter + METER_PLACE, PLACE_WHICH + i);
