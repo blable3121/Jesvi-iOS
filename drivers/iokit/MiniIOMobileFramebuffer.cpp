@@ -233,6 +233,14 @@ swapQueue(void)
 	return gQueue >= 1 && gQueue <= SWAP_QUEUE ? gQueue : 1;
 }
 /*
+ * SwapWait answers what is so (boot-arg fb_over=0: "it is over", always, as before). The window server has three pages, and
+ * takes a page's surface for free when the swap after it is on the glass. Told so at once, it never needed a third surface: it
+ * drew every frame into the one still on the panel, the GPU held it back for that, 7 ms of the 8.3, and a frame that took
+ * two of them came a refresh late.
+ */
+#define SWAP_OVER_MS            50                      /* and none is waited for longer than this after the last swap */
+static TUNABLE(uint32_t, gOver, "fb_over", 1);
+/*
  * Boot-arg touch_lat=1: a line for every swap handed over ("tl: s ID at US") and for every frame
  * put on the panel ("tl: v ID ready US shown US done US": the GPU done with it, its beat come, the
  * pixels in the panel's memory), in microseconds of mach_absolute_time, for measuring how long a
@@ -643,6 +651,8 @@ public:
 	 * shownReading up, so that no GPU work draws into it while the controller may fetch it); the pipe as the firmware left it,
 	 * and whether it is set for a scaled surface now (of what size and stride) */
 	MiniIOSurface * fFrontSurface;
+	uint32_t        fShowSwap, fPendingSwap;        /* the swap being shown; the one whose flip the panel has not taken yet */
+	volatile uint32_t fGlassSwap;                   /* the last swap that is on the panel (swapOver()) */
 	MiniIOSurface * fPendingSurface;
 	uint32_t        fPipeSaved[13];
 	bool            fPipeScaled, fScanoutOK;
@@ -719,6 +729,7 @@ public:
 	class IOMobileFramebufferUserClient * fTeller;  /* the one that asked; with fTellLock */
 	void tellShown(uint32_t swap, uint64_t given);
 	bool pollFlipSettle(void);
+	bool swapOver(uint32_t swap, bool begun);
 	void flipSettle(void);
 	void flipShow(unsigned buffer);
 	void flipShowSurface(MiniIOSurface * s, uint64_t address);
@@ -1386,6 +1397,7 @@ IOMobileFramebuffer::pollFlipSettle(void)
 			fFrontSurface = fPendingSurface;
 			fPending = FLIP_NONE;
 			fPendingSurface = NULL;
+			fGlassSwap = fPendingSwap;
 		}
 	}
 	IOLockUnlock(fFlipLock);
@@ -1394,6 +1406,24 @@ IOMobileFramebuffer::pollFlipSettle(void)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * Is a swap over (its surface may be drawn into again), or, begun, on the panel? The one on the panel is over when the next
+ * is there. A swap with none after it for a while counts as over, as every swap once did: nobody waits for a frame that a
+ * sleeping panel or a dead GPU keeps.
+ */
+bool
+IOMobileFramebuffer::swapOver(uint32_t swap, bool begun)
+{
+	uint64_t limit;
+
+	nanoseconds_to_absolutetime(SWAP_OVER_MS * NSEC_PER_MSEC, &limit);
+	if (gOver == 0 || mach_absolute_time() - fSwapTime > limit) {
+		return true;
+	}
+	pollFlipSettle();
+	return (int32_t) (fGlassSwap - swap) >= (begun ? 0 : 1);
 }
 
 void
@@ -1432,6 +1462,7 @@ IOMobileFramebuffer::flipSettle(void)
 			fFrontSurface = fPendingSurface;
 			fPending = FLIP_NONE;
 			fPendingSurface = NULL;
+			fGlassSwap = fPendingSwap;
 		}
 		if (!fFlipQuiescing && fFlipLock != NULL) {
 			IOLockUnlock(fFlipLock);
@@ -1528,6 +1559,7 @@ IOMobileFramebuffer::flipShow(unsigned buffer)
 	}
 	fPending = buffer;
 	fPendingSurface = NULL;
+	fPendingSwap = fShowSwap;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockUnlock(fFlipLock);
 	}
@@ -1558,6 +1590,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 	}
 	fPending = FLIP_NONE;
 	fPendingSurface = held;
+	fPendingSwap = fShowSwap;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockUnlock(fFlipLock);
 	}
@@ -2580,6 +2613,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	MiniIOSurface * recorded = NULL;
 	bool report;
 
+	fShowSwap = swapWord(swap, SWAP_ID);
 	/*
 	 * A swap can come before the GPU work that draws its surface has reached the kernel (the render server swaps once its
 	 * command buffer is scheduled, and the runtime or Turnip may hand it over later): the surface's last submission is then the one
@@ -2632,6 +2666,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			fSwapsWaiting--;
 			fStatLost++;
 			fReportLost++;
+			fGlassSwap = fShowSwap;
 			IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
 			IOLockUnlock(fSwapLock);
 			return;
@@ -2954,6 +2989,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		record(recorded);
 	}
 	fSwapsShown++;
+	if (fPending == FLIP_NONE && fPendingSurface == NULL) {
+		fGlassSwap = fShowSwap;         /* (copied there, no flip: it is there now) */
+	}
 	tellShown(swapWord(swap, SWAP_ID), drawn);
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu composed %llu target %llu late %u lead %llu\n",
@@ -3438,6 +3476,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 	const uint64_t * in = args->scalarInput;
 	uint64_t * out = args->scalarOutput;
 	MiniIOSurface * s;
+	bool over;
 
 	if (selector < 128 && gFBCalls[selector] < gFBTrace) {
 		char procname[32] = "?";
@@ -3531,16 +3570,20 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		fOwner->present((const uint8_t *) args->structureInput);
 		return kIOReturnSuccess;
 
-	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
+	case kFBMethodSwapWait:
+		/* in: the swap, and bit 31: only asked, not waited for (what waits is told "over" at once), bit 0: is it on the panel? */
+		over = args->scalarInputCount < 2 || (in[1] != 0x80000000 && in[1] != 0x80000001) ||
+		    fOwner->swapOver((uint32_t) in[0], (in[1] & 1) != 0);
 		hakios_cpufreq_frame(true);             /* (the window server begins a frame) */
 		if (gSlow && args->scalarInputCount > 1 && (in[1] & 1)) {
 			hakios_slow_begins();
 		}
 		if (gTouchLat) {
-			hakios_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,
-			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()));
+			hakios_tl("tl: w %llu %#llx %#llx at %llu%s\n", args->scalarInputCount > 0 ? in[0] : 0,
+			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()),
+			    over ? "" : " not over");
 		}
-		return kIOReturnSuccess;
+		return over ? kIOReturnSuccess : kIOReturnNotReady;
 	case kFBMethodSwapSignal:
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
