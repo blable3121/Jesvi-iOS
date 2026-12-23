@@ -36,6 +36,7 @@ struct cputop_entry {
 static struct cputop_entry cputop_was[CPUTOP_PROCS], cputop_now[CPUTOP_PROCS];
 static uint32_t cputop_was_count, cputop_now_count, cputop_new;
 static uint32_t cputop_seconds;
+extern uint64_t hakios_tb_emulated_count(void);         /* machine_routines.c: a program's own reads of the timer, trapped */
 
 static int
 cputop_one(proc_t p, void *arg __unused)
@@ -146,6 +147,8 @@ cputop_threads(uint32_t place, int pid, const char *name)
 static void
 cputop_thread(void *arg __unused, wait_result_t w __unused)
 {
+	uint64_t reads, reads_was = 0;
+
 	for (;;) {
 		uint64_t all = 0, ns;
 		uint32_t gone = 0;
@@ -194,6 +197,11 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 		absolutetime_to_nanoseconds(all, &ns);
 		hakios_tl("cputop: %u s: %llu ms of CPU in %u processes (%u new, %u gone); most, ms:%s\n", cputop_seconds,
 		    ns / NSEC_PER_MSEC, cputop_now_count, cputop_new, gone, line);
+		reads = hakios_tb_emulated_count();
+		if (reads != reads_was) {
+			hakios_tl("cputop: programs read the clock %llu times a second\n", (reads - reads_was) / cputop_seconds);
+			reads_was = reads;
+		}
 		cputop_threads(0, 0, "kernel");
 		if (cputop_now_count > 1) {
 			const struct cputop_entry *other = &cputop_now[cputop_now[0].pid == 0 ? 1 : 0];
