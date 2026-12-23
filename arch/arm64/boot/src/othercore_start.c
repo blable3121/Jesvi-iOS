@@ -197,6 +197,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			block_poll();
 		}
 		watch_stage(WATCH_USB, 0);
+		usb_lend();
 		usb_poll_command();
 		watch_stage(WATCH_PAUSE, 0);
 		if (block_enabled) {
@@ -221,6 +222,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		interrupts_signalled(PLAT, group1);
 		__asm__ volatile ("msr daif, %0" : : "r" (daif));
 	}
+	usb_lend();     /* (no kernel, nobody to want the port: it is taken back) */
 	/* hakios: report the core-200 PAC probe (written by the stub with its caches off) */
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key0, (uint64_t)(uintptr_t)&other_cpu_probe_key0 + 8);
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key1, (uint64_t)(uintptr_t)&other_cpu_probe_key1 + 8);

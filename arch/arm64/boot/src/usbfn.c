@@ -212,6 +212,7 @@ usbfn_start(usb_device_descriptor_set *set)
 	    EFI_ERROR(s = USBFN->allocate_transfer_buffer(USBFN, 4096, (void **)&usbfn_answer)))) {
 		return s;
 	}
+	usbfn_configuration = 0;        /* (it may have been started before: usb_lend.c) */
 	usbfn_set = *set;
 	/* USB 2.0, without a BOS to be asked for, and a release of its own: Windows remembers by it who has no descriptors
 	 * of Microsoft's */
@@ -228,6 +229,13 @@ usbfn_start(usb_device_descriptor_set *set)
 	info.device = device;
 	info.configurations = configurations;
 	return USBFN->configure_enable_endpoints(USBFN, &info);
+}
+
+/* Off the bus, its transfers forgotten: until usbfn_start() the port is somebody else's. */
+static int
+usbfn_stop(void)
+{
+	return !EFI_ERROR(USBFN->stop_controller(USBFN));
 }
 
 static usb_device_protocol usbfn_device = {

@@ -75,7 +75,7 @@ extern uint64_t loader_sound[3];
 static LCK_GRP_DECLARE(audio_lck_grp, "hakios-audio");
 static LCK_MTX_DECLARE(audio_lock, &audio_lck_grp);
 
-static hakios_audio_sink_t audio_sink;
+static hakios_audio_sink_t audio_sink, headphones_sink;        /* (headphones, while they are in, get all of it) */
 
 static uint8_t *rec_base;
 static bool rec_fed;                    /* boot-arg rec_sound_fed=1: what the guard let through is recorded, not what was written */
@@ -193,8 +193,8 @@ audio_play(const int16_t *frames, uint32_t count)
 	if (!rec_fed && !rec_mic) {
 		audio_record(frames, count);
 	}
-	if (audio_sink != NULL) {
-		taken = audio_sink(frames, count);
+	if (headphones_sink != NULL || audio_sink != NULL) {
+		taken = (headphones_sink != NULL ? headphones_sink : audio_sink)(frames, count);
 		stretch_lost += count - taken;
 	}
 	stretch_last = mach_absolute_time();
@@ -224,6 +224,14 @@ hakios_audio_set_sink(const char *name, hakios_audio_sink_t sink)
 	audio_sink = sink;
 	lck_mtx_unlock(&audio_lock);
 	printf("hakios-audio: sound goes to %s\n", name);
+}
+
+void
+hakios_audio_set_headphones(hakios_audio_sink_t sink)
+{
+	lck_mtx_lock(&audio_lock);
+	headphones_sink = sink;
+	lck_mtx_unlock(&audio_lock);
 }
 
 static int

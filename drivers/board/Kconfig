@@ -388,6 +388,13 @@ config BT_EXYNOS990
 	  The BCM4375's Bluetooth half on its UART, given the phone's patch and handed to bluetoothd (board/exynos_bt.c,
 	  board/bt_host.c, bt=1).
 
+config USB_HEADPHONES
+	bool "Headphones in the USB port of an Exynos 990 Galaxy"
+	default y
+	help
+	  The port taken from the loader while a USB audio device is in it, its controller driven as a host, and Darwin's sound
+	  sent there (board/usb_headphones.c, board/usb_audio.c, board/xhci.c, headphones=1).
+
 config VIRTIO_SOUND
 	bool "QEMU's sound device"
 	default y

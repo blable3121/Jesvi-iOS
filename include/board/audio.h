@@ -49,6 +49,8 @@ _Static_assert(sizeof(struct hakios_audio_volume) == 8, "the volume is 8 bytes (
 typedef uint32_t (*hakios_audio_sink_t)(const int16_t *frames, uint32_t count);
 
 void hakios_audio_set_sink(const char *name, hakios_audio_sink_t sink);
+/* Headphones are in: the sound is theirs until this is called with NULL, and the other sink's again then. */
+void hakios_audio_set_headphones(hakios_audio_sink_t sink);
 /* The volume Darwin has set last (HAKIOS_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
 void hakios_audio_init(void);

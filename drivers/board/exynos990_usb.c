@@ -112,10 +112,23 @@ phy_on(void)
 	return 0;
 }
 
+/* The other way round (phy-exynos-usb3p1.c's config_host_mode): both lines pulled down, no 5 V to be told of. */
+static int
+phy_host(void)
+{
+	const int error = phy_on();
+
+	if (error == 0) {
+		change(usbcon + UTMI, UTMI_VBUS, UTMI_PULLDOWNS);
+		change(usbcon + HSP, HSP_VBUS, 0);
+	}
+	return error;
+}
+
 static void
 phy_off(void)
 {
-	change(usbcon + UTMI, UTMI_VBUS, UTMI_SUSPEND);
+	change(usbcon + UTMI, UTMI_VBUS | UTMI_PULLDOWNS, UTMI_SUSPEND);
 	change(usbcon + HSP, HSP_VBUS, 0);
 	change(usbcon + HSP_TEST, 0, HSP_TEST_OFF);
 	change(usbcon + CLKRST, 0, CLKRST_PHY20 | CLKRST_PHY20_SELECT | CLKRST_PHY30 | CLKRST_PHY30_SELECT);
@@ -140,11 +153,16 @@ const struct dwc3_phy hakios_exynos990_usb = {
 	.dwc3 = 0x10e00000,
 	.on = phy_on,
 	.off = phy_off,
+	.host = phy_host,
 	/* UTMI 16 bits wide, its turnaround 5; the reference clock's adjustment for this chip; no SuperSpeed */
 	.gusb2_clear = 0xfu << 10 | 1u << 4 | 1u << 3,
 	.gusb2_set = 5u << 10 | 1u << 3,
 	.gfladj_clear = 0x7fu << 24 | 1u << 23 | 0x3fffu << 8 | 1u << 7 | 0x3fu,
 	.gfladj_set = 0xcu << 24 | 1u << 23 | 1u << 7 | 0x20u,
 	.gusb3_set = 1u << 17,
+	/* the reference clock is 20 MHz: 50 ns; retries by itself; a request's packets not all in one microframe; a silent device
+	 * given up on late */
+	.guctl_clear = 0x3ffu << 22 | 0x7ffu,
+	.guctl_set = 50u << 22 | 1u << 17 | 1u << 14 | 200u,
 	.recovery = recovery,
 };

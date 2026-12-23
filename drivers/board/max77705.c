@@ -11,7 +11,11 @@
  * kernel; found here is what it was in the last system before this one, for as long as this one runs). It is measured by a
  * thermistor at the processor's own ADC, channel 4 ("adc-temp" in battery_data_c2_common.dtsi, exynos_adc.c's version 3).
  *
- * It is only read: how fast the battery is charged, and when no longer, stays as the firmware set it.
+ * It is only read: how fast the battery is charged, and when no longer, stays as the firmware set it. For headphones in
+ * the port (board/usb_headphones.c) the chip's other two parts are used:
+ *
+ *   0x25       what is in the USB-C port (its CC pins), and where the port's two data lines go (max77705_cc.c, _usbc.c)
+ *   0x69       5 V given to the port by the charger, run backwards (max77705_charger.c, its "OTG")
  *
  * The bank's other pins 0 and 1 are the display's power chip's, which board/sec_ts.c talks to when it starts and ends:
  * the two take turns (exynos_bank_take()).
@@ -30,6 +34,7 @@
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
+#include "usb_port.h"
 #define I2C_GPIO_OWN_PINS
 #include "exynos_pins.h"
 
@@ -51,6 +56,24 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define OK_CABLE                (1u << 6)
 #define OK_WIRELESS             (1u << 5)
 #define CHARGER_DOES            0xb4            /* its low four bits: up to 2 charging, 3 and 4 full, 5 to 7 held back */
+
+#define CHARGER_MODE            0xb7            /* its low four bits: 1 charging, 2 to the port, 4 from it, 8 boosting */
+#define MODE_TO_PORT            0x0a
+#define CHARGER_LIMITS          0xb9
+#define LIMIT_TO_PORT           (3u << 6)       /* what the port is given at most: 0 500 mA, 1 900 mA, ... */
+#define LIMIT_900_MA            (1u << 6)
+#define CHARGER_LOCK            0xbd
+#define LOCK_OPEN               (3u << 2)       /* both: the registers above may be written */
+
+#define PORT_ADDRESS            0x25
+#define PORT_EVENTS             0x02            /* read, it is 0 again */
+#define EVENT_ANSWERED          (1u << 7)
+#define PORT_CC                 0x0a            /* its low three bits: enum hakios_port */
+#define PORT_ASK                0x21            /* a command, up to 32 bytes with it; the last of them written is the word to go */
+#define PORT_ASK_END            0x41
+#define PORT_ANSWER             0x51
+#define ASK_LINES               0x06            /* "CTRL1": where D+ and D- go */
+#define LINES_TO_PROCESSOR      0x09
 
 #define ADC                     0x15c40000ull
 #define ADC_CON1                0x00            /* 0: begin; 1: not held in reset; 2: reset */
@@ -137,8 +160,9 @@ battery_degrees(void)
 }
 
 static bool
-read_all(struct hakios_battery_state *b)
+read_all(void *to)
 {
+	struct hakios_battery_state *b = to;
 	uint32_t status, level, volts, amps, charge, full, cycles;
 	uint8_t ok, does;
 
@@ -169,9 +193,9 @@ read_all(struct hakios_battery_state *b)
 	return true;
 }
 
-/* One look at the chip. False if it did not answer, or the bus was not to be had. */
+/* DO_IT with the bus: false if it was not to be had, or the chip did not answer. */
 static bool
-look(struct hakios_battery_state *b)
+at_bus(bool (*do_it)(void *), void *with)
 {
 	unsigned clocks;
 	bool done = false;
@@ -181,12 +205,102 @@ look(struct hakios_battery_state *b)
 	}
 	__atomic_store_n(&at_the_bus, true, __ATOMIC_SEQ_CST);
 	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && (i2c_gpio_take(&bus) || i2c_gpio_unwedge(&bus, &clocks))) {
-		done = read_all(b);
+		done = do_it(with);
 		i2c_gpio_give_back(&bus);
 	}
 	__atomic_store_n(&at_the_bus, false, __ATOMIC_SEQ_CST);
 	exynos_bank_release();
 	return done;
+}
+
+/* Bits of a charger's register changed. */
+static bool
+charger_change(uint8_t reg, uint8_t clear, uint8_t set)
+{
+	uint8_t v;
+
+	if (!i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, reg, &v, 1)) {
+		return false;
+	}
+	v = (uint8_t)((v & ~clear) | set);
+	return i2c_gpio_write_regs(&bus, CHARGER_ADDRESS, reg, &v, 1);
+}
+
+static bool
+port_read(void *value)
+{
+	uint8_t v;
+
+	if (!i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_CC, &v, 1)) {
+		return false;
+	}
+	*(uint8_t *)value = v;
+	return true;
+}
+
+/* What is in the USB-C port, as its CC pins say: enum hakios_port, or -1: the chip does not answer. */
+int
+hakios_max77705_port(void)
+{
+	uint8_t v;
+
+	return at_bus(port_read, &v) ? v & 7 : -1;
+}
+
+static bool
+port_power(void *on)
+{
+	uint8_t mode;
+
+	return charger_change(CHARGER_LOCK, 0, LOCK_OPEN) && charger_change(CHARGER_LIMITS, LIMIT_TO_PORT, LIMIT_900_MA) &&
+	       charger_change(CHARGER_MODE, *(bool *)on ? 0 : MODE_TO_PORT, *(bool *)on ? MODE_TO_PORT : 0) &&
+	       i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_MODE, &mode, 1) &&
+	       (mode & MODE_TO_PORT) == (*(bool *)on ? MODE_TO_PORT : 0);
+}
+
+/* 5 V to the port, 900 mA at the most, or not. True once the charger says so. */
+bool
+hakios_max77705_power(bool on)
+{
+	return at_bus(port_power, &on);
+}
+
+static bool
+lines_ask(__unused void *with)
+{
+	const uint8_t ask[2] = { ASK_LINES, LINES_TO_PROCESSOR }, go = 0;
+	uint8_t old;
+
+	/* (an answer nobody took is not this one's) */
+	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_EVENTS, &old, 1) &&
+	       i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK, ask, 2) && i2c_gpio_write_regs(&bus, PORT_ADDRESS, PORT_ASK_END, &go, 1);
+}
+
+static bool
+lines_answered(void *with)
+{
+	uint8_t events;
+
+	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_EVENTS, &events, 1) && (events & EVENT_ANSWERED) &&
+	       i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_ANSWER, with, 1);
+}
+
+/* The port's D+ and D- to the processor (they may go to a modem, or nowhere). True if the chip has answered that. */
+bool
+hakios_max77705_lines(void)
+{
+	uint8_t answer = 0;
+
+	if (!at_bus(lines_ask, NULL)) {
+		return false;
+	}
+	for (unsigned ms = 0; ms < 500; ms += 20) {
+		delay_for_interval(20, NSEC_PER_MSEC);
+		if (at_bus(lines_answered, &answer)) {
+			return answer == ASK_LINES;
+		}
+	}
+	return false;
 }
 
 static void
@@ -202,7 +316,7 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 	(void)PE_parse_boot_argn("battery_say", &each, sizeof(each));
 	each = each == 0 ? 6 : each;
 	while (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
-		if (look(&b)) {
+		if (at_bus(read_all, &b)) {
 			hakios_battery_report(&b);
 			if (b.status != said || looks++ % each == 0) {      /* (and once a minute) */
 				hakios_say("battery: %d.%02d %%, %d mV, %d mA, %d.%02d C, %s; %d of %d mAh, %d cycles\n",

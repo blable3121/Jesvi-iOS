@@ -1,7 +1,7 @@
 /*
  * The Exynos 990 Galaxys' battery (drivers/board/max77705.c), run as it is against a model of its pin bank with the chip on
- * it that speaks I2C: what it reads is what Darwin is told, the bank's other pins are left alone, nothing is ever
- * written to the chip, and it waits its turn on the bank.
+ * it that speaks I2C: what it reads is what Darwin is told, the bank's other pins are left alone, nothing is written to
+ * the chip but what headphones in the port need, and it waits its turn on the bank.
  */
 #include <stdarg.h>
 
@@ -19,7 +19,7 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 static struct bank { uint32_t at, function, level; } gpp1 = { 0x10430020, 0x33222211, 0x03 };
-static bool absent;
+static bool absent, writes_allowed;
 static unsigned addressed;
 
 struct chip {
@@ -60,7 +60,7 @@ wires(struct chip *c)
 		if (c->bit == 8 && !c->reading) {
 			if (c->first) {
 				addressed = c->shift >> 1;
-				c->active = (c->shift >> 1 == GAUGE_ADDRESS || c->shift >> 1 == CHARGER_ADDRESS) && !absent;
+				c->active = (c->shift >> 1 == GAUGE_ADDRESS || c->shift >> 1 == CHARGER_ADDRESS || c->shift >> 1 == PORT_ADDRESS) && !absent;
 			} else if (c->count < sizeof(c->in)) {
 				c->in[c->count++] = c->shift;
 			}
@@ -85,15 +85,35 @@ wires(struct chip *c)
 /* ---- the chip ----------------------------------------------------------------------------------------------- */
 
 static uint16_t gauge_regs[256];
-static uint8_t charger_regs[256];
-static unsigned reg_at, given;
+static uint8_t charger_regs[256], port_regs[256];
+static unsigned reg_at, given, writes;
+static bool port_deaf, charger_stuck;
 
 static void
 chip_wrote(const uint8_t *b, unsigned count)
 {
-	CHECK(count == 1, "%u bytes written to %02x", count - 1, addressed);
+	CHECK(count == 1 || writes_allowed, "%u bytes written to %02x", count - 1, addressed);
 	reg_at = b[0];
 	given = 0;
+	for (unsigned i = 1; i < count; i++) {
+		const uint8_t reg = (uint8_t)(b[0] + i - 1);
+
+		writes++;
+		if (addressed == CHARGER_ADDRESS) {
+			CHECK(reg == CHARGER_LOCK || (reg == CHARGER_LIMITS || reg == CHARGER_MODE), "charger %02x written", reg);
+			CHECK(reg == CHARGER_LOCK || (charger_regs[CHARGER_LOCK] & LOCK_OPEN) == LOCK_OPEN, "%02x written while locked", reg);
+			if (!charger_stuck || reg != CHARGER_MODE) {
+				charger_regs[reg] = b[i];
+			}
+		} else {
+			CHECK(addressed == PORT_ADDRESS && reg >= PORT_ASK && reg <= PORT_ASK_END, "%02x of %02x written", reg, addressed);
+			port_regs[reg] = b[i];
+			if (reg == PORT_ASK_END && !port_deaf) {
+				port_regs[PORT_ANSWER] = port_regs[PORT_ASK];
+				port_regs[PORT_EVENTS] = EVENT_ANSWERED;
+			}
+		}
+	}
 }
 
 static uint8_t
@@ -101,6 +121,14 @@ chip_give(void)
 {
 	unsigned n = given++;
 
+	if (addressed == PORT_ADDRESS) {
+		const uint8_t v = port_regs[reg_at + n];
+
+		if (reg_at + n == PORT_EVENTS) {
+			port_regs[PORT_EVENTS] = 0;
+		}
+		return v;
+	}
 	return addressed == CHARGER_ADDRESS ? charger_regs[reg_at + n] : (uint8_t)(gauge_regs[reg_at + n / 2] >> (n % 2 * 8));
 }
 
@@ -181,7 +209,7 @@ main(int argc, char **argv)
 	struct hakios_battery_state b;
 
 	if (argc < 2) {
-		printf("what_it_reads\nno_chip\nits_turn\n");
+		printf("what_it_reads\nno_chip\nits_turn\nthe_port\n");
 		return 0;
 	}
 	exynos_pins_map();
@@ -196,7 +224,7 @@ main(int argc, char **argv)
 	charger_regs[CHARGER_DOES] = 0x38;
 	if (strcmp(argv[1], "what_it_reads") == 0) {
 		stretch = 3;
-		CHECK(look(&b), "no answer");
+		CHECK(at_bus(read_all, &b), "no answer");
 		CHECK(b.present && !b.external && b.status == 2, "present %d external %d status %d", b.present, b.external, b.status);
 		CHECK(b.percent_hundredths == 8750, "%d", b.percent_hundredths);
 		CHECK(b.voltage_uv == 4160000, "%d", b.voltage_uv);
@@ -211,32 +239,57 @@ main(int argc, char **argv)
 		charger_regs[CHARGER_DOES] = 0x31;
 		gauge_regs[GAUGE_CURRENT] = 3200;
 		thermistor = 3206;                      /* -1.5 C */
-		CHECK(look(&b) && b.external && b.status == 1 && b.current_ua == 1000000 && b.temperature_hundredths == -150, "charging: %d %d %d",
+		CHECK(at_bus(read_all, &b) && b.external && b.status == 1 && b.current_ua == 1000000 && b.temperature_hundredths == -150, "charging: %d %d %d",
 		    b.status, b.current_ua, b.temperature_hundredths);
 		charger_regs[CHARGER_DOES] = 0x34;
-		CHECK(look(&b) && b.status == 4 && b.percent_hundredths == 10000, "full: %d %d", b.status, b.percent_hundredths);
+		CHECK(at_bus(read_all, &b) && b.status == 4 && b.percent_hundredths == 10000, "full: %d %d", b.status, b.percent_hundredths);
 		charger_regs[CHARGER_DOES] = 0x36;
-		CHECK(look(&b) && b.status == 3, "held back: %d", b.status);
+		CHECK(at_bus(read_all, &b) && b.status == 3, "held back: %d", b.status);
 		gauge_regs[GAUGE_STATUS] = STATUS_NO_BATTERY;
-		CHECK(look(&b) && !b.present, "no battery");
+		CHECK(at_bus(read_all, &b) && !b.present, "no battery");
 		thermistor = 1430;                      /* (TWRP said 38.7 C of it) */
-		CHECK(look(&b) && b.temperature_hundredths >= 3865 && b.temperature_hundredths <= 3875, "%d", b.temperature_hundredths);
+		CHECK(at_bus(read_all, &b) && b.temperature_hundredths >= 3865 && b.temperature_hundredths <= 3875, "%d", b.temperature_hundredths);
 		thermistor = 4095;                      /* no thermistor there */
-		CHECK(look(&b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
+		CHECK(at_bus(read_all, &b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
 		adc_dead = true;
-		CHECK(look(&b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
+		CHECK(at_bus(read_all, &b) && b.temperature_hundredths == -27300, "%d", b.temperature_hundredths);
 	} else if (strcmp(argv[1], "no_chip") == 0) {
 		absent = true;
-		CHECK(!look(&b), "an answer from nobody");
+		CHECK(!at_bus(read_all, &b), "an answer from nobody");
 		CHECK(gpp1.function == 0x33222211 && hakios_exynos_bank_busy == 0, "left as it was: %08x", gpp1.function);
+	} else if (strcmp(argv[1], "the_port") == 0) {
+		port_regs[PORT_CC] = 0xd2;              /* (its other bits: how much a charger may give, and the like) */
+		CHECK(hakios_max77705_port() == HAKIOS_PORT_DEVICE, "%d", hakios_max77705_port());
+		port_regs[PORT_CC] = 0x31;
+		CHECK(hakios_max77705_port() == HAKIOS_PORT_COMPUTER, "%d", hakios_max77705_port());
+		CHECK(writes == 0, "looking writes nothing");
+		writes_allowed = true;
+		charger_regs[CHARGER_MODE] = 0x15;      /* (its watchdog's bit is not ours) */
+		charger_regs[CHARGER_LIMITS] = 0xff;
+		charger_regs[CHARGER_LOCK] = 0x80;
+		CHECK(hakios_max77705_power(true), "on");
+		CHECK(charger_regs[CHARGER_MODE] == 0x1f && charger_regs[CHARGER_LIMITS] == 0x7f && charger_regs[CHARGER_LOCK] == 0x8c, "%02x %02x %02x",
+		    charger_regs[CHARGER_MODE], charger_regs[CHARGER_LIMITS], charger_regs[CHARGER_LOCK]);
+		CHECK(hakios_max77705_power(false) && charger_regs[CHARGER_MODE] == 0x15, "off: %02x", charger_regs[CHARGER_MODE]);
+		charger_stuck = true;
+		CHECK(!hakios_max77705_power(true), "it did not turn on");
+		port_regs[PORT_EVENTS] = EVENT_ANSWERED;        /* (somebody else's, from before) */
+		port_regs[PORT_ANSWER] = 0x55;
+		CHECK(hakios_max77705_lines(), "the lines");
+		CHECK(port_regs[PORT_ASK] == 6 && port_regs[PORT_ASK + 1] == 9 && port_regs[PORT_ASK_END] == 0, "asked %02x %02x",
+		    port_regs[PORT_ASK], port_regs[PORT_ASK + 1]);
+		port_deaf = true;
+		CHECK(!hakios_max77705_lines(), "an answer from nobody");
+		absent = true;
+		CHECK(hakios_max77705_port() == -1 && !hakios_max77705_power(true), "no chip");
 	} else {
 		hakios_exynos_bank_busy = 1;            /* the touch screen's driver is at its power chip */
-		CHECK(!look(&b), "did not wait its turn");
+		CHECK(!at_bus(read_all, &b), "did not wait its turn");
 		CHECK(hakios_exynos_bank_busy == 1 && gpp1.function == 0x33222211, "the other's turn is its own");
 		hakios_exynos_bank_busy = 0;
-		CHECK(look(&b), "its turn");
+		CHECK(at_bus(read_all, &b), "its turn");
 		hakios_max77705_quiesce();
-		CHECK(!look(&b), "after the run's end");
+		CHECK(!at_bus(read_all, &b), "after the run's end");
 	}
 	fprintf(stderr, "%-30s %s\n", argv[1], failures ? "FAILED" : "ok");
 	return failures != 0;

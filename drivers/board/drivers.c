@@ -32,6 +32,7 @@ extern void hakios_exynos_cores_init(void);
 extern void hakios_max77705_init(void);
 extern void hakios_exynos_sound_init(void);
 extern void hakios_exynos_mic_init(void);
+extern void hakios_headphones_init(void);
 extern void hakios_exynos_bt_init(void);
 extern void hakios_exynos_clock_init(void);
 extern void hakios_exynos_keys_init(void);
@@ -178,6 +179,9 @@ hakios_drivers_init(void)
 	if (CONFIG_SOUND_EXYNOS990 && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
 		hakios_exynos_sound_init();  /* boot-arg sound=1: an Exynos phone's speakers */
 		hakios_exynos_mic_init();  /* ... and its microphone (mic=0: not) */
+	}
+	if (CONFIG_USB_HEADPHONES && hakios_board() != NULL && strcmp(hakios_board()->soc, "exynos990") == 0) {
+		hakios_headphones_init();  /* boot-arg headphones=1: headphones in the USB port */
 	}
 	if (CONFIG_VIRTIO_SOUND) {
 		hakios_virtio_sound_init();  /* boot-arg virtio_sound=1: QEMU's sound device */

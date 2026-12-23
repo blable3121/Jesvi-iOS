@@ -67,6 +67,7 @@ extern void hakios_bcm4775_quiesce(void);
 extern void hakios_max77705_quiesce(void);
 extern void hakios_exynos_sound_quiesce(void);
 extern void hakios_exynos_mic_quiesce(void);
+extern void hakios_headphones_quiesce(void);
 extern void hakios_exynos_bt_quiesce(void);
 extern void hakios_exynos_clock_quiesce(void);
 extern void hakios_torch_quiesce(void);
@@ -457,6 +458,11 @@ struct loader_live {
 	 * two change, so that the loader never takes one frame's address with another's geometry */
 	volatile uint64_t screen_seq;
 	volatile uint64_t screen_geometry;
+	uint64_t magic5;                /* "XNULIVE5": what follows is there */
+	/* the USB port, which the loader has for a computer's commands: wanted by the kernel (headphones), and, the loader's to
+	 * write, let go of by the loader: loader_usb_borrow() */
+	volatile uint64_t usb_wanted;
+	volatile uint64_t usb_lent;
 };
 
 /*
@@ -474,7 +480,28 @@ struct loader_live loader_live = {
 	.magic2 = 0x324556494c554e58ULL, .sound = loader_sound,
 	.magic3 = 0x334556494c554e58ULL,
 	.magic4 = 0x344556494c554e58ULL,
+	.magic5 = 0x354556494c554e58ULL,
 };
+
+/*
+ * The USB port asked of the loader, or given back to it. True once it has let go: from then on the controller is the
+ * kernel's. False if it did not within a second (a loader from before usb_lend.c, or none). Giving back does not wait.
+ */
+bool loader_usb_borrow(bool want);
+bool
+loader_usb_borrow(bool want)
+{
+	__builtin_arm_dmb(0xb);
+	loader_live.usb_wanted = want ? 1 : 0;
+	for (unsigned ms = 0; want && ms < 1000 && loader_live.usb_lent == 0; ms += 10) {
+		delay_for_interval(10, NSEC_PER_MSEC);
+	}
+	if (want && loader_live.usb_lent == 0) {
+		loader_live.usb_wanted = 0;
+		return false;
+	}
+	return true;
+}
 
 void loader_screen_shown(uint64_t phys);
 void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);
@@ -683,6 +710,7 @@ loader_return(void)
 	hakios_fts_quiesce();          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
 	hakios_exynos_clock_quiesce();
+	hakios_headphones_quiesce();   /* the USB port the loader's again, if headphones had it */
 	hakios_max77705_quiesce();
 	hakios_exynos_bt_quiesce();
 	hakios_exynos_mic_quiesce();

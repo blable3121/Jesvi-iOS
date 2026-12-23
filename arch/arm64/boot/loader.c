@@ -56,6 +56,7 @@
 #include "src/run.c"              /* the kernel loaded, given its device tree and boot arguments, and run */
 #include "src/usbfn.c"            /* ... over UEFI's own USB function protocol, where the firmware has that */
 #include "src/usb.c"              /* the USB command channel: a small server of the fastboot protocol */
+#include "src/usb_lend.c"         /* the port lent to a kernel that has headphones in it, and taken back */
 #include "src/dsu_write.c"        /* the system image written through its extents, and nowhere else */
 #include "src/dsu.c"              /* the Darwin system image as an Android DSU image ("oem dsu") */
 #include "src/download.c"         /* where a download over USB goes, and how much of it fits */

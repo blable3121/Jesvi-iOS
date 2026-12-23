@@ -50,8 +50,10 @@ extern void loader_log_tap_set(void (*tap)(char c));
 #define  GCTL_SCALEDOWN_MASK    (3u << 4)
 #define  GCTL_SOFITPSYNC        (1u << 10)
 #define  GCTL_PRTCAPDIR_MASK    (3u << 12)
+#define  GCTL_HOST              (1u << 12)
 #define  GCTL_DEVICE            (2u << 12)
 #define GSNPSID                 0xc120u                         /* 5533xxxx DWC_usb3, 3331xxxx DWC_usb31 */
+#define GUCTL                   0xc12cu
 #define GUSB2PHYCFG             0xc200u
 #define  GUSB2_SUSPHY           (1u << 6)
 #define  GUSB2_ENBLSLPM         (1u << 8)
@@ -832,22 +834,83 @@ hakios_usb_quiesce(void)
 	phy->off();
 }
 
-void
-hakios_usb_init(void)
+static bool
+phy_found(void)
 {
 	static const struct dwc3_phy *const phys[] = { &hakios_exynos990_usb };
 	const struct hakios_board *board = hakios_board();
-	thread_t thread;
 
-	if (!PE_parse_boot_argn("usb_gadget", &steps, sizeof(steps)) || steps == 0) {
-		return;
-	}
 	for (unsigned i = 0; board != NULL && i < sizeof(phys) / sizeof(phys[0]); i++) {
 		if (strcmp(board->soc, phys[i]->soc) == 0) {
 			phy = phys[i];
 		}
 	}
-	if (phy == NULL) {
+	return phy != NULL;
+}
+
+/* ---- the port the other way round: a host, for what is plugged into the phone (usb_headphones.c) ---- */
+
+vm_offset_t
+hakios_dwc3_host(void)
+{
+	uint32_t id;
+	int us;
+
+	if (steps != 0 || !phy_found() || phy->host == NULL) {
+		return 0;               /* (usb_gadget: it is a device's) */
+	}
+	if (regs == 0) {
+		regs = ml_io_map((vm_offset_t)phy->dwc3, 0x10000);
+	}
+	if (phy->host() != 0) {
+		return 0;
+	}
+	id = reg(GSNPSID);
+	if (id >> 16 != 0x5533 && id >> 16 != 0x3331) {
+		hakios_say("usb: no DWC3 there (GSNPSID %08x)\n", id);
+		return 0;
+	}
+	/* (its reset is a register of the device's side: a host's own, which comes after, leaves the settings below alone) */
+	set_reg(GCTL, GCTL_PRTCAPDIR_MASK, GCTL_DEVICE);
+	wr(regs + DCTL, DCTL_CSFTRST);
+	for (us = 0; us < 500000 && (reg(DCTL) & DCTL_CSFTRST); us += 10) {
+		delay(10);
+	}
+	if (reg(DCTL) & DCTL_CSFTRST) {
+		hakios_say("usb: the controller's reset does not end: the PHY gives it no clock?\n");
+		return 0;
+	}
+	delay_for_interval(50, NSEC_PER_MSEC);
+	set_reg(GUSB2PHYCFG, GUSB2_U2_FREECLK | GUSB2_ENBLSLPM | GUSB2_SUSPHY | phy->gusb2_clear, phy->gusb2_set);
+	set_reg(GUSB3PIPECTL, 0, phy->gusb3_set);
+	if (phy->gfladj_clear != 0) {
+		set_reg(GFLADJ, phy->gfladj_clear, phy->gfladj_set);
+	}
+	set_reg(GUCTL, phy->guctl_clear, phy->guctl_set);
+	set_reg(GCTL, GCTL_SCALEDOWN_MASK | GCTL_PRTCAPDIR_MASK | GCTL_SOFITPSYNC, GCTL_HOST);
+	set_reg(GSBUSCFG0, 0, GSBUSCFG0_BURSTS);
+	set_reg(GSBUSCFG1, 0, GSBUSCFG1_PIPELINE);
+	hakios_say("usb: the controller (%08x) is a host\n", id);
+	return regs;
+}
+
+void
+hakios_dwc3_host_end(void)
+{
+	if (steps == 0 && phy != NULL) {
+		phy->off();
+	}
+}
+
+void
+hakios_usb_init(void)
+{
+	thread_t thread;
+
+	if (!PE_parse_boot_argn("usb_gadget", &steps, sizeof(steps)) || steps == 0) {
+		return;
+	}
+	if (!phy_found()) {
 		hakios_say("usb: usb_gadget=%u, but this kernel does not know this SoC's USB PHY\n", steps);
 		return;
 	}

@@ -392,6 +392,17 @@ fb_command(char *cmd)
 			fb_reply("OKAY", "watchdog test: not petting any more");
 			for (;;) {
 			}
+		} else if (starts_with(cmd, "oem lend ") && busy) {
+			/* the port let go of for so long and taken back, as for a kernel that wants it: is the loader there again? */
+			const char *text = cmd + 9;
+			uint64_t seconds = 0;
+
+			if (!number_given(&text, 10, &seconds) || seconds == 0 || seconds > 60) {
+				fb_reply("FAIL", "how long? 1 to 60 seconds");
+				return;
+			}
+			fb_reply("OKAY", "");
+			usb_lend_until = READ_SYSREG(CNTVCT_EL0) + seconds * counter_hz();
 		} else if (starts_with(cmd, "oem ufs") && !busy) {
 			/* read only: the storage's units, the GPT partitions and super's liblp metadata into the
 			   log (then "oem log" and fetch it) -- for choosing where the Darwin system image can live */
@@ -457,8 +468,8 @@ usb_poll_command(void)
 	usb_device_event_data data;
 	char cmd[128];
 
-	if (USB == NULL) {
-		return;         /* this run was not started over USB */
+	if (USB == NULL || usb_is_lent) {
+		return;         /* this run was not started over USB; or the port is the kernel's */
 	}
 	watch_stage(WATCH_USB_RX, 0);
 	if (!usb_rx_queued && usb_connected && !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) {
