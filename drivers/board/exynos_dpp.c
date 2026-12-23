@@ -24,6 +24,7 @@
  * How bright the panel is, is a number it is sent over the same link (hakios_exynos_panel_light(), for board/backlight.c).
  */
 #include <kern/clock.h>
+#include <kern/thread_call.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
@@ -146,7 +147,7 @@ static uint64_t shown_phys;
  * The trigger, shut while anybody wants it shut: for a while, so that something can be changed between two frames, and as
  * long as there is nothing new to send. Set from threads and from the interrupt.
  */
-enum { SHUT_FOR_CHANGE = 1, SHUT_STILL = 2 };
+enum { SHUT_FOR_CHANGE = 1, SHUT_STILL = 2, SHUT_ASLEEP = 4 };
 static uint32_t trigger_busy, trigger_shut;
 
 #ifdef HAKIOS_MMIO_TEST
@@ -601,6 +602,70 @@ light_send(uint32_t number)
 	return panel_send_all(panel_open) && panel_send_all(set) && panel_send_all(panel_close);
 }
 
+/*
+ * The panel's sleep.  At light 0 it is dark, and still refreshes itself: when it has been so for panel_rest= milliseconds
+ * (2000; 0: never), it is told to stop altogether.  What it was told before stays in it, its picture does not: it is woken,
+ * made the way it was, given its light and a picture, and only then let show it.  Some 40 ms, all with the link taken.
+ */
+#define PANEL_ASLEEP_LEAST_MS   120             /* (before it may be woken) */
+static const uint8_t panel_off[] = { 1, 0x28, 0 }, panel_in[] = { 1, 0x10, 0 }, panel_out[] = { 1, 0x11, 0 }, panel_on[] = { 1, 0x29, 0 };
+static bool panel_asleep;
+static uint64_t panel_slept;
+static uint32_t panel_rest_ms = 2000;
+static thread_call_t panel_rest_call;
+
+static void
+panel_rest(__unused thread_call_param_t a, __unused thread_call_param_t b)
+{
+	if (!link_take()) {
+		return;
+	}
+	if (light_sent == 0 && !panel_asleep && controller_stop()) {
+		panel_asleep = panel_send_all(panel_off) && panel_send_all(panel_in);
+		panel_slept = mach_absolute_time();
+		trigger(panel_asleep ? SHUT_ASLEEP : 0, SHUT_FOR_CHANGE, false);
+	}
+	link_leave();
+}
+
+static void
+panel_rest_soon(void)
+{
+	uint64_t wait;
+
+	if (panel_rest_call == NULL) {
+		(void)PE_parse_boot_argn("panel_rest", &panel_rest_ms, sizeof(panel_rest_ms));
+		panel_rest_call = thread_call_allocate(panel_rest, NULL);
+	}
+	if (panel_rest_ms != 0 && panel_rest_call != NULL) {
+		nanoseconds_to_absolutetime((uint64_t)panel_rest_ms * NSEC_PER_MSEC, &wait);
+		thread_call_enter_delayed(panel_rest_call, mach_absolute_time() + wait);
+	}
+}
+
+static bool
+panel_wake(uint32_t number)
+{
+	uint64_t ns;
+	bool done;
+
+	absolutetime_to_nanoseconds(mach_absolute_time() - panel_slept, &ns);
+	if (ns < PANEL_ASLEEP_LEAST_MS * NSEC_PER_MSEC) {
+		sleep_ms(PANEL_ASLEEP_LEAST_MS - (uint32_t)(ns / NSEC_PER_MSEC));
+	}
+	done = panel_send_all(panel_out);
+	sleep_ms(10);
+	done = done && panel_to(decon, fast) && light_send(number);
+	panel_asleep = false;
+	trigger(0, SHUT_ASLEEP | SHUT_FOR_CHANGE | SHUT_STILL, false);
+	sleep_ms(20);                                   /* (a picture in it) */
+	if (controller_stop()) {
+		done = panel_send_all(panel_on) && done;
+		controller_go();
+	}
+	return done;
+}
+
 int
 hakios_exynos_panel_light(uint32_t number)
 {
@@ -610,7 +675,9 @@ hakios_exynos_panel_light(uint32_t number)
 	if (firmware == 0 || !link_take()) {
 		return 0;
 	}
-	if (panel_ready()) {
+	if (panel_asleep) {
+		done = number == 0 || panel_wake(number);
+	} else if (panel_ready()) {
 		/* (a frame takes half a refresh: slept through, not waited for) */
 		for (unsigned waited = 0; waited < 8 && (rd(decon + GLOBAL_CONTROL) & IDLE) == 0; waited++) {
 			sleep_ms(1);
@@ -623,6 +690,9 @@ hakios_exynos_panel_light(uint32_t number)
 	link_leave();
 	if (done) {
 		light_sent = number;
+		if (number == 0 && !panel_asleep) {
+			panel_rest_soon();
+		}
 	}
 	return panel_state == PANEL_ANOTHER ? -1 : done;
 }
@@ -667,6 +737,13 @@ hakios_exynos_scan_fast(void)
 void
 hakios_exynos_scan_stop(void)
 {
+	if (panel_asleep) {                             /* (at the end of a run: nobody else runs, and nobody can wait) */
+		(void)panel_send_all(panel_out);
+		spin_us(10000);
+		(void)panel_send_all(panel_on);
+		panel_asleep = false;
+		trigger(0, SHUT_ASLEEP | SHUT_STILL, false);
+	}
 	if (fast && controller_stop()) {                /* (the loader's picture is as big as the firmware's) */
 		turn(false);
 	}
