@@ -109,6 +109,30 @@ look(const struct chip *c, unsigned turn)
 	}
 }
 
+/*
+ * Every register of the two chips' regulators, sixteen to a line: to be laid beside what the phone's own system leaves in
+ * them. Asked for as a register is (board/exynos_cores.c), with 4.
+ */
+extern volatile uint32_t hakios_ask_go;                 /* exynos_cores.c */
+
+static void
+all_registers(void)
+{
+	for (unsigned c = 0; c < sizeof(chips) / sizeof(chips[0]); c++) {
+		for (uint32_t row = 0; row < 0x100; row += 16) {
+			char line[16 * 2 + 1];
+
+			for (uint32_t i = 0; i < 16; i++) {
+				uint32_t value = 0;
+				const bool read = hakios_exynos_power_read(chips[c].block + row + i, &value);
+
+				(void)snprintf(line + i * 2, 3, read ? "%02x" : "--", value & 0xff);
+			}
+			hakios_say("registers: %s %02x: %s\n", chips[c].name, row, line);
+		}
+	}
+}
+
 static void
 rails_thread(void *arg __unused, wait_result_t result __unused)
 {
@@ -118,6 +142,10 @@ rails_thread(void *arg __unused, wait_result_t result __unused)
 		}
 		for (uint32_t waited = 0; waited < every; waited++) {
 			sleep_ms(1000);
+			if (hakios_ask_go == 4) {
+				hakios_ask_go = 0;
+				all_registers();
+			}
 			hakios_exynos_asked();
 		}
 		for (unsigned c = 0; c < sizeof(chips) / sizeof(chips[0]); c++) {
