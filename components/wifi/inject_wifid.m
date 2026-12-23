@@ -160,24 +160,24 @@ reason_of(NSError *error)
 static BOOL
 new_allow(id self, SEL cmd, NSInteger trigger, NSError **error)
 {
-	NSError *own = nil;
-	const BOOL yes = old_allow(self, cmd, trigger, error != NULL ? error : &own);
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	const BOOL yes = old_allow(self, cmd, trigger, to);
 
 	say("auto-join, trigger %ld: %s%s", (long)trigger, yes ? "allowed" : "NOT allowed: ",
-	    yes ? "" : reason_of(error != NULL ? *error : own).UTF8String);
+	    yes ? "" : reason_of(*to).UTF8String);
 	return yes;
 }
 
 static BOOL
 new_allow_known(id self, SEL cmd, id network, NSInteger trigger, id seamless, BOOL *defer, id queue, NSError **error, NSUInteger *reason)
 {
-	NSError *own = nil;
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
 	NSUInteger why = 0;
-	const BOOL yes = old_allow_known(self, cmd, network, trigger, seamless, defer, queue, error != NULL ? error : &own,
+	const BOOL yes = old_allow_known(self, cmd, network, trigger, seamless, defer, queue, to,
 	    reason != NULL ? reason : &why);
 
 	say("auto-join, trigger %ld: a known network is %s%s (%lu)", (long)trigger, yes ? "allowed" : "NOT allowed: ",
-	    yes ? "" : reason_of(error != NULL ? *error : own).UTF8String, (unsigned long)(reason != NULL ? *reason : why));
+	    yes ? "" : reason_of(*to).UTF8String, (unsigned long)(reason != NULL ? *reason : why));
 	return yes;
 }
 

@@ -248,7 +248,32 @@ namespace AppInstaller
 		[DllImport("user32.dll")]
 		static extern bool SetProcessDPIAware();
 
-		// "FILE" opens it in the window. "--install FILE LOG", "--check FILE LOG": no window, what is said goes to LOG.
+		// The window as it looks with FILE (or none) in it, off the screen, as a picture in PNG.
+		static void Picture(string png, string file)
+		{
+			Window window = new Window(file);
+			System.Windows.Forms.Timer wait = new System.Windows.Forms.Timer();
+
+			window.StartPosition = FormStartPosition.Manual;
+			window.Location = new Point(-4000, -4000);
+			window.ShowInTaskbar = false;
+			wait.Interval = 500;
+			wait.Tick += delegate {
+				if (window.busy || window.looking) {
+					return;
+				}
+				wait.Stop();
+				using (Bitmap bitmap = new Bitmap(window.Width, window.Height)) {
+					window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
+					bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+				}
+				window.Close();
+			};
+			window.Shown += delegate { wait.Start(); };
+			Application.Run(window);
+		}
+
+		// "FILE" opens it in the window. "--picture PNG [FILE]": the window's picture. "--install FILE LOG", "--check FILE LOG": no window, what is said goes to LOG.
 		[STAThread]
 		static int Main(string[] arguments)
 		{
@@ -277,6 +302,10 @@ namespace AppInstaller
 			SetProcessDPIAware();
 			Application.EnableVisualStyles();
 			Application.SetCompatibleTextRenderingDefault(false);
+			if (arguments.Length >= 2 && arguments[0] == "--picture") {
+				Picture(arguments[1], arguments.Length > 2 ? arguments[2] : null);
+				return 0;
+			}
 			Application.Run(new Window(arguments.Length == 1 ? arguments[0] : null));
 			return 0;
 		}
