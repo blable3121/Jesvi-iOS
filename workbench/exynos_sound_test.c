@@ -168,6 +168,41 @@ wires(void)
 	wire.sda = !low(3) && !wire.holds;
 }
 
+/* what the DMA has read, as it went over it: with the model's lock, and always before its place is told */
+static int16_t played[48000 * 12];
+static volatile uint32_t played_count;
+
+static void
+dma_catches_up(void)
+{
+	static uint64_t began, done;
+
+	if (!stream_runs()) {
+		began = 0;
+		return;
+	}
+	if (began != dma_began) {
+		began = dma_began;
+		done = 0;
+	}
+	for (const uint64_t now = (now_us() - began) * 48 / 1000; done < now; done++) {
+		if (played_count < sizeof(played) / 2) {
+			played[played_count++] = ((int16_t *)low_memory)[2 * (done % DMA_FRAMES)];
+		}
+	}
+}
+
+static void *
+dma_reads(void *unused)
+{
+	for (;; usleep(1000)) {
+		pthread_mutex_lock(&model);
+		dma_catches_up();
+		pthread_mutex_unlock(&model);
+	}
+	return unused;
+}
+
 /* ---- the processor's side ------------------------------------------------------------------------------------- */
 
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
@@ -192,6 +227,8 @@ hakios_test_rd(vm_offset_t a)
 		value = *reg(ABOX + ABOX_MEMORY_ASKED);
 	} else if (a == DMA3 + DMA_STATE) {
 		const uint32_t at = stream_runs() ? (uint32_t)((now_us() - dma_began) * 48 / 1000 % DMA_FRAMES) * 4 : 0;
+
+		dma_catches_up();
 
 		value = (*reg(DMA3) & 1) << 31 | at / DMA_PIECE_BYTES << 20 | at % DMA_PIECE_BYTES;
 	} else if (a == GPP4 + 4) {
@@ -244,35 +281,6 @@ bool hakios_audio_volume(uint32_t *b, bool *m, uint32_t *g) { *b = volume_below;
 bool hakios_audio_recording_fed(void) { return false; }
 void hakios_audio_record_fed(const int16_t *f, uint32_t n) { (void)f; (void)n; }
 uint32_t hakios_exynos_bank_busy;
-
-/* what the DMA has read, as it went over it */
-static int16_t played[48000 * 12];
-static volatile uint32_t played_count;
-
-static void *
-dma_reads(void *unused)
-{
-	uint64_t began = 0, done = 0;
-
-	for (;; usleep(1000)) {
-		pthread_mutex_lock(&model);
-		if (!stream_runs()) {
-			began = 0;
-		} else {
-			if (began != dma_began) {
-				began = dma_began;
-				done = 0;
-			}
-			for (const uint64_t now = (now_us() - began) * 48 / 1000; done < now; done++) {
-				if (played_count < sizeof(played) / 2) {
-					played[played_count++] = ((int16_t *)low_memory)[2 * (done % DMA_FRAMES)];
-				}
-			}
-		}
-		pthread_mutex_unlock(&model);
-	}
-	return unused;
-}
 
 static uint32_t
 level_of(uint8_t address)

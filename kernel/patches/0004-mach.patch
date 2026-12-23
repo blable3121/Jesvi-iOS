@@ -463,6 +463,24 @@ diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
  				/* secondary can only run realtime thread */
  				if (select_outcome == IDLE_NONE) {
  					select_outcome = IDLE_SMT_PAIR_REALTIME;
+diff --git a/osfmk/kern/sched_rt.c b/osfmk/kern/sched_rt.c
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -85,6 +85,14 @@ sched_realtime_timebase_init(void)
+ 	clock_interval_to_absolutetime_interval(50, NSEC_PER_USEC, &abstime);
+ 	assert((abstime >> 32) == 0 && (uint32_t)abstime != 0);
+ 	min_rt_quantum = (uint32_t)abstime;
++	/*
++	 * CoreAudio asks for the least there is as an iPhone counts them, 1200 ticks of 24 MHz, whatever
++	 * mach_timebase_info() says: with a faster timebase that is less than 50 us, its thread is refused,
++	 * and no sound ever starts.
++	 */
++	if (min_rt_quantum > 1200) {
++		min_rt_quantum = 1200;
++	}
+ 
+ 	/* maximum rt computation (50 ms) */
+ 	clock_interval_to_absolutetime_interval(
 diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
