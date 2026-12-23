@@ -444,6 +444,18 @@ tone(void)
 
 /* ---- the feeder's thread -------------------------------------------------------------------------------------- */
 
+/* What the DMA has read is silence from then on: should nobody come in time, it goes over that and not over old sound. */
+static void
+forget(uint64_t from, uint64_t to)
+{
+	while (from < to) {
+		const uint32_t at = (uint32_t)(from % DMA_FRAMES), count = MIN((uint32_t)(to - from), DMA_FRAMES - at);
+
+		abox_memory_write(buffer + at * HAKIOS_AUDIO_FRAME, NULL, count * HAKIOS_AUDIO_FRAME);
+		from += count;
+	}
+}
+
 /* From the first sound to three seconds after the last. False: something did not go as it should. */
 static bool
 play(void)
@@ -451,7 +463,7 @@ play(void)
 	const vm_offset_t dma = abox + SPEAKERS_DMA;
 	uint64_t read, written, moved = now_us(), looked = 0, faults_looked = moved;
 	const uint64_t began = moved;
-	uint32_t last, was_dry = dry, was_late = late;
+	uint32_t last, was_dry = dry, was_late = late, longest = 0;
 	bool ok = true;
 
 	stream(true);
@@ -467,7 +479,11 @@ play(void)
 		const uint32_t at = abox_dma_at(dma, DMA_PIECE_BYTES, DMA_BYTES) / HAKIOS_AUDIO_FRAME;
 		const uint64_t now = now_us();
 
-		read += (at + DMA_FRAMES - last) % DMA_FRAMES;
+		const uint32_t passed = (at + DMA_FRAMES - last) % DMA_FRAMES;
+
+		forget(read, read + passed);
+		read += passed;
+		longest = MAX(longest, passed);
 		if (at != last) {
 			last = at;
 			moved = now;
@@ -504,8 +520,8 @@ play(void)
 	amplifiers_down();
 	stream(false);
 	__atomic_store_n(&ring_out, __atomic_load_n(&ring_in, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
-	hakios_say("sound: played for %llu ms: silence put in %u times, late %u times%s\n", (now_us() - began) / 1000, dry - was_dry,
-	    late - was_late, ok ? "" : "; BROKEN OFF");
+	hakios_say("sound: played for %llu ms: silence put in %u times, late %u times, %u ms between two looks at the most%s\n", (now_us() - began) / 1000,
+	    dry - was_dry, late - was_late, longest * 1000 / HAKIOS_AUDIO_RATE, ok ? "" : "; BROKEN OFF");
 	return ok;
 }
 
