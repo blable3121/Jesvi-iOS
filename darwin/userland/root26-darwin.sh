@@ -507,6 +507,9 @@ echo "/hakios/lib/libhakios-wifid.dylib wifid" >> $T/etc/inject.conf
 # the programs that show icons, and the one that draws them: what was drawn at the last start is used again (src:
 # components/icons/inject_icons.m)
 echo "/hakios/lib/libhakios-icons.dylib SpringBoard iconservicesagent Preferences chronod" >> $T/etc/inject.conf
+# the applications with pictures for a wide-color display alone, which this display is not told to be (src:
+# components/pictures/inject_pictures.m). Without it Journal, for one, stops where it asks for one of them.
+echo "/hakios/lib/libhakios-pictures.dylib Journal JournalWidgets JournalWidgetsSecure Reminders Fitness FindMy Photos MobileSMS Music AppStore FaceTime Podcasts Preview Tips Preferences bug_probe" >> $T/etc/inject.conf
 # cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
 # components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf

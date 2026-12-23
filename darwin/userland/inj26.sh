@@ -110,6 +110,8 @@ $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installd.dylib -
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-wifid.dylib -framework Foundation -lobjc -o "$O/libhakios-wifid.dylib" "$RN/../components/wifi/inject_wifid.m" "$RN/../components/wifi/known_list.m"
 # the icons drawn at the last start used again, and when each name under them is drawn (components/icons/inject_icons.m)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-icons.dylib -framework Foundation -lobjc -o "$O/libhakios-icons.dylib" "$RN/../components/icons/inject_icons.m"
+# a picture an app has for a wide-color display alone, found on this one too (components/pictures/inject_pictures.m)
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-pictures.dylib -framework Foundation -lobjc -o "$O/libhakios-pictures.dylib" "$RN/../components/pictures/inject_pictures.m"
 # the brightness slider and Auto-Brightness to the kernel's hw.backlight (any device: components/brightness/inject_brightness.c)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
 # Weather's saved state written in the order it is read (WeatherCore's AppConfiguration and five pieces of
