@@ -17,6 +17,7 @@
  * battery at 48 C the light goes out, and stays out until it is asked for anew below 46 C, as torch.c has it.
  */
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
