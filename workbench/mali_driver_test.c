@@ -78,6 +78,10 @@ static volatile uint32_t left_panel;            /* how often the picture has lef
 static volatile unsigned panel_looks, panel_leaves_after;
 void hakios_tl(const char *format, ...) { (void)format; }
 
+static unsigned rested;
+void hakios_exynos_rests(uint32_t home);
+void hakios_exynos_rests(uint32_t home) { rested += home == 0x2200; }
+
 void
 hakios_display_poll_settle(void)
 {

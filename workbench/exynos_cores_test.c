@@ -34,15 +34,41 @@ hakios_test_smc(uint64_t function, uint64_t what, uint64_t access, uint64_t kind
 	*(what == SMC_PART_GOES ? &goes : &comes) += 1;
 	return 0;
 }
+/* the registers of the clocks that are to stand still: any place in the parts' pages */
+static struct { vm_offset_t at; uint32_t value; } others[256];
+static bool dark(vm_offset_t a)
+{
+	const uint32_t home = rest_home((uint32_t)a);
+
+	return home != 0 && (alive[home / 4 + 1] & 1) == 0;
+}
 static uint32_t *
 reg(vm_offset_t a)
 {
+	if (a < PMU_ALIVE || a >= PMU_INTR_GEN + 0x1000) {
+		if (dark(a)) {
+			failures++;
+			fprintf(stderr, "FAIL: %lx touched without power\n", (unsigned long)a);
+		}
+	}
 	for (unsigned i = 0; i < PARTS; i++) {
 		if (a >= parts[i].clocks && a < parts[i].clocks + 0x4000) {
 			return &clock_words[i][(a - parts[i].clocks) / 4];
 		}
 	}
-	return a >= PMU_INTR_GEN ? &gen[(a - PMU_INTR_GEN) / 4] : &alive[(a - PMU_ALIVE) / 4];
+	if (a >= PMU_ALIVE && a < PMU_INTR_GEN + 0x1000) {
+		return a >= PMU_INTR_GEN ? &gen[(a - PMU_INTR_GEN) / 4] : &alive[(a - PMU_ALIVE) / 4];
+	}
+	for (unsigned i = 0; i < 256; i++) {
+		if (others[i].at == 0) {
+			others[i].at = a;
+			others[i].value = 0x80000001;
+		}
+		if (others[i].at == a) {
+			return &others[i].value;
+		}
+	}
+	abort();
 }
 uint32_t hakios_test_rd(vm_offset_t a) { return *reg(a); }
 void
@@ -67,7 +93,7 @@ main(int argc, char **argv __unused)
 	static const uint32_t int_en[CORES] = { 0x1044, 0x10c4, 0x1144, 0x11c4, 0x1344, 0x13c4, 0x1544, 0x15c4 };
 
 	if (argc < 2) {
-		printf("each_core_its_own\nparts_lose_their_power\n");
+		printf("each_core_its_own\nparts_lose_their_power\nclocks_rest\nclocks_left_alone\n");
 		return 0;
 	}
 	for (unsigned i = 0; i < PARTS; i++) {
@@ -99,6 +125,27 @@ main(int argc, char **argv __unused)
 			}
 		}
 		CHECK(!hakios_exynos_part_off(0x1234));
+		fprintf(stderr, "exynos_cores_test: %s\n", failures ? "FAILED" : "ok");
+		return failures != 0;
+	}
+	for (unsigned i = 0; i < sizeof(rest_homes) / sizeof(rest_homes[0]); i++) {
+		alive[rest_homes[i].at / 4 + 1] = 1;
+	}
+	if (strncmp(argv[1], "clocks_", 7) == 0) {
+		const bool all = strcmp(argv[1], "clocks_rest") == 0;
+
+		boot_args = all ? "domains=0" : "domains=0 rests=0";
+		alive[0x1900 / 4 + 1] = 0;                                      /* (the sound's part is off) */
+		hakios_exynos_cores_init();
+		CHECK(!all || (*reg(0x1a030844) == 0x80000001 && *reg(0x1d020844) == 0x80000001 && *reg(0x1d030844) == 0x80000021));
+		CHECK(*reg(0x15820104) == (all ? ~0u : 0x80000001) && *reg(0x15820108) == (all ? 0x80000000 : 0x80000001));
+		CHECK(*reg(0x1bc20104) == (all ? 0x7fffffff : 0x80000001) && *reg(0x1bd3623c) == (all ? 1 : 0x80000001));
+		CHECK((rests_changed > 100) == all);
+		alive[0x1900 / 4 + 1] = 1;                                      /* it has power again: now its own, and nobody else's */
+		*reg(0x15820104) = 5;
+		hakios_exynos_rests(0x1900);
+		CHECK(*reg(0x18c10104) == (all ? ~0u : 0x80000001) && *reg(0x15820104) == 5);
+		CHECK(rest_pages[95].map == 0);
 		fprintf(stderr, "exynos_cores_test: %s\n", failures ? "FAILED" : "ok");
 		return failures != 0;
 	}

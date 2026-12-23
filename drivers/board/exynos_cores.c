@@ -21,6 +21,7 @@
 
 #include "board.h"
 #include "exynos_power.h"
+#include "exynos_rest.h"
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
@@ -129,6 +130,74 @@ smc(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 }
 #endif
 
+/* ---- clocks that stand still by themselves ---- */
+
+static uint32_t rests = ~0u, rests_changed;
+static struct { uint32_t at; vm_offset_t map; } rest_pages[96];         /* (each mapped once: a part comes back many times) */
+
+static vm_offset_t
+rest_reg(uint32_t at)
+{
+	for (unsigned i = 0; i < sizeof(rest_pages) / sizeof(rest_pages[0]); i++) {
+		if (rest_pages[i].map == 0) {
+			rest_pages[i].at = at & ~0xfffu;
+			rest_pages[i].map = ml_io_map(at & ~0xfffu, 0x1000);
+		}
+		if (rest_pages[i].at == (at & ~0xfffu)) {
+			return rest_pages[i].map + (at & 0xfff);
+		}
+	}
+	return 0;
+}
+
+static uint32_t
+rest_home(uint32_t at)
+{
+	for (unsigned i = 0; i < sizeof(rest_homes) / sizeof(rest_homes[0]); i++) {
+		if (rest_homes[i].top == at >> 20) {
+			return rest_homes[i].at;
+		}
+	}
+	return 0;                       /* (always has power) */
+}
+
+/* One of them, if it belongs to the part at HOME in the PMU (~0: whichever has power). */
+static void
+rest_set(uint32_t home, uint32_t at, uint32_t mask, uint32_t value, enum rest_kind kind)
+{
+	const uint32_t its = rest_home(at);
+	const vm_offset_t reg = rest_reg(at);
+	uint32_t now;
+
+	if (reg == 0 || (rests >> kind & 1) == 0 || (home != ~0u && its != home) || (its != 0 && (rd(pmu + its + 4) & 1) == 0)) {
+		return;
+	}
+	now = rd(reg);
+	if ((now & mask) != value) {
+		wr(reg, (now & ~mask) | value);
+		rests_changed++;
+	}
+}
+
+/* Those of a part that has its power back (it had forgotten them), or with ~0 of all there are. */
+void
+hakios_exynos_rests(uint32_t home)
+{
+	if (pmu == 0 || rests == 0) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(rest_buses) / sizeof(rest_buses[0]); i++) {
+		rest_set(home, rest_buses[i] + 0x104, ~0u, ~0u, REST_BUS);
+	}
+	for (unsigned i = 0; i < sizeof(rest_memories) / sizeof(rest_memories[0]); i++) {
+		rest_set(home, rest_memories[i] + 0x108, 1, 0, REST_BUS);
+	}
+	for (unsigned i = 0; i < sizeof(rest_rows) / sizeof(rest_rows[0]); i++) {
+		rest_set(home, rest_rows[i].at, rest_rows[i].mask, rest_rows[i].value, (enum rest_kind)rest_rows[i].kind);
+	}
+	__builtin_arm_dsb(0xf);
+}
+
 static bool
 part_off(const struct part *p)
 {
@@ -172,6 +241,7 @@ hakios_exynos_part_on(uint32_t at, uint32_t access)
 		spin_us(10);
 	}
 	(void)smc(SMC_PART, SMC_PART_COMES, access, SMC_PART_ACCESS);
+	hakios_exynos_rests(at);
 	for (unsigned p = 0; p < PARTS; p++) {
 		if (parts[p].at == at && at == KEEPS && is_kept) {
 			const vm_offset_t clocks = ml_io_map(parts[p].clocks, 0x4000);
@@ -233,5 +303,8 @@ hakios_exynos_cores_init(void)
 		core_power(n < 6 ? n : 0x100 | (n - 6), false);         /* (what the run before left said) */
 	}
 	__atomic_store_n(&psci_smp_core_power, core_power, __ATOMIC_RELEASE);
+	(void)PE_parse_boot_argn("rests", &rests, sizeof(rests));
+	hakios_exynos_rests(~0u);
+	hakios_say("cores: %u of the chip's clocks told to stand still when nobody needs them\n", rests_changed);
 	parts_off();
 }

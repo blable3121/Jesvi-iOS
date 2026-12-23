@@ -49,6 +49,7 @@
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
+extern void hakios_exynos_rests(uint32_t home);         /* (board/exynos_cores.c: the clocks of a part that has its power back) */
 extern void hakios_display_poll_settle(void);           /* (iokit/MiniIOMobileFramebuffer.cpp: what is on the panel, looked at) */
 
 /* ---- registers ---------------------------------------------------------------------------------------------- */
@@ -845,6 +846,7 @@ domain_cycle(void)
 		return false;
 	}
 	smc(SMC_POWER_DOMAIN, 1, SMC_POWER_DOMAIN_G3D, 2);
+	hakios_exynos_rests(PMU_G3D_CONFIGURATION);
 	reachable = true;
 	return true;
 }
