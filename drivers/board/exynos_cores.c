@@ -289,35 +289,23 @@ parts_off(void)
 
 /*
  * The two PCIe links nobody uses here (the third is Wi-Fi's): the firmware leaves their analogue halves awake, on a supply
- * of 0.85 V.  Each given the chip's own 100 MHz, told to rest, and cut off.  links=0: left as they are.
+ * of 0.85 V.  Cut off from it (their own registers cannot be asked: they have no clock).  links=0: left as they are.
  */
 static void
 links_off(void)
 {
-	static const struct { uint32_t clock, analogue, power; } links[] = {
-		{ 0x13021060, 0x13350400, 0x1586071c }, { 0x13c20800, 0x13d50400, 0x15860720 },
-	};
+	static const uint32_t links[] = { 0x1586071c, 0x15860720 };
 	uint32_t mask = 3;
 
 	(void)PE_parse_boot_argn("links", &mask, sizeof(mask));
 	for (unsigned i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
-		const vm_offset_t clock = rest_reg(links[i].clock), analogue = rest_reg(links[i].analogue),
-		    power = rest_reg(links[i].power);
+		const vm_offset_t power = rest_reg(links[i]);
+		const uint32_t was = rd(power);
 
-		if (clock == 0 || analogue == 0 || power == 0) {
-			return;
+		if ((mask & 1u << i) != 0) {
+			wr(power, was & ~1u);
 		}
-		hakios_say("cores: PCIe link %u: power %x, clock %x\n", i, rd(power), rd(clock));
-		if ((mask & 1u << i) == 0) {
-			continue;
-		}
-		wr(power, rd(power) | 1);
-		delay(10);
-		wr(clock, (rd(clock) & ~(1u << 5)) | 1u << 4);
-		wr(analogue, 0x23);
-		delay(10);
-		wr(power, rd(power) & ~1u);
-		hakios_say("cores: PCIe link %u: put to rest\n", i);
+		hakios_say("cores: PCIe link %u's power: %x, now %x\n", i, was, rd(power));
 	}
 }
 
