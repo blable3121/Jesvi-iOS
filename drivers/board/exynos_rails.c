@@ -60,6 +60,7 @@ static const struct chip chips[] = {
 static uint32_t every;
 
 void hakios_exynos_rails_init(void);
+void hakios_exynos_asked(void);                          /* exynos_cores.c */
 
 static void
 choose(const struct chip *c, unsigned turn)
@@ -117,6 +118,7 @@ rails_thread(void *arg __unused, wait_result_t result __unused)
 		}
 		for (uint32_t waited = 0; waited < every; waited++) {
 			sleep_ms(1000);
+			hakios_exynos_asked();
 		}
 		for (unsigned c = 0; c < sizeof(chips) / sizeof(chips[0]); c++) {
 			look(&chips[c], turn);

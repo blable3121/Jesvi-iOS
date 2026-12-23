@@ -287,6 +287,60 @@ parts_off(void)
 	    were_off, kept);
 }
 
+/*
+ * The two PCIe links nobody uses here (the third is Wi-Fi's): the firmware leaves their analogue halves awake, on a supply
+ * of 0.85 V.  Each given the chip's own 100 MHz, told to rest, and cut off.  links=0: left as they are.
+ */
+static void
+links_off(void)
+{
+	static const struct { uint32_t clock, analogue, power; } links[] = {
+		{ 0x13021060, 0x13350400, 0x1586071c }, { 0x13c20800, 0x13d50400, 0x15860720 },
+	};
+	uint32_t mask = 3;
+
+	(void)PE_parse_boot_argn("links", &mask, sizeof(mask));
+	for (unsigned i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+		const vm_offset_t clock = rest_reg(links[i].clock), analogue = rest_reg(links[i].analogue),
+		    power = rest_reg(links[i].power);
+
+		if (clock == 0 || analogue == 0 || power == 0) {
+			return;
+		}
+		hakios_say("cores: PCIe link %u: power %x, clock %x\n", i, rd(power), rd(clock));
+		if ((mask & 1u << i) == 0) {
+			continue;
+		}
+		wr(power, rd(power) | 1);
+		delay(10);
+		wr(clock, (rd(clock) & ~(1u << 5)) | 1u << 4);
+		wr(analogue, 0x23);
+		delay(10);
+		wr(power, rd(power) & ~1u);
+		hakios_say("cores: PCIe link %u: put to rest\n", i);
+	}
+}
+
+/* For looking at a register of the running phone from outside: a word is written to hakios_ask_go (1 read, 2 write). */
+volatile uint32_t hakios_ask_at, hakios_ask_value, hakios_ask_go;
+void hakios_exynos_asked(void);
+
+void
+hakios_exynos_asked(void)
+{
+	const uint32_t go = hakios_ask_go, at = hakios_ask_at;
+	const vm_offset_t reg = go != 0 ? rest_reg(at & ~3u) : 0;
+
+	if (reg != 0) {
+		hakios_ask_go = 0;
+		if (go == 2) {
+			wr(reg, hakios_ask_value);
+		}
+		hakios_say("asked: %08x: %08x %08x %08x %08x\n", at, rd(reg), (at & 0xfff) < 0xffd ? rd(reg + (go == 3 ? 4 : 0)) : 0,
+		    go == 3 ? rd(reg + 8) : 0, go == 3 ? rd(reg + 12) : 0);
+	}
+}
+
 void
 hakios_exynos_cores_init(void)
 {
@@ -307,4 +361,5 @@ hakios_exynos_cores_init(void)
 	hakios_exynos_rests(~0u);
 	hakios_say("cores: %u of the chip's clocks told to stand still when nobody needs them\n", rests_changed);
 	parts_off();
+	links_off();
 }
