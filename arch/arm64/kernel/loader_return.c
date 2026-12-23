@@ -26,6 +26,7 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
+#include <dev/board/drop_box.h>
 #include <vm/vm_compressor_xnu.h>  /* xnu-12377 split */
 
 /*
@@ -463,6 +464,11 @@ struct loader_live {
 	 * write, let go of by the loader: loader_usb_borrow() */
 	volatile uint64_t usb_wanted;
 	volatile uint64_t usb_lent;
+	uint64_t magic6;                /* "XNULIVE6": what follows is there */
+	/* a box in memory that the loader puts a computer's files into (drivers/board/drop_box.c): its physical address and size,
+	 * how much of a piece is in it (the loader writes it when it is 0, 0 is written here), and words for the computer */
+	volatile uint64_t drop, drop_size, drop_full;
+	char drop_words[DROP_WORDS + 1];
 };
 
 /*
@@ -481,7 +487,42 @@ struct loader_live loader_live = {
 	.magic3 = 0x334556494c554e58ULL,
 	.magic4 = 0x344556494c554e58ULL,
 	.magic5 = 0x354556494c554e58ULL,
+	.magic6 = 0x364556494c554e58ULL,
 };
+
+/* The box of /dev/hakios-drop (drivers/board/drop_box.h). */
+void
+loader_drop_open(uint64_t phys, uint64_t size)
+{
+	loader_live.drop = 0;
+	__builtin_arm_dmb(0xb);
+	loader_live.drop_full = 0;
+	loader_live.drop_size = size;
+	__builtin_arm_dmb(0xb);
+	loader_live.drop = phys;
+}
+
+uint64_t
+loader_drop_full(void)
+{
+	const uint64_t full = loader_live.drop_full;
+
+	__builtin_arm_dmb(0xb);
+	return full;
+}
+
+void
+loader_drop_taken(void)
+{
+	__builtin_arm_dmb(0xb);
+	loader_live.drop_full = 0;
+}
+
+void
+loader_drop_say(const char *words)
+{
+	strlcpy(loader_live.drop_words, words, sizeof(loader_live.drop_words));
+}
 
 /*
  * The USB port asked of the loader, or given back to it. True once it has let go: from then on the controller is the

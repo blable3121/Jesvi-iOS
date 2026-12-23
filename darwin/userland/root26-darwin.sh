@@ -83,6 +83,11 @@ pac_strip "$OBJ/record_test"
 $DYN -framework CoreFoundation -framework Security -o "$OBJ/wifipw_test" "$US/src/wifipw_test.c"
 pac_strip "$OBJ/wifipw_test"
 "$LDID" -S"$US/src/wifipw_test.entitlements" "$OBJ/wifipw_test"
+# applications a computer sends, installed by Apple's installer (components/installer/appd.m), with the rights Apple's own
+# mobile_installation_proxy has
+$DYN -fobjc-arc -framework Foundation -o "$OBJ/hakios-appd" "$RN/../components/installer/appd.m"
+pac_strip "$OBJ/hakios-appd"
+"$LDID" -S"$RN/../components/installer/appd.entitlements" "$OBJ/hakios-appd"
 # the device's name as Settings > General > About sets it, through lockdownd, and read back from its keepers
 # (darwin/userland/devname_test.c: devname_test [NAME]), with the entitlements lockdownd asks of a client that sets it and
 # configd of one that reads it
@@ -112,6 +117,7 @@ cp "$OBJ/var_store" "$T/bin/var_store"
 cp "$OBJ/to_bench" "$T/bin/to_bench"
 cp "$OBJ/net_test" "$T/bin/net_test"
 cp "$OBJ/devname_test" "$T/bin/devname_test"
+cp "$OBJ/hakios-appd" "$T/bin/hakios-appd"
 cp "$OBJ/oslog" "$T/bin/oslog"
 cp "$OBJ/blue_test" "$T/bin/blue_test"
 # EXTRA_BIN="FILE ...": more programs of ours for a job list (a probe), into /hakios/bin, through pacstrip as the others
@@ -488,6 +494,9 @@ echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
 # hw.backlight; backboardd for CoreBrightness's own side (src: components/brightness/inject_brightness.c). It does
 # nothing where the kernel has no backlight (boot-arg backlight=0).
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
+# installd: what an application's signature says is taken for true, there being no AMFI to ask (src:
+# components/installer/inject_installd.m)
+echo "/hakios/lib/libhakios-installd.dylib installd" >> $T/etc/inject.conf
 # cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
 # components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf

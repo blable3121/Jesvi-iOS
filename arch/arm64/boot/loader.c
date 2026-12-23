@@ -59,6 +59,7 @@
 #include "src/usb_lend.c"         /* the port lent to a kernel that has headphones in it, and taken back */
 #include "src/dsu_write.c"        /* the system image written through its extents, and nowhere else */
 #include "src/dsu.c"              /* the Darwin system image as an Android DSU image ("oem dsu") */
+#include "src/drop.c"             /* files for the system that runs, from a computer (/dev/hakios-drop) */
 #include "src/download.c"         /* where a download over USB goes, and how much of it fits */
 #include "src/commands.c"         /* the commands taken over USB */
 #include "src/ramfb.c"            /* QEMU's display in the shape of the phone's screen */

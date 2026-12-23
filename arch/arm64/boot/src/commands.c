@@ -7,7 +7,9 @@ fb_command(char *cmd)
 	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
 
 	{
-		if (busy && (starts_with(cmd, "oem ramdisk") || starts_with(cmd, "download:") || starts_with(cmd, "oem run") ||
+		if (busy && starts_with(cmd, "download:")) {
+			drop_receive(cmd + 9);
+		} else if (busy && (starts_with(cmd, "oem ramdisk") || starts_with(cmd, "oem run") ||
 		    starts_with(cmd, "oem selftest") || starts_with(cmd, "oem hang") || starts_with(cmd, "oem recording") ||
 		    starts_with(cmd, "oem sound") || starts_with(cmd, "oem clearscreen") || starts_with(cmd, "oem memmap"))) {
 			fb_reply("FAIL", "a kernel is running (oem stop ends it)");
@@ -31,12 +33,24 @@ fb_command(char *cmd)
 				uint64_t before, room;
 				char size[24];
 
-				if (download_room(download_to_ramdisk, download_ramdisk_append, download_ramdisk_patch, resident_rd_size, win_size,
-				    &before, &room) != NULL) {
+				if (busy) {
+					room = drop_box() != NULL ? drop_box()->drop_size : 0;
+				} else if (download_room(download_to_ramdisk, download_ramdisk_append, download_ramdisk_patch, resident_rd_size,
+				    win_size, &before, &room) != NULL) {
 					room = 0;
 				}
 				format_into(size, sizeof(size), "0x%x", room < 0xffffffffULL ? room : 0xffffffffULL);
 				fb_reply("OKAY", size);
+			} else if (str_eq(var, "drop")) {
+				char box[40];
+
+				drop_told(box, sizeof(box));
+				fb_reply("OKAY", box);
+			} else if (starts_with(var, "words") && var[5] >= '0' && var[5] <= '2' && var[6] == 0) {
+				char words[DROP_WORDS_AT_ONCE + 1];
+
+				drop_words(words, (uint32_t)(var[5] - '0'));
+				fb_reply("OKAY", words);
 			} else if (str_eq(var, "result")) {
 				fb_reply("OKAY", last_result);
 			} else if (str_eq(var, "screen") && SCREEN.base != 0) {
