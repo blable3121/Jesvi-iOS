@@ -820,13 +820,13 @@ hakios_exynos_clock_hint(void)
 	moves();
 }
 
-/* BEGUN: the window server begins one; else one is on its way to the panel */
+/* BEGUN: the window server begins one, and it says so up to three times; else one is on its way to the panel, and is counted */
 void
 hakios_exynos_clock_frame(bool begun)
 {
 	uint32_t alone = os_atomic_load(&frames_alone, relaxed);
 
-	if (begun) {
+	if (!begun) {
 		const uint64_t now = mach_absolute_time(), was = os_atomic_xchg(&framed_at, now, relaxed);
 
 		alone = now - was < frame_alone ? 0 : MIN(alone + 1, FRAMES_ALONE + 1);

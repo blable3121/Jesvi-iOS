@@ -458,9 +458,11 @@ main(int argc, char **argv)
 		while_moving = 300;
 		framed_at = mach_absolute_time() - 1000;
 		for (int i = 0; i < 10; i++) {
-			moved_at = 0;
-			hakios_exynos_clock_frame(true);
-			CHECK((moved_at != 0) == (i < FRAMES_ALONE), "frame %d alone", i);
+			for (int said = 0; said < 3; said++) {
+				moved_at = 0;
+				hakios_exynos_clock_frame(true);
+				CHECK((moved_at != 0) == (i <= FRAMES_ALONE), "frame %d alone", i);
+			}
 			moved_at = 0;
 			hakios_exynos_clock_frame(false);
 			CHECK((moved_at != 0) == (i < FRAMES_ALONE), "frame %d alone, shown", i);
@@ -468,15 +470,16 @@ main(int argc, char **argv)
 		}
 		framed_at = mach_absolute_time();
 		frame_alone = 1ull << 40;
-		hakios_exynos_clock_frame(true);
+		hakios_exynos_clock_frame(false);
 		CHECK(moved_at != 0, "two near each other");
 		frame_alone = 30;
 		for (int i = 0; i < 10; i++) {
 			framed_at -= 1000;
-			hakios_exynos_clock_frame(true);
+			hakios_exynos_clock_frame(false);
 		}
 		moved = moved_at = 0;
 		hakios_exynos_clock_frame(true);
+		CHECK(moved_at == moved, "begun, and alone for long");
 		framed_at -= 1000;
 		hakios_exynos_clock_hint();
 		CHECK(moved_at != moved, "a touch");
