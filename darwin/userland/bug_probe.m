@@ -120,6 +120,27 @@ files(void)
 			printf("bug_probe: the volume of %s: error %d, record %p\n", i == 0 ? "/" : "/private/var", error, volume[0]);
 			fflush(stdout);
 		}
+		/* the steps of it, one by one */
+		for (int i = 0; i < 4; i++) {
+			struct shared { uint8_t *info; void *more[3]; };
+			NSString *path = @[@"/", @"/private/var", @"/private/var/mobile", @"/System"][i];
+			CFURLRef url = (__bridge CFURLRef)[NSURL fileURLWithPath:path isDirectory:YES];
+			uint8_t with = 0;
+			static uint8_t record[8192];
+			struct shared is = ((struct shared (*)(void *))(0x2116a2d1c + (uintptr_t)slide))(&with);
+			int error = ((int (*)(void *, CFURLRef, int, bool, bool, bool, int))(0x21178cc3c + (uintptr_t)slide))(is.info, url, 0, true, true, false, 0);
+			uint32_t flags;
+			bool device = ((bool (*)(CFURLRef, uint64_t))(0x211640c14 + (uintptr_t)slide))(url, 0x10000);
+
+			memcpy(&flags, is.info + 123, sizeof(flags));
+			printf("bug_probe: %s: TFSInfo: error %d, flags %#x (directory %d, volume %d), device's own file system: %s\n", path.UTF8String, error,
+			    flags, flags >> 5 & 1, flags >> 8 & 1, device ? "YES" : "no");
+			fflush(stdout);
+			memset(record, 0, sizeof(record));
+			error = ((int (*)(CFURLRef, void *))(0x2116416c4 + (uintptr_t)slide))(url, record);
+			printf("bug_probe: %s: its volume's record: error %d\n", path.UTF8String, error);
+			fflush(stdout);
+		}
 		id n = ((id (*)(id, SEL, id))objc_msgSend)(node, sel_registerName("fiNodeFromURL:"), [NSURL fileURLWithPath:@"/private/var/mobile"]);
 		printf("bug_probe: a node for the home: %s\n", [n description].UTF8String ?: "nil");
 	});
@@ -185,31 +206,40 @@ looked_at(NSString *path, NSString *name, unsigned long long size)
 static void
 gallery(bool anew)
 {
-	static const char *const at = "/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore";
-	NSDirectoryEnumerator *all = [NSFileManager.defaultManager enumeratorAtPath:@(at)];
-	unsigned files = 0, small = 0, said = 0;
-	unsigned long long bytes = 0;
+	static const char *const places[] = {
+		"/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore",
+		"/private/var/mobile/Library/Application Support/PosterBoard", "/private/var/mobile/Library/PosterBoard",
+		"/private/var/mobile/Library/Caches", "/private/var/mobile/Library/SpringBoard", "/private/var/mobile/Containers/Data",
+	};
 
-	for (NSString *name in all) {
-		if (![name.pathComponents.lastObject containsString:@"gallery"] && ![name containsString:@"gallery/"]) {
-			continue;
-		}
-		const unsigned long long size = all.fileAttributes.fileSize;
+	for (unsigned i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+		NSDirectoryEnumerator *all = [NSFileManager.defaultManager enumeratorAtPath:@(places[i])];
+		unsigned files = 0, said = 0;
+		unsigned long long bytes = 0;
 
-		files++;
-		bytes += size;
-		small += size < 8192;
-		if (said++ < 200) {
-			looked_at([@(at) stringByAppendingPathComponent:name], name, size);
-		}
-		if (anew && [name hasSuffix:@"gallery-index.json"]) {
-			NSString *from = [@(at) stringByAppendingPathComponent:name], *to = [from stringByAppendingString:@".old"];
+		for (NSString *name in all) {
+			const unsigned long long size = all.fileAttributes.fileSize;
+			NSString *whole = [@(places[i]) stringByAppendingPathComponent:name];
+			const bool of_it = i < 3 || [name localizedCaseInsensitiveContainsString:@"poster"] || [name localizedCaseInsensitiveContainsString:@"wallpaper"];
 
-			unlink(to.fileSystemRepresentation);
-			printf("bug_probe: put aside: %s\n", rename(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0 ? "yes" : strerror(errno));
+			if (![all.fileAttributes.fileType isEqual:NSFileTypeRegular] || !of_it) {
+				continue;
+			}
+			files++;
+			bytes += size;
+			if (size > 3000 && said++ < 60) {
+				looked_at(whole, name, size);
+			}
+			if (anew && [name hasSuffix:@"gallery-index.json"]) {
+				NSString *to = [whole stringByAppendingString:@".old"];
+
+				unlink(to.fileSystemRepresentation);
+				printf("bug_probe: put aside: %s\n", rename(whole.fileSystemRepresentation, to.fileSystemRepresentation) == 0 ? "yes" : strerror(errno));
+			}
 		}
+		printf("bug_probe: %s: %u files of it, %llu bytes\n", places[i], files, bytes);
+		fflush(stdout);
 	}
-	printf("bug_probe: gallery: %u files, %llu bytes, %u of them under 8 KB\n", files, bytes, small);
 }
 
 int
