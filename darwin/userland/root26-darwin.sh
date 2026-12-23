@@ -497,6 +497,9 @@ echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences"
 # installd: what an application's signature says is taken for true, there being no AMFI to ask (src:
 # components/installer/inject_installd.m)
 echo "/hakios/lib/libhakios-installd.dylib installd" >> $T/etc/inject.conf
+# wifid: the list of known networks, which the system's own store does not keep here, over a restart (src:
+# components/wifi/inject_wifid.m)
+echo "/hakios/lib/libhakios-wifid.dylib wifid" >> $T/etc/inject.conf
 # cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
 # components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf

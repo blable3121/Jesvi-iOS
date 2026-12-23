@@ -16,6 +16,7 @@
 #include <Security/Security.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,7 @@ kept(void)
 {
 	static const char *const lists[] = {
 		"/private/var/preferences/com.apple.wifi.known-networks.plist",
+		"/private/var/preferences/hakios.known-networks.plist",         /* (components/wifi) */
 		"/private/var/preferences/SystemConfiguration/com.apple.wifi.plist",
 		"/private/var/preferences/SystemConfiguration/com.apple.wifi-private-mac-networks.plist",
 	};
@@ -132,6 +134,68 @@ kept(void)
 	CFRelease(q);
 }
 
+/*
+ * "wifipw_test prefs": what becomes of a preferences domain written the way CoreWiFi's CWFKeyValueStore writes the list of
+ * known networks (marked as restricted, with a file protection class), next to one written plainly: a domain of our own for
+ * each way, for the root user and for any user. Which of the marks costs the file is then plain to see.
+ */
+static void
+prefs(void)
+{
+	void (*restrict_access)(CFStringRef, Boolean) = dlsym(RTLD_DEFAULT, "_CFPreferencesSetAccessRestricted");
+	void (*set_class)(CFStringRef, CFStringRef, CFStringRef, CFStringRef, int) = dlsym(RTLD_DEFAULT, "_CFPreferencesSetFileProtectionClass");
+	static const char *const ways[] = { "plain", "class C", "restricted", "restricted, class C" };
+	static const char *const places[] = { "/private/var/preferences", "/private/var/root/Library/Preferences", "/Library/Preferences",
+		"/private/var/mobile/Library/Preferences" };
+
+	printf("wifipw_test: prefs: the calls are %s and %s\n", restrict_access != NULL ? "there" : "NOT there",
+	    set_class != NULL ? "there" : "NOT there");
+	for (unsigned i = 0; i < 8; i++) {
+		CFStringRef user = i < 4 ? kCFPreferencesCurrentUser : kCFPreferencesAnyUser;
+		CFStringRef name = CFStringCreateWithFormat(NULL, NULL, CFSTR("com.apple.wifi.hakios-test-%u"), i);
+		int now = (int)time(NULL);
+		CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &now);
+		CFPropertyListRef back;
+		Boolean ok;
+
+		if ((i & 2) != 0 && restrict_access != NULL)
+			restrict_access(name, true);
+		if ((i & 1) != 0 && set_class != NULL)
+			set_class(name, user, kCFPreferencesAnyHost, NULL, 3);
+		CFPreferencesSetValue(CFSTR("n"), n, name, user, kCFPreferencesAnyHost);
+		ok = CFPreferencesSynchronize(name, user, kCFPreferencesAnyHost);
+		back = CFPreferencesCopyValue(CFSTR("n"), name, user, kCFPreferencesAnyHost);
+		printf("wifipw_test: prefs %u: %s user, %s: synchronized: %s, read back: %s\n", i, i < 4 ? "this" : "any", ways[i & 3],
+		    ok ? "yes" : "NO", back != NULL && CFEqual(back, n) ? "yes" : "NO");
+		if (back != NULL)
+			CFRelease(back);
+		CFRelease(n);
+		CFRelease(name);
+	}
+	sleep(3);                               /* (cfprefsd writes in its own time) */
+	for (unsigned i = 0; i < 8; i++) {
+		unsigned found = 0;
+
+		for (unsigned k = 0; k < sizeof(places) / sizeof(places[0]); k++) {
+			char path[256];
+			struct stat st;
+
+			snprintf(path, sizeof(path), "%s/com.apple.wifi.hakios-test-%u.plist", places[k], i);
+			if (lstat(path, &st) == 0) {
+				int fd = open(path, O_RDONLY), cls = fd >= 0 ? fcntl(fd, F_GETPROTECTIONCLASS) : -1;
+
+				printf("wifipw_test: prefs %u: %s, %lld bytes, mode %o, user %d, class %d\n", i, path, (long long)st.st_size,
+				    st.st_mode & 07777, (int)st.st_uid, cls);
+				if (fd >= 0)
+					close(fd);
+				found++;
+			}
+		}
+		if (found == 0)
+			printf("wifipw_test: prefs %u: NO FILE\n", i);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -155,6 +219,10 @@ main(int argc, char **argv)
 	if (set_password == NULL || copy_password == NULL || remove_password == NULL) {
 		printf("wifipw_test: MobileWiFi or its functions not found: %s\n", dlerror());
 		return 1;
+	}
+	if (argc > 1 && strcmp(argv[1], "prefs") == 0) {
+		prefs();
+		return 0;
 	}
 	if (argc > 1 && strcmp(argv[1], "keep") == 0) {
 		CFStringRef pw = copy_password(SSID);
