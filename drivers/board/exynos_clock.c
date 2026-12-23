@@ -109,6 +109,8 @@ static uint32_t speeds_at;              /* where the table of speeds is in the S
 static bool burst;                      /* the battery's heat does not count just now (burst_look()) */
 static bool governing;
 static uint64_t moved_at;
+static bool calm;                      /* the interface has not moved for CALM_AFTER_MS */
+extern uint64_t hakios_mali_busy_us(void);              /* board/mali.c: how long the GPU has drawn pixels, since the start */
 
 static uint32_t
 word(uint32_t at)
@@ -523,12 +525,21 @@ speeds_of(struct clock *c, uint32_t table, uint32_t percent)
  * all of its speed until they are at 70, and is 30 above them from there on. (Cut alike, a warm phone's GPU ran at 377 MHz
  * of 800 and a frame took it 16 ms, while the processors had time over.) The memory keeps its own until 70 too: it is what
  * a processor waits for, and what the big ones' boost needs.
+ *
+ * And while nobody does anything with the phone (calm), its large cores have CALM_PERCENT at most: what is done then is
+ * the system's own housekeeping, minutes of it after a start, which nobody waits for -- at a big core's full speed it takes
+ * three times the energy, and the heat of it was what slowed the phone down once it was picked up.
  */
+#define CALM_AFTER_MS           3000
+#define CALM_PERCENT            60
 static uint32_t
 allowed(const struct clock *c)
 {
-	const uint32_t now = burst ? limit_chip : limit;
+	uint32_t now = burst ? limit_chip : limit;
 
+	if (calm && (c->id == MIDDLE || c->id == BIG)) {
+		now = MIN(now, CALM_PERCENT);
+	}
 	return c->id == GPU ? MIN(now + 30, 100u) : c->id == MEMORY && now >= 70 ? 100 : now;
 }
 
@@ -591,11 +602,16 @@ clock_look(struct clock *c, uint32_t busy, bool moving)
  * before it and lowered after it: the fastest memory is not to run with a slow bus (the ECT's "minlock"). S-Boot's is
  * much for a picture that stands: after as many looks again the memory goes to what the panel's 1.2 GB a second need
  * with room to spare (clocks_rest=MHZ, 1014; 0: no lower than S-Boot had it).
+ *
+ * While the phone is calm no busy core makes it fast, and one that is busy for MEMORY_BUSY_LOOKS only keeps it from its
+ * rest: a thread's 40 ms now and then, at any hour, held it at 2730 MHz most of the time.
  */
 #define MEMORY_STILL_LOOKS      20
+#define MEMORY_BUSY_LOOKS       3
 static void
 memory_look(uint32_t busiest, bool moving)
 {
+	static uint32_t busy_looks;
 	uint32_t want, most;
 	bool fast;
 
@@ -603,8 +619,12 @@ memory_look(uint32_t busiest, bool moving)
 		return;
 	}
 	most = speed_for(&memory, memory.khz[memory.speeds - 1]);
-	fast = most > memory_calm && (moving || busiest >= 70);
+	busy_looks = busiest >= 70 ? busy_looks + 1 : 0;
+	fast = most > memory_calm && (moving || (!calm && busiest >= 70));
 	memory_still = fast ? 0 : memory_still + 1;
+	if (busy_looks >= MEMORY_BUSY_LOOKS) {
+		memory_still = MIN(memory_still, MEMORY_STILL_LOOKS);
+	}
 	if (!fast && most > memory_calm && memory_still < MEMORY_STILL_LOOKS) {
 		return;
 	}
@@ -772,8 +792,8 @@ memory_measure_all(void)
 /* The interface moves: a touch, a frame begun or shown (cpufreq.c's hakios_cpufreq_hint()). The first after a rest is seen
  * to at once: at the end of a calm look, up to LOOK_CALM_MS later, the first two pictures were late. */
 static uint64_t while_moving;                           /* that long after the last hint it still moves */
-void
-hakios_exynos_clock_hint(void)
+static void
+moves(void)
 {
 	const uint64_t now = mach_absolute_time(), was = os_atomic_xchg(&moved_at, now, relaxed);
 
@@ -782,21 +802,58 @@ hakios_exynos_clock_hint(void)
 	}
 }
 
+/*
+ * A frame is not a motion when it comes alone: the clock's second hand on the home screen is ten small pictures a second, for
+ * ever, and each of them had the GPU at 800 MHz and the memory at 2730 for 300 ms more -- a phone that lay there with its
+ * screen on was at 61 degrees inside. So of frames FRAME_ALONE_MS and more after the one before, only the first FRAMES_ALONE
+ * count (what moves by itself begins with one); a touch, a button, and two frames near each other always do.
+ */
+#define FRAME_ALONE_MS          30
+#define FRAMES_ALONE            3
+static uint64_t framed_at, frame_alone;
+static uint32_t frames_alone;
+
+void
+hakios_exynos_clock_hint(void)
+{
+	os_atomic_store(&frames_alone, 0, relaxed);
+	moves();
+}
+
+/* BEGUN: the window server begins one; else one is on its way to the panel */
+void
+hakios_exynos_clock_frame(bool begun)
+{
+	uint32_t alone = os_atomic_load(&frames_alone, relaxed);
+
+	if (begun) {
+		const uint64_t now = mach_absolute_time(), was = os_atomic_xchg(&framed_at, now, relaxed);
+
+		alone = now - was < frame_alone ? 0 : MIN(alone + 1, FRAMES_ALONE + 1);
+		os_atomic_store(&frames_alone, alone, relaxed);
+	}
+	if (alone <= FRAMES_ALONE) {
+		moves();
+	}
+}
+
 #define LOOK_MS                 10
 #define LOOK_CALM_MS            40
 static void
 clock_thread(void *arg __unused, wait_result_t wr __unused)
 {
-	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), heated = then, said = then, second, ten;
-	uint32_t chip = hottest(), most_chip = chip;
+	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), heated = then, said = then, second, ten, calm_after, drawn = 0;
+	uint32_t chip = hottest(), most_chip = chip, looks = 0, looks_moving = 0, looks_calm = 0;
 	bool moving = false;
 
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
 	nanoseconds_to_absolutetime(10 * NSEC_PER_SEC, &ten);
 	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &while_moving);
+	nanoseconds_to_absolutetime(FRAME_ALONE_MS * NSEC_PER_MSEC, &frame_alone);
+	nanoseconds_to_absolutetime(CALM_AFTER_MS * NSEC_PER_MSEC, &calm_after);
 	while (governing) {
-		uint32_t busy_of[32] = { 0 }, busiest = 0;
-		uint64_t now, passed, hint = os_atomic_load(&moved_at, relaxed);
+		uint32_t busy_of[32] = { 0 }, busiest = 0, gpu;
+		uint64_t now, passed, pixels, hint = os_atomic_load(&moved_at, relaxed);
 
 		assert_wait_timeout((event_t)&moved_at, THREAD_UNINT, moving ? LOOK_MS : LOOK_CALM_MS, NSEC_PER_MSEC);
 		if (!moving && os_atomic_load(&moved_at, relaxed) != hint) {
@@ -817,12 +874,19 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 		then = now;
 		hint = os_atomic_load(&moved_at, relaxed);
 		moving = hint != 0 && now - hint < while_moving;
+		calm = hint != 0 && now - hint >= calm_after;
+		pixels = hakios_mali_busy_us();
+		gpu = pixels > drawn && passed != 0 ? (uint32_t)MIN((pixels - drawn) * 100 * NSEC_PER_USEC / passed, 100ull) : 0;
+		drawn = pixels;
 		if (now - heated >= second) {
 			heated = now;
 			chip = hottest();
 			most_chip = MAX(most_chip, chip);
 			limit_by_heat(chip, hakios_battery_temperature());
 		}
+		looks++;
+		looks_moving += moving;
+		looks_calm += calm;
 		burst_look(busiest, moving, (uint32_t)(passed / NSEC_PER_MSEC), hakios_battery_temperature());
 		boost_look(&clocks[2]);
 		for (uint32_t i = 0; i < GOVERNED && governing; i++) {
@@ -835,8 +899,8 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			for (uint32_t cpu = 0; cpu < 32; cpu++) {
 				busy = c->cores >> cpu & 1 ? MAX(busy, busy_of[cpu]) : busy;
 			}
-			/* (the GPU: as fast as it may while something is drawn, its slowest when nothing is) */
-			clock_look(c, c->id == GPU ? (moving ? 100 : 0) : busy, moving);
+			/* (the GPU: as fast as it may while the interface moves, else by its load as well) */
+			clock_look(c, c->id == GPU ? (moving ? 100 : gpu) : busy, moving);
 		}
 		memory_look(busiest, moving);
 		if (now - said >= ten) {
@@ -844,8 +908,10 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 
 			said = now;
 			hakios_say("clocks: small %u, middle %u, big %u, GPU %u, memory %u MHz (core %u measured: %u); %u degrees, %u at most since the "
-			    "last line, battery %d; %u %% allowed, %u ms of full speed left; boosted %u looks, too much drawn %u times\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
-			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5, boosted_looks, pulled);
+			    "last line, battery %d; %u %% allowed, %u ms of full speed left; boosted %u, pulled %u; moving %u, calm %u of %u looks\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
+			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5, boosted_looks, pulled,
+			    looks_moving, looks_calm, looks);
+			looks = looks_moving = looks_calm = 0;
 			most_chip = chip;
 		}
 	}

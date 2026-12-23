@@ -299,7 +299,7 @@ extern "C" void loader_screen_shown(uint64_t phys);
 extern "C" void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);
 #include "../../bsd/dev/board/exynos_dpp.h"
 extern "C" void hakios_mmio_watch(const char * name, uint32_t phys);
-extern "C" void hakios_cpufreq_hint(void);   /* board/adreno.c: "THE BUS HUNG" */
+extern "C" void hakios_cpufreq_frame(bool begun);   /* board/adreno.c: "THE BUS HUNG" */
 #define CTL_INTF_FLUSH          0x110
 #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
 class IOMobileFramebuffer;
@@ -2571,7 +2571,7 @@ IOMobileFramebuffer::presenter(void)
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 {
-	hakios_cpufreq_hint();                  /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
+	hakios_cpufreq_frame(false);            /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
 	const uint64_t taken = began;
@@ -3532,7 +3532,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		return kIOReturnSuccess;
 
 	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
-		hakios_cpufreq_hint();                  /* (the window server begins a frame) */
+		hakios_cpufreq_frame(true);             /* (the window server begins a frame) */
 		if (gSlow && args->scalarInputCount > 1 && (in[1] & 1)) {
 			hakios_slow_begins();
 		}

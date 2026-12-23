@@ -491,12 +491,25 @@ count_done(struct mali_space *s)
 	}
 }
 
+/* How long the GPU has drawn pixels since the start, for its clock (board/exynos_clock.c): what is over, and what it is at. */
+static uint64_t pixels_us;
+uint64_t
+hakios_mali_busy_us(void)
+{
+	const uint64_t since = slots[FRAGMENT].since, now = now_us();
+
+	return pixels_us + (slots[FRAGMENT].runs.space != NULL && now > since ? now - since : 0);
+}
+
 static void
 over(unsigned slot, struct job *job, uint32_t fault)
 {
 	struct mali_space *s = job->space;
 	struct pass *p = pass_of(s, job->pass);
 
+	if (slot == FRAGMENT) {
+		pixels_us += now_us() - slots[slot].since;
+	}
 	if (gpu_log != 0) {
 		struct ran *r = &ran[ran_made++ % (sizeof(ran) / sizeof(ran[0]))];
 

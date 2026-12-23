@@ -580,6 +580,7 @@ gov_start(void)
 }
 
 extern void hakios_exynos_clock_hint(void);     /* board/exynos_clock.c */
+extern void hakios_exynos_clock_frame(bool begun);
 
 /* The interface moves: a touch sample, a frame shown (see GOV_HINT_MS). Any context but an interrupt's; cheap. */
 void
@@ -587,6 +588,14 @@ hakios_cpufreq_hint(void)
 {
 	os_atomic_store(&gov_hint_at, mach_absolute_time(), relaxed);
 	hakios_exynos_clock_hint();
+}
+
+/* The same for a frame, which may be the clock's second hand and nothing else: BEGUN by the window server, or on its way out. */
+void
+hakios_cpufreq_frame(bool begun)
+{
+	os_atomic_store(&gov_hint_at, mach_absolute_time(), relaxed);
+	hakios_exynos_clock_frame(begun);
 }
 
 /* a look: BUSY the share of the last look each core was busy, in percent */

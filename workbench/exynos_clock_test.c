@@ -27,6 +27,8 @@ static uint32_t apm[SRAM_BYTES / 4], khz_of[16], degrees[4], sets, wrong_first, 
 static bool deaf, refuses, sensors_off;
 static int battery = 25;
 int hakios_battery_temperature(void) { return battery; }
+static uint64_t drawn_us;
+uint64_t hakios_mali_busy_us(void) { return drawn_us; }
 static struct hakios_board phone = { .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
@@ -245,7 +247,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\n");
+		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\nstill\n");
 		return 0;
 	}
 	ready();
@@ -448,6 +450,68 @@ main(int argc, char **argv)
 		}
 		burst_look(100, true, 10, 47);
 		CHECK(allowed(c) == 40, "a hot battery at %u %%", allowed(c));
+	} else if (strcmp(argv[1], "still") == 0) {
+		uint64_t moved;
+
+		/* the clock's second hand: ten pictures a second, and three of them are taken for a beginning */
+		frame_alone = 30;
+		while_moving = 300;
+		framed_at = mach_absolute_time() - 1000;
+		for (int i = 0; i < 10; i++) {
+			moved_at = 0;
+			hakios_exynos_clock_frame(true);
+			CHECK((moved_at != 0) == (i < FRAMES_ALONE), "frame %d alone", i);
+			moved_at = 0;
+			hakios_exynos_clock_frame(false);
+			CHECK((moved_at != 0) == (i < FRAMES_ALONE), "frame %d alone, shown", i);
+			framed_at -= 1000;
+		}
+		framed_at = mach_absolute_time();
+		frame_alone = 1ull << 40;
+		hakios_exynos_clock_frame(true);
+		CHECK(moved_at != 0, "two near each other");
+		frame_alone = 30;
+		for (int i = 0; i < 10; i++) {
+			framed_at -= 1000;
+			hakios_exynos_clock_frame(true);
+		}
+		moved = moved_at = 0;
+		hakios_exynos_clock_frame(true);
+		framed_at -= 1000;
+		hakios_exynos_clock_hint();
+		CHECK(moved_at != moved, "a touch");
+		moved_at = 0;
+		hakios_exynos_clock_frame(true);
+		CHECK(moved_at != 0, "the first after a touch");
+		/* nobody does anything with it: the large cores are held, the small ones, the GPU and the memory's table are not */
+		calm = true;
+		CHECK(allowed(&clocks[1]) == 60 && allowed(&clocks[2]) == 60 && allowed(&clocks[0]) == 100 && allowed(&clocks[3]) == 100, "calm: %u %u",
+		    allowed(&clocks[1]), allowed(&clocks[2]));
+		speeds_of(&clocks[1], speeds_table(), 100);
+		clocks[1].now = 2600000;
+		clock_look(&clocks[1], 100, false);
+		CHECK(khz_of[MIDDLE] == 1508000, "busy, and calm: %u", khz_of[MIDDLE]);
+		speeds_of(&clocks[3], speeds_table(), 100);
+		clocks[3].now = 156000;
+		clock_look(&clocks[3], 95, false);
+		CHECK(khz_of[GPU] == 800000, "a GPU with no time over: %u", khz_of[GPU]);
+		speeds_of(&memory, speeds_table(), 100);
+		speeds_of(&bus, speeds_table(), 100);
+		memory_calm = 1352000;
+		memory_rest = 676000;
+		bus_calm = bus.now;
+		for (int i = 0; i < 100; i++) {
+			memory_look(i % 5 == 0 ? 100 : 10, false);
+			CHECK(khz_of[MEMORY] <= 1352000, "a busy core now and then: %u", khz_of[MEMORY]);
+		}
+		CHECK(khz_of[MEMORY] == 676000, "its rest: %u", khz_of[MEMORY]);
+		for (int i = 0; i < 50; i++) {
+			memory_look(100, false);
+		}
+		CHECK(khz_of[MEMORY] == 1352000, "work that goes on: %u", khz_of[MEMORY]);
+		calm = false;
+		memory_look(100, false);
+		CHECK(khz_of[MEMORY] == 2730000, "work somebody may wait for: %u", khz_of[MEMORY]);
 	} else {
 		struct clock *c = &clocks[3];
 

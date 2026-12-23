@@ -97,6 +97,8 @@ void hakios_cpuload_start(void) { load_meters++; }
 void hakios_cputop_start(void) {}
 bool hakios_placement_init(void) { return false; }      /* (board/placement.c has its own test) */
 void hakios_exynos_clock_hint(void) {}
+uint64_t hakios_tb_emulated_count(void) { return 0; }
+void hakios_exynos_clock_frame(bool begun __unused) {}
 int cpu_number(void) { return (int)fake_core; }
 void hakios_ddr_init(bool with_cpufreq) { memory_votes++; vote_with_cpufreq = with_cpufreq; }
 void hakios_membench(void) { benchmarks++; }
