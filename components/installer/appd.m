@@ -8,6 +8,9 @@
  *
  * What a computer sends: "HKAPP1 BYTES NAME\n" as one piece, then the IPA's bytes. What it is told: "ready", "getting N %",
  * "installing N %", "done: NAME" or "failed: WHY".
+ *
+ * For whoever works on the system itself, and only when it was started with drop_run=1: a file whose name begins with
+ * "RUN " is a program; it is run as root with the words after that, and what it says goes into the log.
  */
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -17,15 +20,20 @@
 #import <objc/runtime.h>
 #import <stdarg.h>
 #import <stdio.h>
+#import <spawn.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/mount.h>
 #import <sys/stat.h>
+#import <sys/sysctl.h>
+#import <sys/wait.h>
 #import <unistd.h>
 
 #define NODE                    "/dev/hakios-drop"
 #define PLACE                   "/private/var/mobile/Media/PublicStaging"       /* where Apple's puts them */
 #define FILE_PLACE              PLACE "/hakios.ipa"
+#define PROGRAM_PLACE           "/private/var/root/hakios-run"
+#define RUN                     "RUN "
 #define PIECE_MOST              (4u << 20)
 #define HEADER                  "HKAPP1 "
 #define HEADER_MOST             512
@@ -118,6 +126,41 @@ install(NSString *path)
 		tell("failed: %s", why(failed).UTF8String);
 	}
 	return done;
+}
+
+static bool
+may_run(void)
+{
+	char args[2048] = "";
+	size_t size = sizeof(args) - 1;
+
+	return sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "drop_run=1") != NULL;
+}
+
+/* A program of the one who works on this: kept until the next one, so that a program that stays has its file. */
+static void
+run(char *words)
+{
+	char *argv[24] = { "hakios-run" };
+	int argc = 1, status = 0, error;
+	extern char **environ;
+	pid_t child;
+
+	for (char *word = strtok(words, " "); word != NULL && argc < 23; word = strtok(NULL, " ")) {
+		argv[argc++] = word;
+	}
+	(void)unlink(PROGRAM_PLACE);
+	if (rename(FILE_PLACE, PROGRAM_PLACE) != 0 || chown(PROGRAM_PLACE, 0, 0) != 0 || chmod(PROGRAM_PLACE, 0755) != 0) {
+		tell("failed: %s", strerror(errno));
+		return;
+	}
+	error = posix_spawn(&child, PROGRAM_PLACE, NULL, NULL, argv, environ);
+	if (error != 0) {
+		tell("failed: %s", strerror(error));
+		return;
+	}
+	(void)waitpid(child, &status, 0);
+	tell("done: it ended with %#x", status);
 }
 
 /* "HKAPP1 BYTES NAME\n": false: it is not that. */
@@ -225,6 +268,15 @@ serve(void)
 		if (got == bytes) {
 			close(file);
 			file = -1;
+			if (strncmp(name, RUN, sizeof(RUN) - 1) == 0) {
+				if (may_run()) {
+					run(name + sizeof(RUN) - 1);
+				} else {
+					tell("failed: not started with drop_run=1");
+				}
+				(void)unlink(FILE_PLACE);
+				continue;
+			}
 			@autoreleasepool {
 				if (install(@FILE_PLACE)) {
 					tell("done: %s", name);

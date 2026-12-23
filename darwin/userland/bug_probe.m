@@ -129,6 +129,14 @@ flags_of(const char *path, bool anew)
 	flags_get get = (flags_get)dlsym(RTLD_DEFAULT, "_CFURLGetResourcePropertyFlags");
 	NSURL *url = [NSURL fileURLWithPath:@(path) isDirectory:YES];
 
+	for (NSURLResourceKey key in @[ NSURLIsRegularFileKey, NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey, NSURLIsPackageKey, NSURLNameKey, NSURLIsHiddenKey ]) {
+		id value = nil;
+		NSError *bad = nil;
+		const BOOL got = [[NSURL fileURLWithPath:@(path) isDirectory:YES] getResourceValue:&value forKey:key error:&bad];
+
+		printf("bug_probe: %s: %s: %s %s %s\n", path, key.UTF8String, got ? "yes" : "NO", [value description].UTF8String, bad.description.UTF8String);
+	}
+
 	for (int bit = -2; bit < 17; bit++) {
 		const uint64_t ask = bit == -2 ? 0x1ffff : bit == -1 ? 0x1f5ef : 1ULL << bit;
 		uint64_t given = 0, seen = 0, alone = 0;
@@ -143,6 +151,9 @@ flags_of(const char *path, bool anew)
 
 		printf("bug_probe: %s: flags %05llx: with values: %s %llx%s; alone: %s %llx%s\n", path, ask, ok ? "yes" : "NO", seen, why ? " (error)" : "",
 		    fine ? "yes" : "NO", alone, other ? " (error)" : "");
+		if (other != NULL && (bit == 0 || bit == 1)) {
+			printf("bug_probe: %s\n", ((__bridge NSError *)other).description.UTF8String);
+		}
 	}
 }
 
