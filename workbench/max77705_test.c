@@ -262,13 +262,25 @@ main(int argc, char **argv)
 		CHECK(hakios_max77705_port() == HAKIOS_PORT_DEVICE, "%d", hakios_max77705_port());
 		port_regs[PORT_CC] = 0x31;
 		CHECK(hakios_max77705_port() == HAKIOS_PORT_COMPUTER, "%d", hakios_max77705_port());
+		port_regs[PORT_CC] = 0x40;              /* a pin held, nobody said to be there: at the third look */
+		port_regs[PORT_CHARGER] = 0x01;
+		CHECK(hakios_max77705_port() == HAKIOS_PORT_EMPTY && hakios_max77705_port() == HAKIOS_PORT_EMPTY &&
+		    hakios_max77705_port() == HAKIOS_PORT_PERHAPS, "somebody");
+		port_regs[PORT_CHARGER] = 0x81;         /* (with our own 5 V in the port) */
+		CHECK(hakios_max77705_port() == HAKIOS_PORT_PERHAPS, "still there");
+		port_regs[PORT_CC] = 0x00;
+		CHECK(hakios_max77705_port() == HAKIOS_PORT_EMPTY, "gone");
+		port_regs[PORT_CC] = 0x40;              /* 5 V that are not ours: no device */
+		for (unsigned i = 0; i < 9; i++) {
+			CHECK(hakios_max77705_port() == HAKIOS_PORT_EMPTY, "5 V from outside, look %u", i);
+		}
 		CHECK(writes == 0, "looking writes nothing");
 		writes_allowed = true;
 		charger_regs[CHARGER_MODE] = 0x15;      /* (its watchdog's bit is not ours) */
 		charger_regs[CHARGER_LIMITS] = 0xff;
 		charger_regs[CHARGER_LOCK] = 0x80;
 		CHECK(hakios_max77705_power(true), "on");
-		CHECK(charger_regs[CHARGER_MODE] == 0x1f && charger_regs[CHARGER_LIMITS] == 0x7f && charger_regs[CHARGER_LOCK] == 0x8c, "%02x %02x %02x",
+		CHECK(charger_regs[CHARGER_MODE] == 0x1e && charger_regs[CHARGER_LIMITS] == 0x7f && charger_regs[CHARGER_LOCK] == 0x8c, "%02x %02x %02x",
 		    charger_regs[CHARGER_MODE], charger_regs[CHARGER_LIMITS], charger_regs[CHARGER_LOCK]);
 		CHECK(hakios_max77705_power(false) && charger_regs[CHARGER_MODE] == 0x15, "off: %02x", charger_regs[CHARGER_MODE]);
 		charger_stuck = true;
@@ -280,7 +292,7 @@ main(int argc, char **argv)
 		    port_regs[PORT_ASK], port_regs[PORT_ASK + 1]);
 		port_regs[PORT_ANSWER] = 0x55;
 		(void)hakios_max77705_look();
-		CHECK(port_regs[PORT_ASK] == 0x0f, "the last of six: %02x", port_regs[PORT_ASK]);
+		CHECK(port_regs[PORT_ASK] == 0x0b, "the last of six: %02x", port_regs[PORT_ASK]);
 		hakios_max77705_say();
 		port_deaf = true;
 		CHECK(!hakios_max77705_lines(), "an answer from nobody");

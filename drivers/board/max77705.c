@@ -57,8 +57,9 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define OK_WIRELESS             (1u << 5)
 #define CHARGER_DOES            0xb4            /* its low four bits: up to 2 charging, 3 and 4 full, 5 to 7 held back */
 
-#define CHARGER_MODE            0xb7            /* its low four bits: 1 charging, 2 to the port, 4 from it, 8 boosting */
+#define CHARGER_MODE            0xb7            /* its low four bits: 1 charging, 2 to the port, 4 the phone fed, 8 boosting */
 #define MODE_TO_PORT            0x0a
+#define MODE_CHARGES            0x01
 #define CHARGER_LIMITS          0xb9
 #define LIMIT_TO_PORT           (3u << 6)       /* what the port is given at most: 0 500 mA, 1 900 mA, ... */
 #define LIMIT_900_MA            (1u << 6)
@@ -68,16 +69,21 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 #define PORT_ADDRESS            0x25
 #define PORT_EVENTS             0x02            /* read, it is 0 again */
 #define EVENT_ANSWERED          (1u << 7)
-#define PORT_CC                 0x0a            /* its low three bits: enum hakios_port */
+#define PORT_BYTES              12              /* from the events to the last of the status */
+#define PORT_CHARGER            0x08
+#define CHARGER_GIVES           (1u << 7)       /* there are 5 V in the port */
+#define PORT_CC                 0x0a            /* its low three bits: enum hakios_port; its high two: the pin that is held */
+#define PINS_ENOUGH             3
 #define PORT_ASK                0x21            /* a command, up to 32 bytes with it; the last of them written is the word to go */
 #define PORT_ASK_END            0x41
 #define PORT_ANSWER             0x51
-#define PORT_STATUS             0x06            /* eight: the chip's (two), a charger's kind, -, CC (two), power delivery (two) */
 #define ASK_LINES               0x06            /* "CTRL1": where D+ and D- go */
 #define ASK_LOOKS               0x0b            /* "CCCTRL1", read; one more: written */
 #define LOOK_FOR_ALL            0x1f            /* it looks (0), analog adapters and testers too (1, 2), and takes either part (3, 4) */
-#define ASK_AGAIN               0x0e            /* "CCCTRL2", written; one less: read */
-#define LOOK_AGAIN              0x84            /* what it holds of the port forgotten, as after an error */
+#define ASK_SHORTS              0x56            /* which shorts between the port's pins it looks for */
+#define SHORTS_ALL              0x07
+#define ASK_LIMIT_ITSELF        0x57            /* with 1: how much is taken from a charger is the kernel's to say */
+#define ASK_FORGET              0x70            /* no more commands of before */
 #define ASK_POWER_ITSELF        0x54            /* with 0: the 5 V for a device are the kernel's to switch, not the chip's own */
 #define LINES_TO_PROCESSOR      0x09
 
@@ -96,6 +102,7 @@ extern void hakios_battery_report(const struct hakios_battery_state *b);
 
 static struct i2c_gpio bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x20, 6), .sda = EXYNOS_PIN(PINS_PERIC0, 0x20, 7) };
 static bool leaving, at_the_bus;
+static uint8_t port_says[PORT_BYTES];     /* the port's thread's only */
 
 static bool
 gauge(uint8_t reg, uint32_t *value)
@@ -232,36 +239,54 @@ charger_change(uint8_t reg, uint8_t clear, uint8_t set)
 	return i2c_gpio_write_regs(&bus, CHARGER_ADDRESS, reg, &v, 1);
 }
 
+/* The port's events (four kinds, 0 once read: what is not read holds the chip up) and what it says of itself (eight). */
 static bool
 port_read(void *value)
 {
-	uint8_t v;
-
-	if (!i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_CC, &v, 1)) {
-		return false;
-	}
-	*(uint8_t *)value = v;
-	return true;
+	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_EVENTS, value, PORT_BYTES);
 }
 
 /* What is in the USB-C port, as its CC pins say: enum hakios_port, or -1: the chip does not answer. */
 int
 hakios_max77705_port(void)
 {
-	uint8_t v;
+	static unsigned pins;                   /* looks in a row at which a pin was held, and nothing said to be there */
+	uint8_t *v = port_says;
+	uint8_t cc;
 
-	return at_bus(port_read, &v) ? v & 7 : -1;
+	if (!at_bus(port_read, v)) {
+		return -1;
+	}
+	cc = v[PORT_CC - PORT_EVENTS];
+	if ((cc & 7) != HAKIOS_PORT_EMPTY || cc >> 6 == 0) {
+		pins = 0;
+		return cc & 7;
+	}
+	if (pins < PINS_ENOUGH && (v[PORT_CHARGER - PORT_EVENTS] & CHARGER_GIVES)) {
+		pins = 0;                       /* (whoever it is, 5 V come from there) */
+	} else if (pins < PINS_ENOUGH) {
+		pins++;
+	}
+	return pins < PINS_ENOUGH ? HAKIOS_PORT_EMPTY : HAKIOS_PORT_PERHAPS;
 }
 
 static bool
-port_power(void *on)
+port_power(void *want)
 {
+	static uint8_t charges;                 /* as the firmware had it, before the charger ran backwards */
+	const bool on = *(bool *)want;
 	uint8_t mode;
 
+	if (!i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_MODE, &mode, 1)) {
+		return false;
+	}
+	if (on && (mode & MODE_TO_PORT) == 0) {
+		charges = mode & MODE_CHARGES;
+	}
 	return charger_change(CHARGER_LOCK, 0, LOCK_OPEN) && charger_change(CHARGER_LIMITS, LIMIT_TO_PORT, LIMIT_900_MA) &&
-	       charger_change(CHARGER_MODE, *(bool *)on ? 0 : MODE_TO_PORT, *(bool *)on ? MODE_TO_PORT : 0) &&
+	       charger_change(CHARGER_MODE, on ? MODE_CHARGES : MODE_TO_PORT, on ? MODE_TO_PORT : charges) &&
 	       i2c_gpio_read_regs(&bus, CHARGER_ADDRESS, CHARGER_MODE, &mode, 1) &&
-	       (mode & MODE_TO_PORT) == (*(bool *)on ? MODE_TO_PORT : 0);
+	       (mode & MODE_TO_PORT) == (on ? MODE_TO_PORT : 0);
 }
 
 /* 5 V to the port, 900 mA at the most, or not. True once the charger says so. */
@@ -320,40 +345,39 @@ hakios_max77705_lines(void)
 	return command(ASK_LINES, LINES_TO_PROCESSOR) >= 0;
 }
 
-/* The chip looks for whatever may be plugged in, not only for who gives it power. True if it has taken that. */
+/*
+ * What Samsung's driver tells the chip as it starts. The chip looks for whatever may be plugged in, not only for who gives
+ * it power. True if it has taken that.
+ */
 bool
 hakios_max77705_look(void)
 {
-	const int power = command(ASK_POWER_ITSELF, 0), was = command(ASK_LOOKS, 0), now = command(ASK_LOOKS + 1, LOOK_FOR_ALL),
-	    is = command(ASK_LOOKS, 0), two = command(ASK_AGAIN - 1, 0), three = command(ASK_AGAIN + 1, 0);
+	const int shorts = command(ASK_SHORTS, SHORTS_ALL), limit = command(ASK_LIMIT_ITSELF, 1), power = command(ASK_POWER_ITSELF, 0),
+	    was = command(ASK_LOOKS, 0), now = command(ASK_LOOKS + 1, LOOK_FOR_ALL), is = command(ASK_LOOKS, 0);
 
-	hakios_say("usb-c: the chip looked for %x, asked for %x (%x), looks for %x; its own 5 V off: %x; its other settings %x %x\n", was, LOOK_FOR_ALL,
-	    now, is, power, two, three);
+	hakios_say("usb-c: the chip looked for %x, asked for %x (%x), looks for %x; its own 5 V off: %x, limits off: %x, shorts seen: %x\n", was,
+	    LOOK_FOR_ALL, now, is, power, limit, shorts);
 	return is == LOOK_FOR_ALL;
 }
 
+/* Something has been pulled out: what the chip still had to do for it is forgotten, as Samsung's driver has it. */
 void
-hakios_max77705_again(void)
+hakios_max77705_left(void)
 {
-	hakios_say("usb-c: the chip looks again (%x)\n", command(ASK_AGAIN, LOOK_AGAIN));
+	hakios_say("usb-c: the chip forgets who left (%x)\n", command(ASK_FORGET, 0));
 }
 
-static bool
-status_read(void *value)
-{
-	return i2c_gpio_read_regs(&bus, PORT_ADDRESS, PORT_STATUS, value, 8);
-}
-
-/* What it has to say of the port, for the log, when that is something new. */
+/* What it had to say of the port at the last look, for the log, when that is something new. */
 void
 hakios_max77705_say(void)
 {
-	static uint8_t last[8];
-	uint8_t v[8];
+	static uint8_t last[PORT_BYTES];
+	const uint8_t *v = port_says;
 
-	if (at_bus(status_read, v) && memcmp(v, last, sizeof(v)) != 0) {
-		memcpy(last, v, sizeof(v));
-		hakios_say("usb-c: status %02x %02x, charger %02x, CC %02x %02x, power %02x %02x\n", v[0], v[1], v[2], v[4], v[5], v[6], v[7]);
+	if (memcmp(v, last, PORT_BYTES) != 0) {
+		memcpy(last, v, PORT_BYTES);
+		hakios_say("usb-c: events %02x %02x %02x %02x, status %02x %02x, charger %02x, CC %02x %02x, power %02x %02x\n", v[0], v[1], v[2], v[3],
+		    v[4], v[5], v[6], v[8], v[9], v[10], v[11]);
 	}
 }
 

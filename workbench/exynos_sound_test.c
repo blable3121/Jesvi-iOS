@@ -277,6 +277,7 @@ static hakios_audio_sink_t volatile sink;
 static uint32_t volume_below, volume_changes;
 static bool volume_muted;
 void hakios_audio_set_sink(const char *name, hakios_audio_sink_t to) { (void)name; sink = to; }
+void HakiosHapticsReady(void) { }
 bool hakios_audio_volume(uint32_t *b, bool *m, uint32_t *g) { *b = volume_below; *m = volume_muted; *g = volume_changes; return volume_changes != 0; }
 bool hakios_audio_recording_fed(void) { return false; }
 void hakios_audio_record_fed(const int16_t *f, uint32_t n) { (void)f; (void)n; }

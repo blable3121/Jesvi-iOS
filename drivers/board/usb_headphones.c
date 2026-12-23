@@ -333,7 +333,7 @@ play(void)
 			const int port = hakios_max77705_port();
 
 			looked = now;
-			if (port >= 0 && port != HAKIOS_PORT_DEVICE) {
+			if (port >= 0 && port != HAKIOS_PORT_DEVICE && port != HAKIOS_PORT_PERHAPS) {
 				why = "pulled out";
 				break;
 			}
@@ -422,7 +422,7 @@ session(void)
 static void
 headphones_thread(__unused void *argument, __unused wait_result_t result)
 {
-	unsigned seen = 0, failed = 0, empty = 0, said = 0;
+	unsigned seen = 0, failed = 0, said = 0;
 	int was = -2;
 
 	delay_for_interval(5, NSEC_PER_SEC);    /* (nothing is plugged in as it starts; the start's own work first) */
@@ -431,21 +431,20 @@ headphones_thread(__unused void *argument, __unused wait_result_t result)
 		const int port = hakios_max77705_port();
 
 		if (port != was) {
-			static const char *const names[] = { "nothing", "a computer or a charger", "a device", "an adapter this phone cannot use" };
+			static const char *const names[] = { "nothing", "a computer or a charger", "a device", "an adapter this phone cannot use",
+			    "somebody, the chip does not say who" };
 
-			hakios_say("headphones: in the USB port: %s (%d)\n", port >= 0 && port < 4 ? names[port] : "?", port);
+			hakios_say("headphones: in the USB port: %s (%d)\n", port >= 0 && port < 5 ? names[port] : "?", port);
+			if (port == HAKIOS_PORT_EMPTY) {
+				hakios_max77705_left();
+			}
 			was = port;
 			said = 0;
 		}
-		if (said++ < 60) {
-			hakios_max77705_say();          /* (half a minute after a change) */
+		if (said++ < 120) {
+			hakios_max77705_say();          /* (a minute after a change) */
 		}
-		/* (a chip that a computer has just left is made to look anew, once: a device plugged in next was not seen without) */
-		empty = port == HAKIOS_PORT_EMPTY ? empty + 1 : 0;
-		if (empty == 2) {
-			hakios_max77705_again();
-		}
-		if (port != HAKIOS_PORT_DEVICE) {
+		if (port != HAKIOS_PORT_DEVICE && port != HAKIOS_PORT_PERHAPS) {
 			seen = failed = 0;
 		} else if (++seen >= 2 && failed < TRIES) {
 			failed = session() ? TRIES : failed + 1;        /* (once more only when it has been out) */

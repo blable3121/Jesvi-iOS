@@ -41,6 +41,8 @@
 #include "exynos_abox.h"
 #include "exynos_power.h"
 
+extern void HakiosHapticsReady(void);             /* iokit/Kernel/BoardHaptics.cpp: the service their server waits for */
+
 #define POWER_AUD               0x1900u         /* the block's power, in the PMU */
 #define POWER_AUD_ACCESS        0x18e10204u
 #define PMU_ALIVE               0x15860000ull
@@ -545,6 +547,11 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	__atomic_store_n(&running, true, __ATOMIC_RELEASE);
 	hakios_say("sound: %u of 2 speakers ready: %u/8 dB under the most, %u/8 dB of gain before the guard\n", answer, most_below, gain);
 	hakios_audio_set_sink("the speakers (ABOX, two CS35L41)", take);
+	/*
+	 * No motor yet, but Darwin's haptics go to an audio device of our plug-in that needs none (components/audio): without
+	 * their server the ringtones, which bring their own vibration, waited 6 s for it and then did not play.
+	 */
+	HakiosHapticsReady();
 	tone();
 	for (unsigned failed = 0; failed < TRIES && !leaving;) {
 		if (__atomic_load_n(&wanted, __ATOMIC_ACQUIRE) == 0) {
