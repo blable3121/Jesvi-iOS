@@ -1,3 +1,21 @@
+diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
+--- a/iokit/Kernel/IOLib.cpp
++++ b/iokit/Kernel/IOLib.cpp
+@@ -130,8 +130,12 @@
+ enum { kIOPageableMaxAllocSize = 512ULL * 1024 * 1024 };
+ enum { kIOPageableMapSize      = 8ULL * kIOPageableMaxAllocSize  };
+ #else
+-enum { kIOPageableMaxAllocSize = 96ULL * 1024 * 1024 };
+-enum { kIOPageableMapSize      = 16ULL * kIOPageableMaxAllocSize  };
++/*
++ * What a Mac's kernel has, not an iPhone's 1.5 GB: here every program's pictures (IOSurface) and every buffer of the
++ * graphics processor are in this one map, and the wallpaper gallery alone filled it.
++ */
++enum { kIOPageableMaxAllocSize = 512ULL * 1024 * 1024 };
++enum { kIOPageableMapSize      = 8ULL * kIOPageableMaxAllocSize  };
+ #endif
+ 
+ typedef struct {
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp

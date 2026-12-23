@@ -309,6 +309,37 @@ links_off(void)
 	}
 }
 
+/*
+ * The modem: nobody starts it here, and the firmware leaves the lines to it (its power, its resets, its wake) as inputs
+ * that float or are pulled up.  Samsung's own kernel holds five of them low when the modem is off: 15 to 20 mA less with
+ * the screen off (measured by hand on this phone).  modem_low=0: left as they are.
+ */
+static void
+modem_low(void)
+{
+	static const struct { uint32_t bank; uint8_t pin; } pins[] = {
+		{ 0x15c30120, 0 },      /* gpm9-0 */
+		{ 0x15c30280, 0 },      /* gpm20-0 */
+		{ 0x15c30320, 0 },      /* gpm25-0 */
+		{ 0x107300c0, 3 },      /* gpg1-3 */
+		{ 0x10730060, 6 },      /* gpp8-6 */
+	};
+	uint32_t on = 1, held = 0;
+
+	(void)PE_parse_boot_argn("modem_low", &on, sizeof(on));
+	for (unsigned i = 0; on != 0 && i < sizeof(pins) / sizeof(pins[0]); i++) {
+		const vm_offset_t bank = rest_reg(pins[i].bank);
+
+		if (bank == 0) {
+			continue;
+		}
+		wr(bank + 4, rd(bank + 4) & ~(1u << pins[i].pin));                              /* low, */
+		wr(bank, (rd(bank) & ~(0xfu << pins[i].pin * 4)) | 1u << pins[i].pin * 4);      /* and driven */
+		held |= 1u << i;
+	}
+	hakios_say("cores: the modem's lines held low: %x\n", held);
+}
+
 /* For looking at a register of the running phone from outside: a word is written to hakios_ask_go (1 read, 2 write). */
 volatile uint32_t hakios_ask_at, hakios_ask_value, hakios_ask_go;
 void hakios_exynos_asked(void);
@@ -350,4 +381,5 @@ hakios_exynos_cores_init(void)
 	hakios_say("cores: %u of the chip's clocks told to stand still when nobody needs them\n", rests_changed);
 	parts_off();
 	links_off();
+	modem_low();
 }
