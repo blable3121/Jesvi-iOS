@@ -1,6 +1,6 @@
 /*
  * What a pair of USB headphones says of itself, and the samples in the form it wants them (usb_audio.c): USB's Audio
- * Device Class 1.0 and 2.0. Nothing here touches a controller.
+ * Device Class 1.0, 2.0 and 3.0. Nothing here touches a controller.
  */
 #ifndef _HAKIOS_USB_AUDIO_H_
 #define _HAKIOS_USB_AUDIO_H_
@@ -13,7 +13,7 @@
 
 /* the way sound gets into the headphones */
 struct usb_audio {
-	uint8_t version;                /* of the class: 1 or 2 */
+	uint8_t version;                /* of the class: 1, 2 or 3 */
 	uint8_t configuration;          /* the number to choose it by */
 	uint8_t control;                /* the interface its controls are asked through */
 	uint8_t interface, alternate;   /* the one the samples go to, and its setting for them */
@@ -21,7 +21,9 @@ struct usb_audio {
 	uint16_t packet;                /* bytes in one, at the most */
 	uint8_t channels, bytes, bits;  /* 1 or 2; of a sample: 2 to 4, and how many of its bits count */
 	bool asks_rate;                 /* 1.0: the endpoint is told the rate */
-	uint8_t clock;                  /* 2.0: the clock that is told the rate */
+	uint8_t clock;                  /* 2.0 and 3.0: the clock that is told the rate */
+	uint16_t cluster;               /* 3.0: what CHANNELS is to be asked by; until then it is a guess from the packet's size */
+	uint8_t power;                  /* 3.0: the part of it that has to be awake; 0: all of it always is */
 	uint8_t feedback, feedback_interval, feedback_packet;   /* the endpoint that says how fast it plays; 0: none */
 	uint8_t unit;                   /* the unit with the volume; 0: none */
 	uint8_t mutes, volumes;         /* its channels with either: bit 0 all of them, 1 the left one, 2 the right one */

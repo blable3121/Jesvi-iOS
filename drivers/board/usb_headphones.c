@@ -64,6 +64,8 @@ extern bool loader_usb_borrow(bool want);
 #define GET_CUR_2               0x01
 #define GET_MAX                 0x83
 #define GET_RANGE_2             0x02
+#define GET_CLUSTER_3           0x06
+#define CONTROL_POWER           0x0200
 #define CONTROL_RATE            0x0100
 #define CONTROL_MUTE            0x0100
 #define CONTROL_VOLUME          0x0200
@@ -178,6 +180,7 @@ static bool
 look_at_device(void)
 {
 	uint8_t device[18] = { 0 };
+	uint32_t last = 0;
 	bool found = false;
 
 	if (get_descriptor(1, 0, device, sizeof(device)) != sizeof(device)) {
@@ -193,10 +196,19 @@ look_at_device(void)
 			continue;
 		}
 		got = get_descriptor(2, i, described, (uint16_t)length);
+		last = got > 0 ? (uint32_t)got : 0;
 		found = got > 0 && usb_audio_find(described, (uint32_t)got, high_speed, &phones);
 	}
 	hakios_say("headphones: device %02x%02x:%02x%02x at %s speed, %u configurations: %s\n", device[9], device[8], device[11], device[10],
 	    high_speed ? "high" : "full", device[17], found ? "it takes our sound" : "NOTHING IN IT TAKES 48000 FRAMES A SECOND");
+	for (uint32_t at = 0; !found && at < MIN(last, 512); at += 32) {
+		char line[3 * 32 + 1];          /* (what it is, then: for the next version of usb_audio.c) */
+
+		for (uint32_t i = 0; i < 32; i++) {
+			snprintf(line + 3 * i, 4, " %02x", described[at + i]);
+		}
+		hakios_say("headphones: %3u:%s\n", at, line);
+	}
 	if (found) {
 		hakios_say("headphones: audio %u.0, interface %u.%u, endpoint %02x of %u bytes every %u, %u channels of %u bits in %u bytes, "
 		    "clock %u, feedback %02x, volume unit %u (%x, %x)\n", phones.version, phones.interface, phones.alternate, phones.endpoint,
@@ -227,7 +239,7 @@ open_volume(void)
 		if (!(phones.volumes >> c & 1)) {
 			continue;
 		}
-		if (phones.version == 2) {
+		if (phones.version >= 2) {
 			/* how many ranges, then the first one's least, most and step */
 			got = xhci_request(CLASS_FROM_INTERFACE, GET_RANGE_2, CONTROL_VOLUME | c, unit_index(phones.unit), v, 8);
 			most = (int16_t)(v[4] | v[5] << 8);
@@ -247,6 +259,26 @@ open_volume(void)
 	}
 }
 
+/* 3.0: the part that plays is woken, and asked how many channels it takes. */
+static bool
+wake_and_count(void)
+{
+	uint8_t state = 0, cluster[7] = { 0 };          /* D0: awake; length, kind, subtype, its number, channels */
+	int woken = 0, got;
+
+	if (phones.power != 0) {
+		woken = xhci_request(CLASS_TO_INTERFACE, SET_CUR, CONTROL_POWER, unit_index(phones.power), &state, 1);
+	}
+	got = xhci_request(CLASS_FROM_INTERFACE, GET_CLUSTER_3, phones.cluster, phones.control, cluster, sizeof(cluster));
+	hakios_say("headphones: part %u woken (%d), cluster %x (%d) of %u channels, taken for %u\n", phones.power, woken, phones.cluster, got,
+	    cluster[6], phones.channels);
+	if (got != sizeof(cluster) || cluster[6] == phones.channels) {
+		return true;                    /* (it does not say: what its packets have room for) */
+	}
+	phones.channels = cluster[6];
+	return phones.channels == 1;            /* (a packet with room for two has it for one) */
+}
+
 static bool
 set_up(void)
 {
@@ -258,7 +290,10 @@ set_up(void)
 		hakios_say("headphones: the configuration is refused (%d)\n", error);
 		return false;
 	}
-	if (phones.version == 2 && phones.clock != 0) {
+	if (phones.version == 3 && !wake_and_count()) {
+		return false;
+	}
+	if (phones.version >= 2 && phones.clock != 0) {
 		/* (a clock of one rate may refuse to be told: what it says then counts) */
 		error = xhci_request(CLASS_TO_INTERFACE, SET_CUR, CONTROL_RATE, unit_index(phones.clock), rate, 4);
 		if (xhci_request(CLASS_FROM_INTERFACE, GET_CUR_2, CONTROL_RATE, unit_index(phones.clock), is, 4) == 4 &&

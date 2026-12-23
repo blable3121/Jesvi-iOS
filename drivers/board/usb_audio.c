@@ -1,6 +1,7 @@
 /*
  * A pair of USB headphones as its descriptors describe it, and samples in its form (usb_audio.h). From the USB Audio
- * Device Class documents, 1.0 and 2.0; for headphones that say 3.0 the first configuration is one of these two.
+ * Device Class documents, 1.0, 2.0 and 3.0. (Headphones that say 3.0 should have a configuration of one of the other two as
+ * well, and first. Not all do: some show the one or the other by how they are asked.)
  */
 #include <string.h>
 
@@ -25,6 +26,14 @@
 #define C_CLOCK_SOURCE          0x0a            /* 2.0 */
 #define C_CLOCK_SELECTOR        0x0b
 #define C_CLOCK_MULTIPLIER      0x0c
+/* 3.0 counts them its own way: from the mixer to the feature unit, and from the clock source on, one more; and it has */
+#define C3_MIXER                5
+#define C3_FEATURE              7
+#define C3_CLOCK_SOURCE         0x0b
+#define C3_CLOCK_MULTIPLIER     0x0d
+#define C3_POWER                0x10            /* which of its parts sleep together */
+
+#define PROTOCOL_3              0x30
 
 /* of a streaming interface */
 #define S_GENERAL               1
@@ -41,7 +50,8 @@ struct unit {
 
 struct reading {
 	struct unit units[256];
-	uint8_t version, control;
+	uint8_t power[256];             /* 3.0: the power domain a terminal is in */
+	uint8_t version, control, protocol;
 };
 
 static uint32_t
@@ -66,29 +76,40 @@ static void
 control_descriptor(struct reading *r, const uint8_t *d)
 {
 	const unsigned size = d[0];
+	uint8_t kind = d[2];
 	struct unit *u;
 
 	if (size < 5) {
 		return;
 	}
-	if (d[2] == C_HEADER) {
-		r->version = d[4] >= 3 ? 3 : d[4] >= 2 ? 2 : 1;
+	if (kind == C_HEADER) {
+		r->version = r->protocol == PROTOCOL_3 ? 3 : d[4] >= 2 ? 2 : 1;
 		return;
+	}
+	if (r->version == 3) {
+		if (kind == C3_POWER) {
+			for (unsigned i = 0; size >= 9 && i < d[8] && 9 + i < size; i++) {
+				r->power[d[9 + i]] = d[3];
+			}
+			return;
+		}
+		kind = (kind >= C3_MIXER && kind <= C3_FEATURE) || (kind >= C3_CLOCK_SOURCE && kind <= C3_CLOCK_MULTIPLIER) ? kind - 1 :
+		    kind == C_INPUT || kind == C_OUTPUT ? kind : 0;
 	}
 	u = &r->units[d[3]];
 	memset(u, 0, sizeof(*u));
-	switch (d[2]) {
+	switch (kind) {
 	case C_INPUT:
-		u->clock = r->version == 2 && size >= 8 ? d[7] : 0;
+		u->clock = r->version >= 2 && size >= 8 ? d[7] : 0;
 		break;
 	case C_OUTPUT:
 		u->from = size >= 8 ? d[7] : 0;
-		u->clock = r->version == 2 && size >= 9 ? d[8] : 0;
+		u->clock = r->version >= 2 && size >= 9 ? d[8] : 0;
 		break;
 	case C_FEATURE:
 		u->from = d[4];
 		for (unsigned c = 0; c < CHANNELS_LOOKED_AT; c++) {
-			if (r->version == 2) {
+			if (r->version >= 2) {
 				/* two bits a control: 3 it can be set, 1 it can only be read */
 				const uint32_t can = 5 + 4 * c + 4 <= size - 1 ? number(d + 5 + 4 * c, 4) : 0;
 
@@ -113,7 +134,7 @@ control_descriptor(struct reading *r, const uint8_t *d)
 	default:
 		break;                  /* (a clock source; or a unit that nothing here looks behind) */
 	}
-	u->kind = d[2];
+	u->kind = kind;
 }
 
 /* What describes one setting of a streaming interface, as far as it has been read. */
@@ -129,8 +150,8 @@ static unsigned
 worth(const struct setting *s, bool high_speed)
 {
 	const uint32_t eighths = usb_audio_eighths(&s->as, s->as.interval, high_speed);
-	/* the frames of one packet, and one more: a device that plays a little faster gets it */
-	const uint32_t frames = USB_AUDIO_RATE / 1000 * eighths / 8 + 1;
+	/* the frames of one packet. (Many have no room for one more: those play as fast as they are given.) */
+	const uint32_t frames = USB_AUDIO_RATE / 1000 * eighths / 8;
 
 	if (!s->general || !s->format || !s->plays || !s->pcm || !s->rate || s->as.channels == 0 || s->as.channels > 2 ||
 	    s->as.bytes < 2 || s->as.bytes > 4 || s->as.bits < 16 || s->as.bits > 8 * s->as.bytes || eighths > 8 * 4 ||
@@ -155,6 +176,14 @@ streaming_descriptor(struct setting *s, uint8_t version, const uint8_t *d)
 		s->pcm = d[5] == 1 && (d[6] & 1);
 		s->as.channels = d[10];
 		s->rate = true;         /* (its clock is asked for it) */
+	} else if (d[2] == S_GENERAL && version == 3 && size >= 20) {
+		s->general = s->format = true;  /* (one descriptor for both) */
+		s->terminal = d[3];
+		s->as.cluster = (uint16_t)number(d + 8, 2);
+		s->pcm = d[10] & 1;
+		s->as.bytes = d[18];
+		s->as.bits = d[19];
+		s->rate = true;
 	} else if (d[2] == S_FORMAT && d[3] == 1 && version == 1 && size >= 8) {
 		s->format = true;
 		s->as.channels = d[4];
@@ -226,8 +255,15 @@ behind(const struct reading *r, uint8_t terminal, struct usb_audio *as)
 static void
 consider(const struct reading *r, struct setting *s, bool high_speed, unsigned *best, struct usb_audio *found)
 {
-	const unsigned value = s->streaming ? worth(s, high_speed) : 0;
+	unsigned value;
 
+	if (s->streaming && r->version == 3 && s->as.bytes != 0) {
+		/* how many channels a "cluster" has is asked of the headphones later: as many as a packet has room for, till then */
+		const uint32_t one = USB_AUDIO_RATE / 1000 * usb_audio_eighths(&s->as, s->as.interval, high_speed) / 8 * s->as.bytes;
+
+		s->as.channels = one != 0 ? (uint8_t)MIN_OF(s->as.packet / one, 2) : 0;
+	}
+	value = s->streaming ? worth(s, high_speed) : 0;
 	if (value > *best) {
 		*best = value;
 		*found = s->as;
@@ -235,6 +271,7 @@ consider(const struct reading *r, struct setting *s, bool high_speed, unsigned *
 		found->control = r->control;
 		found->interface = s->interface;
 		found->alternate = s->alternate;
+		found->power = r->power[s->terminal];
 		behind(r, s->terminal, found);
 	}
 }
@@ -259,10 +296,11 @@ usb_audio_find(const uint8_t *all, uint32_t length, bool high_speed, struct usb_
 			consider(&r, &s, high_speed, &best, found);
 			memset(&s, 0, sizeof(s));
 			control = d[5] == CLASS_AUDIO && d[6] == SUBCLASS_CONTROL && r.version == 0;
-			s.streaming = d[5] == CLASS_AUDIO && d[6] == SUBCLASS_STREAMING && (r.version == 1 || r.version == 2);
+			s.streaming = d[5] == CLASS_AUDIO && d[6] == SUBCLASS_STREAMING && r.version != 0;
 			s.interface = d[2];
 			s.alternate = d[3];
 			r.control = control ? d[2] : r.control;
+			r.protocol = control ? d[7] : r.protocol;
 		} else if (d[1] == D_CLASS_INTERFACE && d[0] >= 4 && control) {
 			control_descriptor(&r, d);
 		} else if (d[1] == D_CLASS_INTERFACE && d[0] >= 4 && s.streaming) {

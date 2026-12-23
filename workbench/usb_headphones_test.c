@@ -80,6 +80,50 @@ static const uint8_t converter[] = {
 	7, 5, 0x85, 0x11, 4, 0, 4,
 };
 
+/*
+ * An adapter of the class 3.0 at full speed, as it describes itself (3654:5678, one configuration only): 24 bits or 16, no
+ * room in a packet for more than 48 frames, a mixer that puts the microphone into the ears, two power domains
+ */
+static const uint8_t newer[] = {
+	9, 2, 0xd4, 1, 4, 1, 0, 0x80, 0x19,
+	8, 0x0b, 0, 3, 1, 1, 0x30, 0,
+	9, 4, 0, 0, 0, 1, 1, 0x30, 0,
+	0x0a, 0x24, 1, 4, 0xcb, 0, 1, 0, 0, 0,
+	0x14, 0x24, 2, 1, 1, 1, 0, 9, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0,
+	0x13, 0x24, 7, 2, 8, 3, 0, 0, 0, 0x0c, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0,
+	0x13, 0x24, 3, 3, 2, 4, 4, 2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0x14, 0x24, 2, 4, 2, 4, 3, 0x0a, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0,
+	0x0f, 0x24, 7, 5, 4, 3, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0,
+	0x13, 0x24, 3, 6, 1, 1, 0, 5, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0x0f, 0x24, 7, 7, 4, 3, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0,
+	0x10, 0x24, 5, 8, 2, 1, 7, 0x20, 0, 0, 0, 0, 0, 0, 0, 0,
+	0x0c, 0x24, 0x0b, 9, 3, 7, 0, 0, 0, 0, 0, 0,
+	0x0c, 0x24, 0x0b, 0x0a, 3, 7, 0, 0, 0, 0, 0, 0,
+	0x0d, 0x24, 0x10, 0x28, 0x58, 2, 0x70, 0x17, 2, 1, 3, 0, 0,
+	0x0d, 0x24, 0x10, 0x29, 0x58, 2, 0x70, 0x17, 2, 4, 6, 0, 0,
+	9, 4, 1, 0, 0, 1, 2, 0x30, 4,
+	9, 4, 1, 1, 1, 1, 2, 0x30, 4,
+	0x17, 0x24, 1, 1, 5, 0, 0, 0, 0x20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0x18, 0, 0, 0,
+	7, 5, 3, 0x0d, 0x20, 1, 1,
+	0x0a, 0x25, 1, 0, 0, 0, 0, 1, 0x64, 0,
+	9, 4, 1, 2, 1, 1, 2, 0x30, 4,
+	0x17, 0x24, 1, 1, 5, 0, 0, 0, 0x20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0x10, 0, 0, 0,
+	7, 5, 3, 0x0d, 0xc0, 0, 1,
+	0x0a, 0x25, 1, 0, 0, 0, 0, 1, 0x64, 0,
+	9, 4, 2, 0, 0, 1, 2, 0x30, 5,
+	9, 4, 2, 1, 1, 1, 2, 0x30, 5,
+	0x17, 0x24, 1, 6, 5, 0, 0, 0, 0x10, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0x10, 0, 0, 0,
+	7, 5, 0x83, 0x0d, 0x60, 0, 1,
+	0x0a, 0x25, 1, 0, 0, 0, 0, 1, 0x64, 0,
+	9, 4, 2, 2, 1, 1, 2, 0x30, 5,
+	0x17, 0x24, 1, 6, 5, 0, 0, 0, 0x10, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0x18, 0, 0, 0,
+	7, 5, 0x83, 0x0d, 0x90, 0, 1,
+	0x0a, 0x25, 1, 0, 0, 0, 0, 1, 0x64, 0,
+	9, 4, 3, 0, 1, 3, 0, 0, 0,
+	9, 0x21, 1, 2, 0, 1, 0x22, 0x41, 0,
+	7, 5, 0x82, 3, 8, 0, 1,
+};
+
 static uint8_t configuration[512];
 static uint32_t configuration_length;
 
@@ -272,6 +316,7 @@ static char asked[4096];                        /* what was asked of them, but f
 static bool stubborn;                           /* they refuse what is not in the standard */
 static uint32_t clock_is = 44100;
 static bool clock_fixed;
+static uint8_t cluster_channels = 2;
 static uint8_t endpoint0 = 64;
 
 /* A request answered: the bytes, or -1: refused. */
@@ -280,7 +325,7 @@ answer(const uint8_t *s, uint8_t *data)
 {
 	const unsigned value = s[2] | s[3] << 8, index = s[4] | s[5] << 8, length = s[6] | s[7] << 8;
 	const uint8_t device[18] = { 18, 1, 0, 2, 0, 0, 0, endpoint0, 0x34, 0x12, 0x78, 0x56, 0, 1, 0, 0, 0, 1 };
-	const bool v2 = configuration_length == sizeof(converter);
+	const bool v3 = configuration_length == sizeof(newer), v2 = configuration_length == sizeof(converter) || v3;
 
 	if (s[0] == 0x80 && s[1] == 6) {
 		const uint8_t *d = value >> 8 == 1 ? device : configuration;
@@ -311,7 +356,13 @@ answer(const uint8_t *s, uint8_t *data)
 		memcpy(data, ranges, 8);
 		return 8;
 	}
-	if (v2 && value == 0x0100 && index == 0x2900) {
+	if (v3 && s[0] == 0xa1 && s[1] == 6 && value == 0x20 && index == 0 && cluster_channels != 0) {
+		const uint8_t cluster[7] = { 23, 0, 0x25, 1, 0x20, 0, cluster_channels };
+
+		memcpy(data, cluster, MIN(7, length));
+		return (int)MIN(7, length);
+	}
+	if (v2 && value == 0x0100 && index == (v3 ? 0x0900 : 0x2900)) {
 		if (s[0] == 0x21 && !clock_fixed) {
 			clock_is = data[0] | data[1] << 8 | (uint32_t)data[2] << 16;
 		} else if (s[0] == 0xa1) {
@@ -677,6 +728,15 @@ high_speed_too(void)
 	    "a1.02 0202 0a00 8\n21.01 0202 0a00 2:80 ff\n" + 0);
 }
 
+static void
+class_3(void)
+{
+	played(false, newer, sizeof(newer),
+	    "00.09 0001 0000 0\n21.01 0200 2800 1:00\na1.06 0020 0000 7\n21.01 0100 0900 4:80 bb 00 00\na1.01 0100 0900 4\n01.0b 0001 0001 0\n"
+	    "21.01 0100 0200 1:00\na1.02 0201 0200 8\n21.01 0201 0200 2:80 ff\na1.02 0202 0200 8\n21.01 0202 0200 2:80 ff\n" + 0);
+	CHECK(most == 48, "%u frames in a packet with room for 48", most);
+}
+
 /* They refuse all but the standard's requests: they play all the same, as they come. */
 static void
 refusals(void)
@@ -764,6 +824,41 @@ descriptors(void)
 	    a.mutes, a.volumes);
 }
 
+/* The adapter of the class 3.0: its descriptors, cut and spoilt too. */
+static void
+descriptors_3(void)
+{
+	struct usb_audio a;
+
+	headphones_are(newer, sizeof(newer));
+	CHECK(usb_audio_find(configuration, configuration_length, false, &a), "none");
+	CHECK(a.version == 3 && a.configuration == 1 && a.interface == 1 && a.alternate == 1 && a.bytes == 3 && a.bits == 24 && a.channels == 2 &&
+	    a.endpoint == 3 && a.packet == 288 && a.clock == 9 && a.unit == 2 && a.mutes == 1 && a.volumes == 6 && a.feedback == 0 &&
+	    a.control == 0 && a.cluster == 0x20 && a.power == 0x28,
+	    "%u: %u.%u %u bytes %u bits %u channels, endpoint %02x of %u, clock %u, unit %u %x %x, cluster %x, power %x", a.version, a.interface,
+	    a.alternate, a.bytes, a.bits, a.channels, a.endpoint, a.packet, a.clock, a.unit, a.mutes, a.volumes, a.cluster, a.power);
+	for (uint32_t n = 0; n < configuration_length; n++) {
+		uint8_t *cut = malloc(n + 1);
+
+		memcpy(cut, configuration, n);
+		(void)usb_audio_find(cut, n, false, &a);
+		free(cut);
+	}
+	for (unsigned i = 0; i < 200000; i++) {
+		uint8_t *wrong = malloc(configuration_length);
+
+		memcpy(wrong, configuration, configuration_length);
+		for (unsigned k = 0; k < 1 + i % 5; k++) {
+			wrong[9 + (unsigned)rand() % (configuration_length - 9)] = (uint8_t)rand();
+		}
+		if (usb_audio_find(wrong, configuration_length, i & 1, &a)) {
+			CHECK(a.bytes >= 2 && a.bytes <= 4 && a.channels >= 1 && a.channels <= 2 && a.bits >= 16 && a.bits <= 8 * a.bytes, "%u %u",
+			    a.bytes, a.channels);
+		}
+		free(wrong);
+	}
+}
+
 static void
 samples(void)
 {
@@ -792,7 +887,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "descriptors", descriptors }, { "samples", samples }, { "full_speed", full_speed }, { "high_speed", high_speed_too },
-		{ "refusals", refusals }, { "not_ours", not_ours },
+		{ "refusals", refusals }, { "not_ours", not_ours }, { "descriptors_3", descriptors_3 }, { "class_3", class_3 },
 	};
 
 	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
