@@ -888,7 +888,8 @@ hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - slow_since, &ns);
 	os_atomic_store(&slow_thread, THREAD_NULL, seq_cst);
-	if (ns >= slow_ms * NSEC_PER_MSEC) {
+	/* (fb_slow=100 + MS: from one swap to the next, and not the pauses of a still picture) */
+	if (ns >= slow_ms % 100 * NSEC_PER_MSEC && (slow_ms < 100 || ns < 40 * NSEC_PER_MSEC)) {
 		slow_frame = frame;
 		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}

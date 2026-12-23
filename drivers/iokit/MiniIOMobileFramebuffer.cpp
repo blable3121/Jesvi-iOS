@@ -3563,6 +3563,9 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			}
 			if (gSlow) {
 				hakios_slow_ends(swapWord(old, SWAP_ID), gSlow);
+				if (gSlow >= 100) {
+					hakios_slow_begins();
+				}
 			}
 			fOwner->present(old);
 			return kIOReturnSuccess;
@@ -3575,7 +3578,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		over = args->scalarInputCount < 2 || (in[1] != 0x80000000 && in[1] != 0x80000001) ||
 		    fOwner->swapOver((uint32_t) in[0], (in[1] & 1) != 0);
 		hakios_cpufreq_frame(true);             /* (the window server begins a frame) */
-		if (gSlow && args->scalarInputCount > 1 && (in[1] & 1)) {
+		if (gSlow && gSlow < 100 && args->scalarInputCount > 1 && (in[1] & 1)) {
 			hakios_slow_begins();
 		}
 		if (gTouchLat) {
