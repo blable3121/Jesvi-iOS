@@ -19,6 +19,7 @@
  *   mic_listen=S    it listens for S seconds from the start, for nobody, and says every second how loud it was
  */
 #include <kern/locks.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -237,7 +238,10 @@ path_off(void)
 static int
 mic_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
-	if (__atomic_exchange_n(&opened, 1, __ATOMIC_ACQ_REL) == 0) {
+	if (__atomic_load_n(&opened, __ATOMIC_ACQUIRE) == 0) {
+		ring_out = __atomic_load_n(&ring_in, __ATOMIC_ACQUIRE);         /* (not what the last one left unread) */
+		primed = false;
+		__atomic_store_n(&opened, 1, __ATOMIC_RELEASE);
 		thread_wakeup((event_t)&opened);
 	}
 	return 0;
@@ -366,7 +370,6 @@ mic_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 			continue;
 		}
-		primed = false;
 		failed = listen() ? 0 : failed + 1;
 	}
 	if (!leaving) {
