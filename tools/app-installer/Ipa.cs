@@ -41,7 +41,8 @@ namespace AppInstaller
 						throw new IpaException("This is not an IPA: there is no app in it.");
 					}
 					foreach (ZipArchiveEntry e in zip.Entries) {
-						if (!e.FullName.StartsWith(bundle) || e.Length < 4096) {
+						// (the watch's part is not for this phone, and often left locked)
+						if (!e.FullName.StartsWith(bundle) || e.FullName.StartsWith(bundle + "Watch/") || e.Length < 4096) {
 							continue;
 						}
 						using (Stream s = e.Open()) {
