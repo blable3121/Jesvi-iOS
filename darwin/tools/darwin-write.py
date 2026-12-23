@@ -52,6 +52,9 @@ import boards  # noqa: E402
 BS = 4096
 PIECE = 1 << 18                 # blocks sent and written at once: a recovery system keeps the copy in its memory
 SYSTEM_END = 2042368            # where the kernel's part begins: UFS_WRITE_FIRST of bsd/dev/board/ufs.c
+VAR_FIRST = 3145728             # ... and where the data volume does (UFS_VAR_FIRST, var_apfs=1): never past this. A phone that keeps
+                                # its data there, and not in var_store's two slots before it, may say so with
+                                # "system_end" in its darwin.json: the slots' room is the system's then
 LOG = os.path.join(ROOT, 'logs', 'darwin-write.log')
 
 
@@ -74,6 +77,8 @@ def load_identity():
     except OSError:
         sys.exit(f'darwin-write: no {path}: which partition darwin is on this phone is written there when the '
                  f'port is set up (lun, partition, first, last, type, unique, node)')
+    global SYSTEM_END
+    SYSTEM_END = min(d.get('system_end', SYSTEM_END), VAR_FIRST)
     return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'],
             d.get('name', 'darwin'))
 

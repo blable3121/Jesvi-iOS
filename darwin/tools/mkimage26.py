@@ -3,7 +3,7 @@
 phone's ARMv8.2 cores: every arm64e Mach-O goes through pacstrip, the dyld shared cache is the one
 pacstrip rewrote (darwin26/dyld-strip).
 
-usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--metal] OUT.apfs      (IOS: the unpacked IPSW, default ios27 beside the
+usage: [IOS=DIR] [WALLPAPER=COLOUR] [METAL=1] mkimage26.py [--min | --prune] [--metal [--whole]] OUT.apfs      (IOS: the unpacked IPSW, default ios27 beside the
                                                               repository; darwin/tools/unpack.sh)
 
   --min   only what proves the user space runs: launchd, dyld, the cache and a few programs of /bin
@@ -137,24 +137,37 @@ FLASH_LEFT_OUT_EXT = ('.mov', '.mp4', '.m4a', '.caf', '.wav', '.aiff', '.pcm', '
 # wallpapers are such applications (Astronomy is AegirProxyApp, Emoji EmojiPoster, Color GradientPoster). PosterBoard
 # takes an application with no placeholder for an old one that is installed only while one of its wallpapers is in use:
 # the gallery had every one of them "not installed", a Get button, out of Featured, the previews never shown (29.11).
-# Still out: the language data and preinstalled assets (0.8 GB each), the watch faces (0.4 GB), the sounds (AUDIO
-# excepted).
+# Still out: the watch faces (0.4 GB) and the pictures of the activity awards (0.3 GB).
+#
+# --whole, with --metal: for a phone whose system part has more room than that (darwin.json's "system_end": 12 GB on a
+# Galaxy Note20, whose iOS lives in what was Android's data). The language data and the preinstalled assets go in too (0.8
+# GB each), and every sound and film: the ringtones, whose rows in Settings do nothing when tapped without their files,
+# and the applications' own. About 3 GB more. LANGUAGES=pt,pt_BR,...: these languages' strings beside the English.
 FLASH_SYSTEM_LIBRARY = tuple(f'System/Library/{name}/' for name in (
     'UserNotifications', 'Assistant', 'AccessibilityBundles', 'VideoProcessors', 'ScreenReader', 'Photos',
     'Carrier Bundles', 'NanoPreferenceBundles', 'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders'))
+WHOLE_DIRS = ('System/Library/LinguisticData/', 'System/Library/PreinstalledAssetsV2/', 'System/Library/Audio/',
+              'Library/Audio/', 'Library/Ringtones/', 'usr/share/tokenizer/', 'usr/share/mecabra/',
+              'System/Library/Fonts/AppFonts/', 'System/Library/PreferenceBundles/', 'System/Library/ExtensionKit/')
+WHOLE = False
+LANGUAGES = tuple(filter(None, os.environ.get('LANGUAGES', '').split(',')))
 
 
 def flash_resource(sel, rel):
     """--metal: a framework's resource (or an application's model) the flash has room for, beyond select-system.py"""
     lproj = re.search(r'/([^/]+)\.lproj/', rel)
+    if lproj and lproj.group(1) in LANGUAGES:
+        return not rel.startswith('System/Library/NanoTimeKit/')
     if lproj and lproj.group(1) not in sel.KEEP_LANG:
         return False
+    if WHOLE and rel.startswith(WHOLE_DIRS):
+        return True
     if rel.startswith('Applications/'):
-        return '.mlmodelc/' in rel
+        return '.mlmodelc/' in rel or (WHOLE and not rel.endswith('.metallib'))
     if rel.startswith(FLASH_SYSTEM_LIBRARY):
         return True
     return rel.startswith(sel.FRAMEWORKS) and not rel.endswith('.metallib') and \
-        not rel.lower().endswith(FLASH_LEFT_OUT_EXT)
+        (WHOLE or not rel.lower().endswith(FLASH_LEFT_OUT_EXT))
 
 
 def pruned(rel):
@@ -294,7 +307,7 @@ def english_lprojs():
     SpringBoard's low battery alert said LOW_BATT_TITLE, ENABLE_LOW_POWER and CLOSE (select-system.py made
     them for 16.5's image: KEEP_LANG).
     """
-    keep = ('en', 'Base', 'English', 'en_US', 'en_GB')
+    keep = ('en', 'Base', 'English', 'en_US', 'en_GB') + LANGUAGES
     made = 0
     for dp, dn, fns in os.walk(ROOT):
         for name in dn:
@@ -556,10 +569,11 @@ def write_job_cache(jobs):
 
 
 def main():
-    global PRUNE, METAL
+    global PRUNE, METAL, WHOLE
     minimal = '--min' in sys.argv
     PRUNE = '--prune' in sys.argv
     METAL = '--metal' in sys.argv
+    WHOLE = METAL and '--whole' in sys.argv
     out = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(out) != 1:
         sys.exit(__doc__)
