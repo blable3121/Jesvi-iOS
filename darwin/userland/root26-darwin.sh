@@ -79,6 +79,10 @@ pac_strip "$OBJ/torch_test"
 $DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc -o "$OBJ/record_test" "$RN/../components/audio/record_test.c"
 pac_strip "$OBJ/record_test"
 "$LDID" -S"$RN/../components/audio/record_test.entitlements" "$OBJ/record_test"
+# (wifid's way of keeping a network's password, by wifid's name: a job list's "/hakios/bin/wifipw_test keep")
+$DYN -framework CoreFoundation -framework Security -o "$OBJ/wifipw_test" "$US/src/wifipw_test.c"
+pac_strip "$OBJ/wifipw_test"
+"$LDID" -S"$US/src/wifipw_test.entitlements" "$OBJ/wifipw_test"
 # the device's name as Settings > General > About sets it, through lockdownd, and read back from its keepers
 # (darwin/userland/devname_test.c: devname_test [NAME]), with the entitlements lockdownd asks of a client that sets it and
 # configd of one that reads it
@@ -128,6 +132,7 @@ cp "$OBJ/xtra_fetch" "$T/bin/xtra_fetch"
 cp "$OBJ/pm_test" "$T/bin/pm_test"
 "$LDID" -S "$T/bin/pm_test"
 cp "$OBJ/record_test" "$T/bin/record_test"
+cp "$OBJ/wifipw_test" "$T/bin/wifipw_test"
 # the SSH server and its shell, when darwin/userland/ssh.sh has built them (rc.jobs.ssh starts the server); the keys of
 # this machine's ../ssh/ with them, unless SHARE=1 (an image for somebody else: no host key of ours in it). dropbear
 # refuses keys whose file or directory anyone but their owner may write: 600 and 700

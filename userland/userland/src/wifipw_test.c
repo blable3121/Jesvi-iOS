@@ -7,12 +7,19 @@
  * and its right to the system keychain, as the keychain answers a program by those.
  * MobileWiFi's own os_log lines ("__WiFiSecuritySetPassword:[...] Error result -25291") say the
  * keychain's answer; they are printed on the console as well (OS_ACTIVITY_DT_MODE).
+ *
+ * "wifipw_test keep": whether that lasts over a restart. The made-up password is read back; when it is not there it is
+ * put there, for the next start to find. And how much wifid has kept, in numbers alone: the networks in its list of
+ * known ones, and the passwords in the keychain under its service name (looked up without their secrets).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SSID	CFSTR("hakios-wifipw-test")
@@ -31,6 +38,75 @@ read_back(const char *when)
 		CFRelease(pw);
 }
 
+/* A property list from FILE, or NULL */
+static CFPropertyListRef
+list_of(const char *file, const struct stat *st)
+{
+	FILE *f = fopen(file, "r");
+	UInt8 *bytes = f != NULL ? malloc((size_t)st->st_size + 1) : NULL;
+	size_t n = bytes != NULL ? fread(bytes, 1, (size_t)st->st_size, f) : 0;
+	CFDataRef data = n != 0 ? CFDataCreate(NULL, bytes, (CFIndex)n) : NULL;
+	CFPropertyListRef list = data != NULL ? CFPropertyListCreateWithData(NULL, data, kCFPropertyListImmutable, NULL, NULL) : NULL;
+
+	if (data != NULL)
+		CFRelease(data);
+	free(bytes);
+	if (f != NULL)
+		fclose(f);
+	return list;
+}
+
+static void
+kept(void)
+{
+	static const char *const lists[] = {
+		"/private/var/preferences/com.apple.wifi.known-networks.plist",
+		"/private/var/preferences/SystemConfiguration/com.apple.wifi.plist",
+		"/private/var/preferences/SystemConfiguration/com.apple.wifi-private-mac-networks.plist",
+	};
+	static const char *const chains[] = { "/private/var/Keychains/keychain-2.db", "/private/var/Keychains/keychain-2.db-wal" };
+	CFMutableDictionaryRef q;
+	CFTypeRef found = NULL;
+	OSStatus status;
+	struct stat st;
+
+	for (unsigned i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+		CFPropertyListRef list = NULL;
+		CFIndex n = -1;
+
+		if (stat(lists[i], &st) != 0) {
+			printf("wifipw_test: %s: not there\n", strrchr(lists[i], '/') + 1);
+			continue;
+		}
+		list = list_of(lists[i], &st);
+		if (list != NULL && CFGetTypeID(list) == CFDictionaryGetTypeID())
+			n = CFDictionaryGetCount(list);
+		printf("wifipw_test: %s: %lld bytes, written %ld s ago, %ld entries\n", strrchr(lists[i], '/') + 1,
+		    (long long)st.st_size, (long)(time(NULL) - st.st_mtime), (long)n);
+		if (list != NULL)
+			CFRelease(list);
+	}
+	for (unsigned i = 0; i < sizeof(chains) / sizeof(chains[0]); i++) {
+		if (stat(chains[i], &st) == 0)
+			printf("wifipw_test: %s: %lld bytes, written %ld s ago\n", strrchr(chains[i], '/') + 1, (long long)st.st_size,
+			    (long)(time(NULL) - st.st_mtime));
+		else
+			printf("wifipw_test: %s: not there\n", strrchr(chains[i], '/') + 1);
+	}
+	q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
+	CFDictionarySetValue(q, kSecAttrService, CFSTR("AirPort"));
+	CFDictionarySetValue(q, kSecAttrSynchronizable, kSecAttrSynchronizableAny);
+	CFDictionarySetValue(q, kSecReturnAttributes, kCFBooleanTrue);
+	CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitAll);
+	status = SecItemCopyMatching(q, &found);
+	printf("wifipw_test: passwords of networks in the keychain: %ld (%d), the made-up one counted\n",
+	    found != NULL && CFGetTypeID(found) == CFArrayGetTypeID() ? (long)CFArrayGetCount(found) : 0l, (int)status);
+	if (found != NULL)
+		CFRelease(found);
+	CFRelease(q);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -41,7 +117,6 @@ main(int argc, char **argv)
 	CFTypeRef attrs = NULL;
 	OSStatus status;
 
-	(void)argc;
 	if (getenv("OS_ACTIVITY_DT_MODE") == NULL) {
 		/* os_log decides where it prints when the process starts */
 		setenv("OS_ACTIVITY_DT_MODE", "YES", 1);
@@ -55,6 +130,19 @@ main(int argc, char **argv)
 	if (set_password == NULL || copy_password == NULL || remove_password == NULL) {
 		printf("wifipw_test: MobileWiFi or its functions not found: %s\n", dlerror());
 		return 1;
+	}
+	if (argc > 1 && strcmp(argv[1], "keep") == 0) {
+		CFStringRef pw = copy_password(SSID);
+
+		printf("wifipw_test: keep: %s\n", pw == NULL ? "nothing from an earlier start" :
+		    CFEqual(pw, SECRET) ? "THE SAME PASSWORD, kept from an earlier start" : "another password");
+		if (pw != NULL)
+			CFRelease(pw);
+		else
+			printf("wifipw_test: keep: put there for the next start: %s\n", set_password(SSID, SECRET) ? "yes" : "NO");
+		read_back("keep, now");
+		kept();
+		return 0;
 	}
 	read_back("before");
 	printf("wifipw_test: WiFiSecuritySetPassword: %s\n", set_password(SSID, SECRET) ? "yes" : "NO");
