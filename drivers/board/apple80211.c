@@ -288,6 +288,24 @@ struct apple80211_lqm {
 _Static_assert(sizeof(struct apple80211_lqm) == 0x250 && offsetof(struct apple80211_lqm, snr) == 0x0c &&
                offsetof(struct apple80211_lqm, noise) == 0x10, "the LQM event as IO80211 of 27.2 reads it");
 
+/*
+ * THE END OF A JOIN (event 9, APPLE80211_M_ASSOC_DONE). A join of Darwin 27's wifid runs by itself, and its end is read by
+ * IO80211's __dispatchAsyncAssocEvent, which takes the event's data for this without a look at its length: the ten last
+ * attempts, 52 bytes each, then how it went. Sent with nothing, it was what an earlier event had left in the buffer: a
+ * join that had worked was "Failed to join" (-3902), and wifid threw the network and its passphrase away. (Without `said`
+ * the number is asked for with ASSOCIATE_RESULT, as before.) The layout is read off that function of 27.2.
+ */
+struct apple80211_join_done {
+	uint8_t attempts[10][52];
+	uint32_t attempts_made;                 /* 0x208 */
+	uint32_t unused;
+	uint32_t status;                        /* 0x210: the firmware's own, 1000 on: none here */
+	uint32_t result;                        /* 0x214: ASSOCIATE_RESULT's number */
+	uint32_t said;                          /* 0x218: the number before is one */
+};
+_Static_assert(offsetof(struct apple80211_join_done, attempts_made) == 0x208 && offsetof(struct apple80211_join_done, result) ==
+    0x214 && offsetof(struct apple80211_join_done, said) == 0x218, "the join's end as IO80211 of 27.2 reads it");
+
 /* the noise floor a signal is said against when the station side does not say one (ath11k's own: -95 dBm) */
 #define NOISE_FLOOR     (-95)
 
@@ -925,7 +943,9 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		lck_mtx_unlock(&apple80211_lock);
 		post(EVENT_SCAN_DONE, NULL, 0);
 		break;
-	case HAKIOS_STA_JOIN_DONE:
+	case HAKIOS_STA_JOIN_DONE: {
+		struct apple80211_join_done *done;
+
 		/*
 		 * Only the end of a join Darwin asked for is its outcome: one the kernel asked for itself (its own network, as
 		 * the radio comes on, after it was lost, or after Darwin's join failed) would be taken for that of Darwin's,
@@ -937,8 +957,14 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		lck_mtx_lock(&apple80211_lock);
 		join_result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2;
 		lck_mtx_unlock(&apple80211_lock);
-		post(EVENT_ASSOC_DONE, NULL, 0);
+		if ((done = kalloc_data(sizeof(*done), Z_WAITOK | Z_ZERO)) != NULL) {
+			done->result = join_result;
+			done->said = 1;
+			post(EVENT_ASSOC_DONE, done, sizeof(*done));
+			kfree_data(done, sizeof(*done));
+		}
 		break;
+	}
 	case HAKIOS_STA_LINK: {
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
 			                                .reason = status != 1 && status != 0 ? 4 : 0 };      /* (4: gone, not asked) */

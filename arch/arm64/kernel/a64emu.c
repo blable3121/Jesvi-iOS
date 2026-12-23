@@ -37,6 +37,9 @@
 #include <machine/atomic.h>
 
 bool hakios_a64emu(arm_context_t *context);
+bool hakios_user_cache_op(arm_context_t *context, uint64_t esr);
+extern int _hakios_user_code_line(user_addr_t line);
+extern int _hakios_user_data_line(user_addr_t line, int invalidate);
 
 enum {
 	EMU_RET, EMU_BR, EMU_BLR, EMU_PAC, EMU_PACGA, EMU_LDRA, EMU_RCPC2, EMU_FJCVTZS, EMU_SB, EMU_KINDS
@@ -271,6 +274,51 @@ hakios_a64emu(arm_context_t *context)
 			printf("a64emu: pid %d: %s (%#x) at %#llx, %llu so far\n", task_pid(current_task()), emu_names[kind], instr,
 			    (unsigned long long)pc, (unsigned long long)n + 1);
 		}
+	}
+	return true;
+}
+
+/*
+ * THE CACHE INSTRUCTIONS OF A PROGRAM (EC 0x18, with SCTLR_EL1.UCI clear). libplatform's sys_icache_invalidate() -- what
+ * JavaScriptCore calls once it has written a function -- is IC IVAU over the lines and nothing before it: on Apple's cores
+ * an instruction fetch sees the data caches. On Arm's it does not (CTR_EL0.IDC and DIC are 0): it reads what was in memory
+ * before, zeroes at best, and Safari's page died at its first compiled function, "undefined instruction" at a word that was
+ * a good one. So each such line is cleaned to the point of unification first, here. An address of no memory is passed over:
+ * nothing of it is in a cache, and the program finds out when it goes there.
+ */
+#define SYS_OP(op1, crn, crm, op2)      (((op1) << 14) | ((crn) << 10) | ((crm) << 1) | ((op2) << 17) | (1u << 20))
+#define SYS_OP_MASK                     (SYS_OP(7, 15, 15, 7) | (3u << 20) | 1u)
+
+bool
+hakios_user_cache_op(arm_context_t *context, uint64_t esr)
+{
+	arm_saved_state_t *ss = &context->ss;
+	static uint64_t lines;
+	uint64_t n;
+	unsigned rt = (esr >> 5) & 31;
+	user_addr_t line = (user_addr_t)(rt == 31 ? 0 : get_saved_state_reg(ss, rt)) & 0x00ffffffffffffffull;
+	uint32_t op = (uint32_t)esr & SYS_OP_MASK;
+	bool code = op == SYS_OP(3, 7, 5, 1) || op == SYS_OP(3, 7, 11, 1);      /* IC IVAU, DC CVAU */
+	bool clean = op == SYS_OP(3, 7, 10, 1) || op == SYS_OP(3, 7, 12, 1);    /* DC CVAC, CVAP */
+	bool clean_out = op == SYS_OP(3, 7, 14, 1);                             /* DC CIVAC */
+
+	if (!PSR64_IS_USER64(get_saved_state_cpsr(ss)) || !(code || clean || clean_out)) {
+		return false;
+	}
+	if (line < MACH_VM_MAX_ADDRESS) {
+#if __ARM_PAN_AVAILABLE__
+		__builtin_arm_wsr("pan", 0);
+#endif
+		(void)(code ? _hakios_user_code_line(line) : _hakios_user_data_line(line, clean_out));
+#if __ARM_PAN_AVAILABLE__
+		__builtin_arm_wsr("pan", 1);
+#endif
+	}
+	set_saved_state_pc(ss, get_saved_state_pc(ss) + 4);
+	n = os_atomic_inc_orig(&lines, relaxed);
+	if (n == 0 || n == 100000 || n == 10000000) {
+		printf("a64emu: pid %d: a program's cache instruction (%#x) at %#llx, %llu so far\n", task_pid(current_task()), op,
+		    (unsigned long long)get_saved_state_pc(ss) - 4, (unsigned long long)n + 1);
 	}
 	return true;
 }

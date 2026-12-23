@@ -137,6 +137,9 @@ emu_log(const char *format, ...)
 #define copyin  user_copyin
 #define copyout user_copyout
 #define printf  emu_log
+#ifndef MACH_VM_MAX_ADDRESS
+#define MACH_VM_MAX_ADDRESS     0x0000fc0000000000ull
+#endif
 #include "../arch/arm64/kernel/a64emu.c"
 #undef printf
 #undef copyin
@@ -425,6 +428,44 @@ against_the_processor(void)
 }
 #endif
 
+/*
+ * A program's cache instructions, trapped: a line of code goes out of both caches, data lines out of the one, the program
+ * goes on behind the instruction, an address of the kernel's is left alone, and any other system instruction is not ours.
+ */
+static uint64_t code_line, data_line;
+static int data_invalidate, line_error;
+int _hakios_user_code_line(user_addr_t line) { code_line = line; return line_error; }
+int _hakios_user_data_line(user_addr_t line, int invalidate) { data_line = line; data_invalidate = invalidate; return line_error; }
+
+static bool
+cache_op(unsigned op1, unsigned crn, unsigned crm, unsigned op2, unsigned rt)
+{
+	code_line = data_line = 0;
+	data_invalidate = -1;
+	return hakios_user_cache_op(&context, 0x62000000ull | 1u << 20 | op2 << 17 | op1 << 14 | crn << 10 | rt << 5 | crm << 1);
+}
+
+static void
+cache_instructions(void)
+{
+	thread_at(0xd50b7523);                          /* ic ivau, x3 */
+	uint64_t pc = PC;
+
+	X(3) = 0x7a00000123456740ull;                   /* (a tag on top: not part of the address) */
+	CHECK(cache_op(3, 7, 5, 1, 3) && code_line == 0x123456740ull && data_line == 0 && PC == pc + 4, "ic ivau: %#llx, pc %#llx",
+	    (unsigned long long)code_line, (unsigned long long)PC);
+	CHECK(cache_op(3, 7, 11, 1, 3) && code_line == 0x123456740ull && PC == pc + 8, "dc cvau");
+	CHECK(cache_op(3, 7, 10, 1, 3) && data_line == 0x123456740ull && data_invalidate == 0 && code_line == 0, "dc cvac");
+	CHECK(cache_op(3, 7, 14, 1, 3) && data_line == 0x123456740ull && data_invalidate == 1, "dc civac");
+	line_error = 14;
+	CHECK(cache_op(3, 7, 5, 1, 3) && PC == pc + 20, "a line of no memory is passed over");
+	X(3) = 0x00fffff007004000ull;
+	CHECK(cache_op(3, 7, 5, 1, 3) && code_line == 0 && PC == pc + 24, "an address past a program's is not touched");
+	CHECK(cache_op(3, 7, 5, 1, 31) && code_line == 0 && PC == pc + 28, "the zero register");
+	CHECK(!cache_op(3, 0, 0, 1, 3) && !cache_op(0, 7, 6, 1, 3) && !cache_op(3, 7, 4, 1, 3) && PC == pc + 28 && code_line == 0 &&
+	    data_line == 0, "another system instruction is not taken");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -432,6 +473,7 @@ main(int argc, char **argv)
 		{ "acquire_load_whole", acquire_load_whole }, { "ldraa_load_whole", ldraa_load_whole },
 		{ "release_store_whole", release_store_whole }, { "unaligned_and_bad", unaligned_and_bad },
 		{ "pac_unallocated_left", pac_unallocated_left }, { "each_instruction", each_instruction },
+		{ "cache_instructions", cache_instructions },
 #if defined(__aarch64__)
 		{ "against_the_processor", against_the_processor },
 #endif

@@ -345,6 +345,13 @@ join(void)
 		CHECK(request(false, 21, NULL, 0, &answered) == 0 && answered.req_val == outcomes[i].result, "%d: %d, not %d",
 		    outcomes[i].status, answered.req_val, outcomes[i].result);
 		CHECK(fake_last_event.event_code == EVENT_ASSOC_DONE, "event 9 posted");
+		/* ... and in the event itself, where 27's wifid looks (nothing there was "Failed to join" for a join that worked) */
+		struct apple80211_join_done done;
+
+		CHECK(fake_last_event_length == 16 + sizeof(done), "the end of a join carried: %u bytes", fake_last_event_length);
+		memcpy(&done, fake_last_event_data + 16, sizeof(done));
+		CHECK(done.said == 1 && done.result == (uint32_t)outcomes[i].result && done.attempts_made == 0 && done.status == 0,
+		    "%d: result %u in the event", outcomes[i].status, done.result);
 	}
 }
 

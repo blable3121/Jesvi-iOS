@@ -1604,6 +1604,57 @@ diff --git a/osfmk/arm64/machine_routines_asm.s b/osfmk/arm64/machine_routines_a
  #endif /* HAS_PARAVIRTUALIZED_PAC */
  
  #endif /* defined(HAS_APPLE_PAC) */
+@@ -743,6 +780,50 @@ LEXT(dtrace_nofault_copy64)
+ 
+ #endif /* CONFIG_DTRACE */
+ 
++/*
++ * int _hakios_user_code_line(const user_addr_t line)
++ *
++ * hakios: one line of a program's fresh code, out of the data cache and then out of the instruction cache
++ * (hakios_user_cache_op()).
++ */
++	.text
++	.align 2
++	.globl EXT(_hakios_user_code_line)
++LEXT(_hakios_user_code_line)
++	COPYIO_STACK_PROLOG
++	PUSH_FRAME
++	COPYIO_RECOVER_RANGE 1f
++	dc		cvau, x0
++	dsb		ish
++	ic		ivau, x0
++1:
++	dsb		ish
++	mov		x0, #0
++	POP_FRAME
++	ARM64_STACK_EPILOG EXT(_hakios_user_code_line)
++
++/*
++ * int _hakios_user_data_line(const user_addr_t line, int invalidate)
++ *
++ * hakios: one line of a program's data to memory; invalidated too when asked.
++ */
++	.text
++	.align 2
++	.globl EXT(_hakios_user_data_line)
++LEXT(_hakios_user_data_line)
++	COPYIO_STACK_PROLOG
++	PUSH_FRAME
++	COPYIO_RECOVER_RANGE 2f
++	cbnz	w1, 1f
++	dc		cvac, x0
++	b		2f
++1:
++	dc		civac, x0
++2:
++	mov		x0, #0
++	POP_FRAME
++	ARM64_STACK_EPILOG EXT(_hakios_user_data_line)
++
+ /*
+  * int _copyin_atomic32(const user_addr_t src, uint32_t *dst)
+  */
 diff --git a/osfmk/arm64/pac_asm.h b/osfmk/arm64/pac_asm.h
 --- a/osfmk/arm64/pac_asm.h
 +++ b/osfmk/arm64/pac_asm.h
@@ -1706,18 +1757,33 @@ diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
  
  #define SCTLR_PAC_KEYS_ENABLED    (SCTLR_PACIA_ENABLED | SCTLR_PACIB_ENABLED | SCTLR_PACDA_ENABLED | SCTLR_PACDB_ENABLED)
  #endif /* defined(HAS_APPLE_PAC) */
+@@ -751,8 +785,12 @@
+ 
+ #define SCTLR_OTHER            0
+ 
++/*
++ * hakios: SCTLR_UCI_ENABLED is left out: a program's cache instructions come to the kernel (hakios_user_cache_op()).
++ * On Apple's cores fresh code is seen once the instruction cache is told; Arm's need the data cache cleaned first.
++ */
+ #define SCTLR_EL1_REQUIRED \
+-	(SCTLR_RESERVED | SCTLR_UCI_ENABLED | SCTLR_nTWE_WFE_ENABLED | SCTLR_DZE_ENABLED | \
++	(SCTLR_RESERVED | SCTLR_nTWE_WFE_ENABLED | SCTLR_DZE_ENABLED | \
+ 	 SCTLR_I_ENABLED | SCTLR_SED_DISABLED | SCTLR_CP15BEN_ENABLED | SCTLR_BT_DEFAULT | \
+ 	 SCTLR_SA0_ENABLED | SCTLR_SA_ENABLED | SCTLR_C_ENABLED | SCTLR_M_ENABLED |        \
+ 	 SCTLR_EPAN_DEFAULT | SCTLR_EIS_DEFAULT | SCTLR_EOS_DEFAULT | SCTLR_DSSBS_DEFAULT | \
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -168,6 +168,7 @@ static void handle_bti_fail(arm_saved_state_t *state, uint64_t esr);
+@@ -168,6 +168,8 @@ static void handle_bti_fail(arm_saved_state_t *state, uint64_t esr);
  extern kern_return_t arm_fast_fault(pmap_t, vm_map_address_t, vm_prot_t, bool, bool);
  
  static void handle_uncategorized(arm_saved_state_t *);
 +extern bool hakios_a64emu(arm_context_t *context);
++extern bool hakios_user_cache_op(arm_context_t *context, uint64_t esr);
  
  static void handle_kernel_breakpoint(arm_saved_state_t *, uint64_t);
  
-@@ -766,6 +767,8 @@ is_platform_error(uint64_t esr)
+@@ -766,6 +768,8 @@ is_platform_error(uint64_t esr)
  	       is_table_walk_error(fault_code);
  }
  
@@ -1726,7 +1792,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  void
  sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused bool did_initiate_panic_lockdown)
  {
-@@ -804,6 +807,23 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -804,6 +808,23 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  #endif
  	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
  
@@ -1750,7 +1816,18 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  #if CONFIG_SPTM
  	// Lockdown should only be initiated for kernel exceptions
  	assert(!(is_user && did_initiate_panic_lockdown));
-@@ -1010,6 +1030,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -950,6 +971,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ 		break;
+ 
+ 	case ESR_EC_MSR_TRAP:
++		/* hakios: a program's cache instructions (osfmk/arm64/a64emu.c) */
++		if (is_user && hakios_user_cache_op(context, esr)) {
++			break;
++		}
+ 		handle_msr_trap(state, esr);
+ 		break;
+ /**
+@@ -1010,6 +1035,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  			break;
  		}
  #endif /* CONFIG_XNUPOST */
@@ -1761,7 +1838,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2989,7 +3013,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2989,7 +3018,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
@@ -1773,7 +1850,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3263,23 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3268,23 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  
