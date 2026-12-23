@@ -25,6 +25,14 @@ struct board_bt_controller {
 /* The Darwin side made, and a thread carrying packets for good: 0, or an errno (nothing is made then) */
 int board_bt_start(const struct board_bt_controller *controller);
 
+/*
+ * sysctl kern.hakios.bt_state, what has been done with the controller: 0 nothing (none on this board, or bt=0), 1 its
+ * bring-up under way, 2 it is Darwin's (bluetoothd may open it), 3 identified only, -1 its bring-up failed and it is powered
+ * down. Written by the controller's driver; read by BlueTool's stand-in (darwin/userland/inject_bluetool.c), which answers
+ * bluetoothd's "boot" and "init" by it: the controller is booted by the kernel, not by BlueTool.
+ */
+extern int board_bt_state;
+
 /* The service bluetoothd finds the controller by (iokit/Kernel/BoardBluetooth.cpp): 0, or an errno; and taken away */
 int board_bt_publish(void);
 void board_bt_unpublish(void);

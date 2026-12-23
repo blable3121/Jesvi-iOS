@@ -78,6 +78,9 @@ trace_sysctl SYSCTL_HANDLER_ARGS
 SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios, OID_AUTO, bt_trace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, trace_sysctl, "I",
     "Bluetooth: the next N packets between bluetoothd and the controller said in the log (advertising reports left out)");
+int board_bt_state;             /* (include/board/bt.h) */
+SYSCTL_INT(_kern_hakios, OID_AUTO, bt_state, CTLFLAG_RD | CTLFLAG_LOCKED, &board_bt_state, 0,
+    "the Bluetooth controller: 0 none, 1 coming up, 2 Darwin's, 3 identified only, -1 failed");
 
 /* a packet's head in the log, while bt_trace lasts: > to the controller, < from it, = answered here, ~ sent in its place */
 static void

@@ -527,9 +527,11 @@ bt_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	int error;
 
+	board_bt_state = 1;
 	uart_up();
 	if (gic_v3_spi_attach(UART_INTID, false, uart_rings, NULL) != KERN_SUCCESS) {
 		hakios_say("bt: its interrupt cannot be had\n");
+		board_bt_state = -1;
 		return;
 	}
 	wr(uart + UART_MASK, 0xf & ~(INTERRUPT_IN | INTERRUPT_ERROR));
@@ -537,6 +539,7 @@ bt_thread(__unused void *parameter, __unused wait_result_t result)
 		up = chip_up();
 	}
 	error = up ? board_bt_start(&bcm4375) : ENXIO;
+	board_bt_state = error == 0 ? 2 : -1;
 	if (error != 0) {
 		wr(uart + UART_MASK, 0xf);
 		exynos_pin_drive(PIN_ENABLE, false);
