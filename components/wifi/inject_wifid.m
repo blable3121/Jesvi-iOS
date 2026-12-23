@@ -18,6 +18,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import <sys/stat.h>
+#import <time.h>
 
 #import "known_list.h"
 
@@ -266,9 +267,24 @@ new_associate(id self, SEL cmd, id parameters, NSError **error)
 	return yes;
 }
 
+/*
+ * How old a network's word is, the system works out from a time stamp of the driver's that ours has no place for: a stamp of
+ * nought was as old as the phone's start, so of everything a scan heard nothing was young enough and no known network was ever
+ * joined unasked. What our driver hands over it heard in the scan just made: a moment ago.
+ */
+static unsigned long long (*old_stamp)(id, SEL);
+static unsigned long long
+new_stamp(id self, SEL cmd)
+{
+	const unsigned long long stamp = old_stamp(self, cmd);
+
+	return stamp != 0 ? stamp : clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - 5 * NSEC_PER_MSEC;
+}
+
 __attribute__((constructor)) static void
 start(void)
 {
+	static const struct method stamps[] = { { "timestamp", "Q", (IMP)new_stamp, &old_stamp } };
 	static const struct method stores[] = {
 		{ "dictionaryRepresentation", "@", (IMP)new_all, &old_all },
 		{ "setObject:forKey:", "v@@", (IMP)new_set, &old_set },
@@ -293,6 +309,9 @@ start(void)
 	if (store == Nil || joiner == Nil) {
 		say("CoreWiFi is not what it was: the list of known networks is the system's alone");
 		return;
+	}
+	if (objc_getClass("CWFScanResult") != Nil) {
+		replace(objc_getClass("CWFScanResult"), stamps, 1);
 	}
 	writer = dispatch_queue_create("hakios.wifi.known", DISPATCH_QUEUE_SERIAL);
 	list = [[HakiosKnownList alloc] initWithFile:LIST_FILE];

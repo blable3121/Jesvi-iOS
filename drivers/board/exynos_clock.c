@@ -111,6 +111,7 @@ static bool burst;                      /* the battery's heat does not count jus
 static bool governing;
 static uint64_t moved_at;
 static bool calm;                      /* the interface has not moved for CALM_AFTER_MS */
+extern void hakios_exynos_rails_init(void);             /* board/exynos_rails.c: what each supply gives, with rails= */
 extern uint64_t hakios_mali_busy_us(void);              /* board/mali.c: how long the GPU has drawn pixels, since the start */
 
 static uint32_t
@@ -1034,4 +1035,5 @@ hakios_exynos_clock_init(void)
 		thread_set_thread_name(thread, "hakios clock");
 		thread_deallocate(thread);
 	}
+	hakios_exynos_rails_init();
 }
