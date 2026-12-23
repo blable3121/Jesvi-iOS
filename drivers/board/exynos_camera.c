@@ -31,7 +31,6 @@
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
-#include <mach/vm_types.h>
 #include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/camera.h>
@@ -39,6 +38,7 @@
 #include <sys/errno.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
+#include <vm/memory_types.h>
 
 #include "board.h"
 #include "cache.h"
