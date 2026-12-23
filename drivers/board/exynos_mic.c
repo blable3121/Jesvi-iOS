@@ -66,7 +66,7 @@
 #define MOST_FRAMES             4800u           /* 100 ms: more than this waiting, and the oldest is skipped */
 #define TRIES                   3
 
-static vm_offset_t abox, sound_clocks, apm, apm_pll, apm_system, bus1, vts, system_vts, link, buffer;
+static vm_offset_t abox, sound_clocks, apm, apm_pll, apm_system, bus1, vts, system_vts, slink, buffer;
 static uint32_t buffer_physical;
 static int16_t ring[RING_FRAMES];
 static uint32_t ring_in, ring_out;
@@ -165,9 +165,9 @@ link_on(void)
 		wr(converter(n), 0xa0030000);
 	}
 	for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
-		wr(link + setup[i].at, setup[i].value);
+		wr(slink + setup[i].at, setup[i].value);
 	}
-	wr(link + 0x300, 0);                    /* (its own DMA, which nobody reads) */
+	wr(slink + 0x300, 0);                    /* (its own DMA, which nobody reads) */
 }
 
 static void
@@ -224,8 +224,8 @@ path_off(void)
 {
 	wr(abox + LINK_DMA + DMA_CONTROL, rd(abox + LINK_DMA + DMA_CONTROL) & ~DMA_ON);
 	wr(abox + ABOX_BUS(LINK_BUS) + BUS_CONTROL, rd(abox + ABOX_BUS(LINK_BUS) + BUS_CONTROL) & ~BUS_IN);
-	wr(link + 0x100, 0);
-	wr(link + 0x114, 0);
+	wr(slink + 0x100, 0);
+	wr(slink + 0x114, 0);
 	for (unsigned n = 0; n < CONVERTERS; n++) {
 		wr(converter(n), rd(converter(n)) & ~(1u << 31));
 	}
@@ -318,7 +318,7 @@ listen(void)
 		if (moved == 0) {
 			moved = now_us();
 		} else if (now_us() - moved > 200000) {
-			hakios_say("mic: NOTHING COMES (%#x, the link %#x)\n", rd(dma + DMA_STATE), rd(link + 0x48));
+			hakios_say("mic: NOTHING COMES (%#x, the link %#x)\n", rd(dma + DMA_STATE), rd(slink + 0x48));
 			ok = false;
 			break;
 		}
@@ -390,7 +390,7 @@ hakios_exynos_mic_init(void)
 	system_vts = ml_io_map(SYSTEM_VTS, 0x1000);
 	apm_pll = ml_io_map(APM_PLL, 0x1000);
 	apm_system = ml_io_map(APM_SYSTEM, 0x1000);
-	link = ml_io_map(LINK_VTS, 0x1000);
+	slink = ml_io_map(LINK_VTS, 0x1000);
 	buffer = hakios_exynos_abox_memory(ABOX_MEMORY_MICROPHONE, DMA_BYTES, &buffer_physical);
 	if (buffer == 0 || !exynos_pins_map()) {
 		return;                         /* (said by the speakers) */

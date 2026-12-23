@@ -106,6 +106,10 @@ core_power(uint32_t mpidr, bool off)
 	ml_set_interrupts_enabled(were_on);
 }
 
+#ifdef HAKIOS_MMIO_TEST
+extern uint64_t hakios_test_smc(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3);
+#define smc(f, a, b, c)         hakios_test_smc(f, a, b, c)
+#else
 static uint64_t
 smc(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 {
@@ -118,6 +122,7 @@ smc(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
 	return x0;
 }
+#endif
 
 static bool
 part_off(const struct part *p)
