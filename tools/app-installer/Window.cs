@@ -189,7 +189,7 @@ namespace AppInstaller
 					} else if (read.Locked != null) {
 						Say("This IPA is still locked by Apple (encrypted). Only decrypted IPAs work.", Bad);
 					} else {
-						Say("Decrypted. Ready to install.", Good);
+						Say("Decrypted: this one works.", Good);
 					}
 				};
 			});

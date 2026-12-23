@@ -1,0 +1,170 @@
+/*
+ * The icons over a restart, and the names under them.
+ *
+ * IconServices keeps each picture it has drawn (systemgroup.com.apple.lsd.iconscache), with a token: the state of
+ * LaunchServices' database then, and the identity of what the icon was made of. As the database here is another state at each
+ * start, every icon was "stale", and iconservicesagent drew them all again: 39 s of processor time in the first two minutes of
+ * each start, while the home screen waited for the same cores. An icon made of the same thing is the same icon: it is taken
+ * for good (ICONS_STALE=1 in the environment, by the boot-arg exec_env: Apple's answer is left).
+ *
+ * What became of the looks into the store is said once they come to rest; and in SpringBoard, when each name under an icon was
+ * drawn and how long it took.
+ */
+#import <Foundation/Foundation.h>
+#import <mach/mach_time.h>
+#import <objc/message.h>
+#import <stdatomic.h>
+
+#define SAY_WHO         "icons"
+#import "../objc_replace.h"
+
+enum { TOKEN_VALID, TOKEN_STALE, TOKEN_INVALID, TOKENS };       /* what -[ISConcreteIcon assessValidationToken:] answers */
+#define NAMES_SAID      40
+
+static NSUInteger (*old_assess)(id, SEL, NSData *);
+static id (*old_from_store)(id, SEL, id);
+static id (*old_add_unit)(id, SEL, NSData *);
+static id (*old_label)(id, SEL, id);
+
+static _Atomic unsigned tokens[TOKENS], looks, nothing, kept, not_kept, news;
+static _Atomic bool waiting;
+static bool stale_too;
+static uint64_t began;
+
+static double
+since(uint64_t from)
+{
+	static mach_timebase_info_data_t base;
+
+	if (base.denom == 0) {
+		(void)mach_timebase_info(&base);
+	}
+	return (double)(mach_absolute_time() - from) * base.numer / base.denom / 1e9;
+}
+
+/* Said three seconds after the last of them. */
+static void
+say_when_quiet(void)
+{
+	static void (^look)(void);
+	static dispatch_once_t once;
+
+	atomic_fetch_add(&news, 1);
+	if (atomic_exchange(&waiting, true)) {
+		return;
+	}
+	dispatch_once(&once, ^{
+		__block unsigned seen = 0;
+		dispatch_queue_t queue = dispatch_queue_create("hakios.icons.say", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_UTILITY, 0));
+
+		look = ^{
+			const unsigned now = atomic_load(&news);
+
+			if (now != seen) {
+				seen = now;
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * (int64_t)NSEC_PER_SEC), queue, look);
+				return;
+			}
+			atomic_store(&waiting, false);
+			say("%s after %.0f s: %u looked for in the store, %u not there; %u good, %u of another database but the same icon%s, "
+			    "%u no longer good; %u stored, %u could NOT be", getprogname(), since(began), atomic_load(&looks),
+			    atomic_load(&nothing), atomic_load(&tokens[TOKEN_VALID]), atomic_load(&tokens[TOKEN_STALE]),
+			    stale_too ? " (taken for good)" : "", atomic_load(&tokens[TOKEN_INVALID]), atomic_load(&kept), atomic_load(&not_kept));
+		};
+	});
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), look);
+}
+
+static NSUInteger
+new_assess(id self, SEL cmd, NSData *token)
+{
+	const NSUInteger is = old_assess(self, cmd, token);
+
+	if (is < TOKENS) {
+		atomic_fetch_add(&tokens[is], 1);
+		say_when_quiet();
+	}
+	return is == TOKEN_STALE && stale_too ? TOKEN_VALID : is;
+}
+
+static id
+new_from_store(id self, SEL cmd, id descriptor)
+{
+	id image = old_from_store(self, cmd, descriptor);
+
+	atomic_fetch_add(&looks, 1);
+	if (image == nil) {
+		atomic_fetch_add(&nothing, 1);
+	}
+	say_when_quiet();
+	return image;
+}
+
+static id
+new_add_unit(id self, SEL cmd, NSData *data)
+{
+	id unit = old_add_unit(self, cmd, data);
+
+	atomic_fetch_add(unit != nil ? &kept : &not_kept, 1);
+	say_when_quiet();
+	return unit;
+}
+
+static id
+new_label(id self, SEL cmd, id parameters)
+{
+	static _Atomic unsigned count;
+	const uint64_t from = mach_absolute_time();
+	id image = old_label(self, cmd, parameters);
+	const unsigned n = atomic_fetch_add(&count, 1);
+
+	if (n < NAMES_SAID) {
+		say("name %u at %.2f s, %.1f ms%s", n + 1, since(began), since(from) * 1000, image != nil ? "" : ": NO picture");
+	}
+	return image;
+}
+
+/* How many pictures the store has at the start: none, and they did not last. */
+static void
+store_seen(void)
+{
+	id manager = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("ISIconManager"), sel_registerName("sharedInstance"));
+	id cache = ((id (*)(id, SEL))objc_msgSend)(manager, sel_registerName("iconCache"));
+	NSURL *url = ((id (*)(id, SEL))objc_msgSend)(cache, sel_registerName("cacheURL"));
+	NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:url includingPropertiesForKeys:nil options:0 error:NULL];
+	NSNumber *size = nil;
+
+	(void)[[url URLByAppendingPathComponent:@"store.index"] getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+	say("%s: %lu files in the store, its index %lld bytes", getprogname(), (unsigned long)files.count, size.longLongValue);
+}
+
+__attribute__((constructor)) static void
+start(void)
+{
+	static const struct method icon[] = {
+		{ "assessValidationToken:", "Q@", (IMP)new_assess, &old_assess },
+		{ "_imageFromStoreForDescriptor:", "@@", (IMP)new_from_store, &old_from_store },
+	}, store[] = {
+		{ "addUnitWithData:", "@@", (IMP)new_add_unit, &old_add_unit },
+	}, names[] = {
+		{ "labelImageWithParameters:", "@@", (IMP)new_label, &old_label },
+	};
+	Class class;
+
+	began = mach_absolute_time();
+	stale_too = getenv("ICONS_STALE") == NULL;
+	if ((class = objc_getClass("ISConcreteIcon")) != Nil) {
+		(void)replace(class, icon, 2);
+	}
+	if ((class = objc_getClass("ISStore")) != Nil) {
+		(void)replace(class, store, 1);
+	}
+	if ((class = objc_getClass("SBIconLabelImageCache")) != Nil) {
+		(void)replace(class, names, 1);
+	}
+	if (strcmp(getprogname(), "iconservicesagent") == 0) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+			store_seen();
+		});
+	}
+}

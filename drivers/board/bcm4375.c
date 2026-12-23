@@ -291,10 +291,33 @@ tcm_read_byte(uint32_t address)
 	return is == 0xff ? (uint8_t)all_ones(address, is) : is;
 }
 
+/*
+ * Written: nor is a silent chip written to. A write to it is held up as long as a read, and with it every other processor's
+ * way to any device: a thousand of them, the first messages, were 50 s of a start in which nothing else came to run.
+ */
 static void
 tcm_write(uint32_t address, uint32_t value)
 {
-	wr(tcm + address, value);
+	if (!gone) {
+		wr(tcm + address, value);
+	}
+}
+
+/* Its registers, while it runs. */
+static uint32_t
+register_read(uint32_t reg)
+{
+	uint32_t is = gone ? 0xffffffffu : rd(registers + reg);
+
+	return is == 0xffffffffu ? all_ones(reg, is) : is;
+}
+
+static void
+register_write(uint32_t reg, uint32_t value)
+{
+	if (!gone) {
+		wr(registers + reg, value);
+	}
 }
 
 static uint32_t
@@ -308,7 +331,9 @@ tcm_read_index(uint32_t address)
 static void
 tcm_write_index(uint32_t address, uint16_t value)
 {
-	*(volatile uint16_t *)(tcm + address) = value;
+	if (!gone) {
+		*(volatile uint16_t *)(tcm + address) = value;
+	}
 }
 
 /*
@@ -799,7 +824,7 @@ ring_tell(struct ring *r)
 	hakios_barrier();
 	tcm_write_index(r->write_at, r->write);
 	hakios_barrier();
-	wr(registers + BELL_REQUESTS, 1);
+	register_write(BELL_REQUESTS, 1);
 }
 
 /* How far the chip has written a ring of its own; false: not a number that can be. */
@@ -1016,7 +1041,7 @@ send_messages(void)
 static void
 rang(__unused void *context)
 {
-	wr(registers + MAILBOX_MASK, 0);
+	register_write(MAILBOX_MASK, 0);
 	bell_count++;
 	bell = 1;
 	thread_wakeup((event_t)&bell);
@@ -1027,12 +1052,9 @@ bcm_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	thread_set_thread_name(current_thread(), "wifi-bcm4375");
 	for (;;) {
-		uint32_t what = rd(registers + MAILBOX);
+		uint32_t what = register_read(MAILBOX);
 
 		bell = 0;
-		if (what == 0xffffffff) {
-			(void)all_ones(MAILBOX, what);
-		}
 		if (gone || !running) {
 			running = false;
 			runner = false;
@@ -1040,7 +1062,7 @@ bcm_runs(__unused void *parameter, __unused wait_result_t result)
 			thread_terminate(current_thread());
 		}
 		if (what != 0) {
-			wr(registers + MAILBOX, what);
+			register_write(MAILBOX, what);
 		}
 		control_messages();
 		receive_messages();
@@ -1049,7 +1071,7 @@ bcm_runs(__unused void *parameter, __unused wait_result_t result)
 			console_show();
 		}
 		assert_wait_timeout((event_t)&bell, THREAD_UNINT, console_wanted ? 100 : 1000, NSEC_PER_MSEC);
-		wr(registers + MAILBOX_MASK, MAILBOX_BELLS);
+		register_write(MAILBOX_MASK, MAILBOX_BELLS);
 		if (bell != 0) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 		}
@@ -1381,7 +1403,7 @@ chip_talks(void)
 	doing = "the first messages";
 	console_read = 0;
 	running = runner = true;
-	wr(registers + MAILBOX_MASK, 0);
+	register_write(MAILBOX_MASK, 0);
 	if (!exynos_pcie_interrupt(rang, NULL)) {
 		hakios_say("bcm4375: no interrupt\n");
 	}
@@ -1391,7 +1413,7 @@ chip_talks(void)
 	}
 	thread_deallocate(thread);
 	if (!(way & WAY_NO_READY)) {
-		wr(registers + BELL_READY, 1);
+		register_write(BELL_READY, 1);
 	}
 	if (way & WAY_QUIET) {
 		sleep_ms(100);
@@ -1405,7 +1427,7 @@ chip_talks(void)
 	if (most_receive == 0 || most_receive > RECEIVE_BUFFERS) {
 		most_receive = most_receive == 0 ? 255 : RECEIVE_BUFFERS;
 	}
-	for (uint32_t i = 0; i < most_receive;) {
+	for (uint32_t i = 0; i < most_receive && !gone;) {
 		unsigned n = 0;
 
 		while (n < each && i < most_receive) {

@@ -108,6 +108,8 @@ $DYN -dynamiclib -install_name /hakios/lib/liblocationd-silo.dylib -lobjc -o "$O
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installd.dylib -framework Foundation -lobjc -o "$O/libhakios-installd.dylib" "$RN/../components/installer/inject_installd.m" "$RN/../components/installer/resign.c"
 # wifid's list of known networks over a restart (components/wifi/inject_wifid.m), and the list's own test
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-wifid.dylib -framework Foundation -lobjc -o "$O/libhakios-wifid.dylib" "$RN/../components/wifi/inject_wifid.m" "$RN/../components/wifi/known_list.m"
+# the icons drawn at the last start used again, and when each name under them is drawn (components/icons/inject_icons.m)
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-icons.dylib -framework Foundation -lobjc -o "$O/libhakios-icons.dylib" "$RN/../components/icons/inject_icons.m"
 # the brightness slider and Auto-Brightness to the kernel's hw.backlight (any device: components/brightness/inject_brightness.c)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
 # Weather's saved state written in the order it is read (WeatherCore's AppConfiguration and five pieces of
