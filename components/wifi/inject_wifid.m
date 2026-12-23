@@ -189,6 +189,41 @@ new_scan(id self, SEL cmd, NSArray *channels, NSArray *names, BOOL passive, NSUI
 	return found;
 }
 
+/*
+ * What the system asks the driver for on such a scan's behalf, and what it hands back before anything is left out of it. Numbers
+ * alone: a network's name is nobody else's business.
+ */
+static NSArray *(*old_ask)(id, SEL, id, NSArray **, NSError **);
+static long long
+number_of(id object, const char *name)
+{
+	const SEL asked = sel_registerName(name);
+
+	return [object respondsToSelector:asked] ? ((long long (*)(id, SEL))objc_msgSend)(object, asked) : -1;
+}
+
+static NSArray *
+new_ask(id self, SEL cmd, id parameters, NSArray *__autoreleasing *channels, NSError *__autoreleasing *error)
+{
+	NSError *__autoreleasing own = nil, *__autoreleasing *to = error != NULL ? error : &own;
+	NSArray *found = ((NSArray *(*)(id, SEL, id, NSArray *__autoreleasing *, NSError *__autoreleasing *))(void *)old_ask)(self, cmd, parameters,
+	    channels, to);
+	long long youngest = -1, oldest = -1;
+
+	for (id one in found) {
+		const long long age = number_of(one, "age");
+
+		youngest = youngest < 0 || age < youngest ? age : youngest;
+		oldest = MAX(oldest, age);
+	}
+	say("auto-join: asked for: age %lld of the kept ones %lld, type %lld, flags %llx, kind %lld, radio %lld, weakest %lld, %lld times, %lld ms each"
+	    ": %lu came, ages %lld to %lld%s%s", number_of(parameters, "maximumAge"), number_of(parameters, "acceptableCacheAge"),
+	    number_of(parameters, "scanType"), number_of(parameters, "scanFlags"), number_of(parameters, "BSSType"), number_of(parameters, "PHYMode"),
+	    number_of(parameters, "minimumRSSI"), number_of(parameters, "numberOfScans"), number_of(parameters, "dwellTime"),
+	    (unsigned long)found.count, youngest, oldest, *to != nil ? "; " : "", *to != nil ? reason_of(*to).UTF8String : "");
+	return found;
+}
+
 static BOOL
 new_match(id self, SEL cmd, NSArray *found, BOOL scan, id context, NSError **error)
 {
@@ -248,6 +283,7 @@ start(void)
 		{ "__calloutToAllowJoinCandidate:trigger:defer:error:reason:", "B@q^^^", (IMP)new_allow_candidate, &old_allow_candidate },
 		{ "__performScanWithChannelList:SSIDList:passive:dwellTime:maxCacheAge:cacheOnly:isPreAssociationScan:checkForKnownNetworks:context:error:",
 		  "@@@BQQBBB@^", (IMP)new_scan, &old_scan },
+		{ "__calloutToScanForNetworksWithParameters:scanChannels:error:", "@@^^", (IMP)new_ask, &old_ask },
 		{ "__matchAndJoinScanResults:allowPreAssociationScan:context:error:", "B@B@^", (IMP)new_match, &old_match },
 		{ "__discoverKnownNetworksWithContext:error:", "B@^", (IMP)new_discover, &old_discover },
 		{ "__calloutToAssociateWithParameters:error:", "B@^", (IMP)new_associate, &old_associate },
