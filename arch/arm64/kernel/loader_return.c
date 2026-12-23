@@ -1214,7 +1214,7 @@ hk_crash_report(const char *name, int pid, int sig)
 	}
 	/* and where this project's own libraries were loaded in it, for the frames that are in them
 	 * (dyld's all_image_infos: version, count, then the array of { load address, path, date });
-	 * ours are those of the small image, which stage0 mounts at /hakios */
+	 * ours are those of the small image, which stage0 mounts at /hakios. An installed application's own, too. */
 	if (task->all_image_info_addr != 0) {
 		uint32_t head[2];
 		uint64_t array = 0;
@@ -1223,7 +1223,7 @@ hk_crash_report(const char *name, int pid, int sig)
 		    copyin((user_addr_t)task->all_image_info_addr + 8, &array, sizeof(array)) == 0) {
 			for (uint32_t i = 0; i < head[1] && i < 1024; i++) {
 				uint64_t info[3];
-				char path[96] = "";
+				char path[128] = "";
 
 				if (copyin((user_addr_t)(array + 24 * i), info, sizeof(info)) != 0) {
 					break;
@@ -1235,13 +1235,43 @@ hk_crash_report(const char *name, int pid, int sig)
 
 				(void)copyinstr((user_addr_t)info[1], path, sizeof(path) - 1, &got);
 				path[sizeof(path) - 1] = '\0';
-				if (strnstr(path, "/hakios/", sizeof(path)) == NULL) {
+				if (strnstr(path, "/hakios/", sizeof(path)) == NULL && strnstr(path, "/Bundle/Application/", sizeof(path)) == NULL) {
 					continue;
 				}
 				snprintf(line, sizeof(line), "hakios:   frame image %llx %s\n", info[0], path);
 				loader_log_line(line);
 			}
 		}
+	}
+}
+
+/*
+ * Boot-arg exit_log=NAME: a program of that name (as far as it goes) that leaves by exit() is described as one that
+ * crashes is: with nothing said and no signal an application is just gone.
+ */
+void hk_exit_report(const char *name, int pid, int status, bool itself);
+
+void
+hk_exit_report(const char *name, int pid, int status, bool itself)
+{
+	static char wanted[32];
+	static int known;
+	char line[120];
+
+	if (!known) {
+		if (!PE_parse_boot_arg_str("exit_log", wanted, sizeof(wanted))) {
+			wanted[0] = 0;
+		}
+		known = 1;
+	}
+	if (wanted[0] == 0 || strncmp(name, wanted, strlen(wanted)) != 0) {
+		return;
+	}
+	snprintf(line, sizeof(line), "exec: %s[%d] leaves: exit code %d, signal %d%s\n", name, pid, (status >> 8) & 0xff, status & 0x7f,
+	    itself ? "" : " (another process's doing)");
+	loader_log_line(line);
+	if (itself) {
+		hk_crash_report(name, pid, status & 0x7f);
 	}
 }
 
