@@ -238,11 +238,14 @@ table(const char *name, uint32_t mode)
 
 /* in the order they come up; the voltage first, then on: 0.4 V and 6.25 mV a step (BUCK2), 0.6 V and 25 mV (12.5 mV: LDO5) */
 static const struct supply { const char *name; uint8_t reg, on, volts_reg, volts; } supplies[] = {
-	{ "buck-boost", 0x0f, 0xc0, 0, 0 },             /* (Android's is always on, at the voltage it has) */
 	{ "BUCK2", 0x0d, 0xc0, 0x0e, 0x90 }, { "LDO16", 0x2d, 0x80, 0x2d, 0x58 }, { "LDO15", 0x2c, 0x80, 0x2c, 0x5e },
 	{ "LDO6", 0x23, 0x80, 0x23, 0x30 }, { "LDO5", 0x22, 0x80, 0x22, 0x24 },
 };
 #define SUPPLIES                (sizeof(supplies) / sizeof(supplies[0]))
+/* What the 3 V ones are made from is on all the time, as Android has it: a sensor whose supplies come up behind it a moment
+ * before they are used answers, and sends nothing (seen on an S20). */
+#define BASE_SUPPLY             0x0f
+#define BASE_VOLTS              0x10
 static uint32_t supplies_on;                    /* those switched on here */
 
 static bool
@@ -1050,6 +1053,25 @@ start(void)
 	return true;
 }
 
+/* what the PHY sees on the lines ([7:4] and [0]: at rest) in 20 looks, and the frames the sensor has counted (ff: none sent) */
+static void
+lines_say(const char *when)
+{
+	uint32_t some = 0, all = ~0u;
+	uint16_t count = 0, streams = 0;
+
+	for (unsigned i = 0; i < 20; i++) {
+		const uint32_t is = rd(block[RECEIVER] + 0x700);
+
+		some |= is;
+		all &= is;
+		spin_us(100);
+	}
+	(void)reg_get(0x0004, &count);
+	(void)reg_get(0x0100, &streams);
+	hakios_say("camera: lines %s: %x to %x; the sensor counts %x, streams %x\n", when, all, some, count & 0xff, streams >> 8);
+}
+
 /* cam=6: every part of a start alone, and what the bus says to it: no error of these stops the kernel */
 extern uint32_t hakios_bus_errors(bool let, uint64_t *was);             /* drivers.c */
 
@@ -1111,19 +1133,22 @@ all_apart(void)
 		    apart("the receiver", receiver_set(m)) && all_looks("writer and receiver");
 	}
 	if (ok) {
+		lines_say("before the sensor's start");
 		(void)apart("the sensor's start", sensor_start());
 		hakios_wait_ms(500, false);
 		look();
-		{
-			uint16_t count = 0, streams = 0;
-
-			(void)reg_get(0x0004, &count);          /* (its low half: the frames it counts, 0xff at rest) */
-			(void)reg_get(0x0100, &streams);
-			hakios_say("camera: apart: the sensor counts %x, streams %x\n", count & 0xff, streams >> 8);
-		}
+		lines_say("streaming");
 		hakios_say("camera: apart: %u frames, writer %x, now %x, error %x; receiver %x, events %x %x %x, frames %u, lanes %x\n", ended,
 		    rd(WRITER_EVENTS), rd(WRITER_NOW), rd(WRITER_ERROR), rd(block[RECEIVER] + 0x04), rd(block[RECEIVER] + 0x14),
 		    rd(block[RECEIVER] + 0x24), rd(block[RECEIVER] + 0x2c), rd(block[RECEIVER] + 0x500), rd(block[RECEIVER] + 0x700));
+	}
+	for (uint8_t reg = 0x0b; reg < 0x34; reg += 8) {
+		uint8_t v[8] = { 0 };
+
+		for (unsigned i = 0; i < 8; i++) {
+			(void)hakios_s2mpb02_read((uint8_t)(reg + i), &v[i]);
+		}
+		hakios_say("camera: supply chip %02x: %02x %02x %02x %02x %02x %02x %02x %02x\n", reg, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
 	}
 	all_down();
 	(void)apart("all down", 0);
@@ -1133,7 +1158,7 @@ all_apart(void)
 static void
 camera_thread(__unused void *argument, __unused wait_result_t result)
 {
-	uint8_t is[SUPPLIES] = { 0 };
+	uint8_t is[SUPPLIES] = { 0 }, base[2] = { 0 };
 	unsigned failed = 0;
 	bool answers;
 	int major;
@@ -1144,10 +1169,16 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 	for (unsigned i = 0; i < SUPPLIES; i++) {
 		(void)hakios_s2mpb02_read(supplies[i].reg, &is[i]);
 	}
-	hakios_say("camera: the supplies as found: %02x %02x %02x %02x %02x %02x\n", is[0], is[1], is[2], is[3], is[4], is[5]);
+	(void)hakios_s2mpb02_read(BASE_SUPPLY, &base[0]);
+	(void)hakios_s2mpb02_read(BASE_VOLTS, &base[1]);
+	hakios_say("camera: the supplies as found: %02x at %02x; %02x %02x %02x %02x %02x\n", base[0], base[1], is[0], is[1], is[2], is[3], is[4]);
 	if (level < 2) {
 		return;
 	}
+	if (!hakios_s2mpb02_change(BASE_SUPPLY, 0xc0, 0xc0)) {
+		hakios_say("camera: the buck-boost does not come on\n");
+	}
+	hakios_wait_ms(50, false);
 	answers = sensor_power() && sensor_known();
 	sensor_down();
 	hakios_say("camera: the front sensor %s\n", answers ? "answers" : "is NOT there: no camera");
