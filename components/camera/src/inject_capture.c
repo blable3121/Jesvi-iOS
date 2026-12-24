@@ -48,6 +48,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -621,10 +622,82 @@ set_crop_mode(id self, SEL sel, int mode)
 	}
 }
 
+/*
+ * A pixel transfer node's VideoToolbox sessions, kept off the GPU: there VideoToolbox does every conversion with one kernel
+ * for all of them (VTMTSComputeFunction1x1), and on a Mali-G77 that takes 805 ms for the preview's quarter turn, nothing else
+ * drawn meanwhile: 1.2 pictures a second. The processor's own code turns the same picture in 3 ms.
+ * The node makes its sessions as it needs them: they are looked at around each picture, and set once.
+ */
+typedef void (*render_fn)(id, SEL, CMSampleBufferRef, id);
+static render_fn original_transfer;
+
+static void
+sessions_off_gpu(id node)
+{
+	static OSStatus (*set)(CFTypeRef, CFStringRef, CFTypeRef);
+	static CFTypeRef done[16];
+	static unsigned next;
+	static bool told, looked;
+	unsigned count = 0, found = 0;
+	Ivar *ivars;
+
+	if (!looked) {
+		looked = true;
+		set = (OSStatus (*)(CFTypeRef, CFStringRef, CFTypeRef))dlsym(RTLD_DEFAULT, "VTSessionSetProperty");
+	}
+	if (set == NULL || (ivars = class_copyIvarList(objc_getClass("BWPixelTransferNode"), &count)) == NULL) {
+		return;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		const char *type = ivar_getTypeEncoding(ivars[i]);
+		CFTypeRef session;
+		unsigned k;
+
+		if (type == NULL || type[0] != '^' || (strstr(type, "PixelRotationSession") == NULL && strstr(type, "PixelTransferSession") == NULL)) {
+			continue;
+		}
+		found++;
+		session = *(CFTypeRef *)((uintptr_t)node + (uintptr_t)ivar_getOffset(ivars[i]));
+		for (k = 0; k < sizeof(done) / sizeof(done[0]) && done[k] != session; k++) {
+		}
+		if (session == NULL || k < sizeof(done) / sizeof(done[0])) {
+			continue;
+		}
+		/* (held, so that no later session has this one's address) */
+		if (done[next] != NULL) {
+			CFRelease(done[next]);
+		}
+		done[next] = CFRetain(session);
+		next = (next + 1) % (sizeof(done) / sizeof(done[0]));
+		say("hakios: cameracaptured: a pixel transfer without the GPU: %s: %d\n", ivar_getName(ivars[i]),
+		    (int)set(session, CFSTR("EnableGPUAcceleratedTransfer"), kCFBooleanFalse));
+	}
+	if (found == 0 && !told) {
+		told = true;
+		say("hakios: cameracaptured: BWPixelTransferNode has no sessions this library knows: they stay on the GPU\n");
+	}
+	free(ivars);
+}
+
+static void
+transfer(id self, SEL sel, CMSampleBufferRef picture, id input)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+	pthread_mutex_lock(&lock);
+	sessions_off_gpu(self);
+	pthread_mutex_unlock(&lock);
+	original_transfer(self, sel, picture, input);
+}
+
 static void
 preview_path(void)
 {
-	IMP crop, rotation;
+	IMP crop, rotation, render;
+
+	if (replace("BWPixelTransferNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)transfer, &render)) {
+		original_transfer = (render_fn)render;
+	}
 
 	if (replace("BWPreviewStitcherNode", "setRotationDegrees:", "v@:i", (IMP)stitcher_set_rotation, &rotation)) {
 		original_stitcher_rotation = (rotation_fn)rotation;
