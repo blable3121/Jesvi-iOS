@@ -964,10 +964,8 @@ hakios_prof_start(void)
  * from here it is signalled every millisecond, and how long its answer took is noted. Away and late together: something
  * below this kernel had it, or a handler. Late and never away: the signal did not arrive.
  */
-#include <sys/sysctl.h>
-#include <sys/kauth.h>
-#include <sys/errno.h>
 extern processor_t thread_bind(processor_t processor);
+void hakios_knock(int core);            /* (the sysctl: board/exynos_clock.c, for this file is Mach's and has no BSD headers) */
 static struct { int core; uint32_t stop, over, gaps, gap_most, ready; uint64_t answered; } knock;
 
 static void
@@ -1004,24 +1002,19 @@ knock_answer(void *arg)
 	os_atomic_store((uint64_t *)arg, mach_absolute_time(), release);
 }
 
-static int
-sysctl_knock SYSCTL_HANDLER_ARGS
+void
+hakios_knock(int core)
 {
-	int core = -1, error = sysctl_handle_int(oidp, &core, 0, req);
 	uint32_t late = 0, most = 0, asked = 0;
 	thread_t thread;
 
-	(void)arg1, (void)arg2;
-	if (error != 0 || req->newptr == USER_ADDR_NULL) {
-		return error;
-	}
-	if (!kauth_cred_issuser(kauth_cred_get()) || core < 0 || core > ml_get_max_cpu_number()) {
-		return EINVAL;
+	if (core < 0 || core > ml_get_max_cpu_number()) {
+		return;
 	}
 	bzero(&knock, sizeof(knock));
 	knock.core = core;
 	if (kernel_thread_start_priority(knock_spin, NULL, 60, &thread) != KERN_SUCCESS) {
-		return ENOMEM;
+		return;
 	}
 	thread_deallocate(thread);
 	for (int i = 0; i < 2000 && os_atomic_load(&knock.ready, acquire) == 0; i++) {
@@ -1054,7 +1047,4 @@ sysctl_knock SYSCTL_HANDLER_ARGS
 	}
 	hakios_tl("knock: core %d: %u asked, %u answered late, the latest after %u us; away %u times, for %u us at most\n", core, asked, late,
 	    most, knock.gaps, knock.gap_most);
-	return 0;
 }
-SYSCTL_DECL(_kern_hakios);
-SYSCTL_PROC(_kern_hakios, OID_AUTO, knock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_knock, "I", "");

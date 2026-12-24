@@ -22,6 +22,8 @@
 #include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/errno.h>
+#include <sys/kauth.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
@@ -1048,3 +1050,23 @@ hakios_exynos_clock_init(void)
 	}
 	hakios_exynos_rails_init();
 }
+
+#ifndef HAKIOS_MMIO_TEST
+extern void hakios_knock(int core);                     /* arch/arm64/kernel/prof.c */
+static int
+sysctl_knock SYSCTL_HANDLER_ARGS
+{
+	int core = -1, error = sysctl_handle_int(oidp, &core, 0, req);
+
+	(void)arg1, (void)arg2;
+	if (error == 0 && req->newptr != USER_ADDR_NULL) {
+		if (!kauth_cred_issuser(kauth_cred_get())) {
+			return EPERM;
+		}
+		hakios_knock(core);
+	}
+	return error;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, knock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_knock, "I",
+    "a test, five seconds long: does this core answer the others at once, and is it there");
+#endif
