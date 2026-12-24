@@ -3968,9 +3968,122 @@ MiniIOMobileFramebufferPanel(uint32_t * width, uint32_t * height)
 	*height = usable ? (uint32_t) vinfo.v_height : 0;
 }
 
+/*
+ * AppleARMBacklight: the service Darwin's CoreBrightness (in backboardd) looks for. Without one it has no display, and starts
+ * nothing of what it does for one: Night Shift, whose colour matrix comes to kFBMethodSetMatrix. From ios-hyper
+ * (drivers/iokit/MiniIOMobileFramebuffer.cpp there); here the light itself stays with hw.backlight, which the slider and
+ * Auto-Brightness set (components/brightness), so what CoreBrightness sets on this service is taken and goes nowhere.
+ * Published with boot-arg backlight=2 (the panel's own light); backlight_ios=0 leaves it out.
+ */
+class AppleARMBacklight : public IOService
+{
+	OSDeclareDefaultStructors(AppleARMBacklight);
+public:
+	virtual IOReturn setProperties(OSObject * properties) APPLE_KEXT_OVERRIDE;
+	void publish(uint32_t value);
+};
+
+OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
+
+void
+AppleARMBacklight::publish(uint32_t value)
+{
+	OSDictionary * parameters = OSDictionary::withCapacity(1), * brightness = OSDictionary::withCapacity(3);
+	OSNumber * min = OSNumber::withNumber(0ULL, 32), * max = OSNumber::withNumber(65536ULL, 32);
+	OSNumber * now = OSNumber::withNumber((unsigned long long) value, 32);
+
+	if (parameters != NULL && brightness != NULL && min != NULL && max != NULL && now != NULL) {
+		brightness->setObject("min", min);
+		brightness->setObject("max", max);
+		brightness->setObject("value", now);
+		parameters->setObject("brightness", brightness);
+		setProperty("IODisplayParameters", parameters);
+	}
+	OSSafeReleaseNULL(parameters);
+	OSSafeReleaseNULL(brightness);
+	OSSafeReleaseNULL(min);
+	OSSafeReleaseNULL(max);
+	OSSafeReleaseNULL(now);
+}
+
+IOReturn
+AppleARMBacklight::setProperties(OSObject * properties)
+{
+	return OSDynamicCast(OSDictionary, properties) != NULL ? kIOReturnSuccess : kIOReturnBadArgument;
+}
+
+/*
+ * What iOS 27's CoreBrightness reads from this service besides IODisplayParameters (24A437, disassembled):
+ *  - "backlight-calibration-parameters" (-[CBBacklightNode getBacklightCalibrationParser:]): a dictionary of numbers in 16.16
+ *    fixed point, keys lMaxProduct lMidProduct lMinProduct lMaxPanel lMidPanel lMinPanel (milliAmps2NitsScaleFactor optional).
+ *    Without it getBacklightCalibration: fails and DisplayCreateWithCapabilitiesAndID's fallback reads the marketing table
+ *    before there is one (+0x448, ldr s2,[NULL]): the backboardd crash loop.
+ *  - "backlight-marketing-table" (-[CBBacklightNode copyMarketingTable] -> loadIOFixedArray:): data, uint32 16.16 nits per
+ *    point, length a multiple of 4.
+ * Nits: Apple's own fallback numbers (400 / 140 / 5); max 500is the panel's, about.
+ */
+static void
+AppleARMBacklightCalibration(IOService * backlight)
+{
+	static const struct { const char * key; uint32_t nits; } calibration[] = {
+		{ "lMaxProduct", 500 }, { "lMidProduct", 140 }, { "lMinProduct", 5 },
+		{ "lMaxPanel", 500 }, { "lMidPanel", 140 }, { "lMinPanel", 5 },
+	};
+	/* 17 points, slider 0 .. 1 in steps of 1/16: 5 nits up to 500 along a square curve */
+	uint32_t table[17];
+	OSDictionary * dict = OSDictionary::withCapacity(6);
+	OSData * data;
+
+	for (unsigned i = 0; dict != NULL && i < sizeof(calibration) / sizeof(calibration[0]); i++) {
+		OSNumber * number = OSNumber::withNumber((unsigned long long) calibration[i].nits << 16, 32);
+
+		if (number != NULL) {
+			dict->setObject(calibration[i].key, number);
+			number->release();
+		}
+	}
+	if (dict != NULL) {
+		backlight->setProperty("backlight-calibration-parameters", dict);
+		dict->release();
+	}
+	for (unsigned i = 0; i < 17; i++) {
+		/* nits = 5 + 495 * (i/16)^2, in 16.16 */
+		table[i] = (uint32_t) ((5ULL << 16) + ((495ULL << 16) * i * i) / 256);
+	}
+	data = OSData::withBytes(table, sizeof(table));
+	if (data != NULL) {
+		backlight->setProperty("backlight-marketing-table", data);
+		data->release();
+	}
+}
+
+static void
+AppleARMBacklightStart(IOService * provider)
+{
+	AppleARMBacklight * backlight;
+	uint32_t mode = 0, wanted = 1;
+
+	PE_parse_boot_argn("backlight_ios", &wanted, sizeof(wanted));
+	if (!PE_parse_boot_argn("backlight", &mode, sizeof(mode)) || mode < 2 || wanted == 0) {
+		return;
+	}
+	backlight = OSTypeAlloc(AppleARMBacklight);
+	if (backlight == NULL || !backlight->init() || !backlight->attach(provider)) {
+		OSSafeReleaseNULL(backlight);
+		return;
+	}
+	backlight->setName("backlight");
+	backlight->setProperty("backlight-control", kOSBooleanTrue);
+	AppleARMBacklightCalibration(backlight);
+	backlight->publish(65536 * 6 / 10);
+	backlight->registerService();
+	backlight->release();
+}
+
 void
 MiniIOMobileFramebufferStart(IOService * provider)
 {
+	AppleARMBacklightStart(provider);
 	IOMobileFramebuffer * fb = OSTypeAlloc(IOMobileFramebuffer);
 
 	if (fb == NULL || !fb->init() || !fb->attach(provider)) {
