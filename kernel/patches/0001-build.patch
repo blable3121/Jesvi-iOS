@@ -456,11 +456,12 @@ diff --git a/makedefs/MakeInc.top b/makedefs/MakeInc.top
 diff --git a/osfmk/conf/files b/osfmk/conf/files
 --- a/osfmk/conf/files
 +++ b/osfmk/conf/files
-@@ -407,3 +407,7 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
+@@ -407,3 +407,8 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
  
  osfmk/prng/prng_random.c	standard
  osfmk/prng/entropy.c   standard
 +osfmk/minicrypto/mc_digests.c	standard
++osfmk/minicrypto/mc_sha256.c	standard
 +osfmk/minicrypto/mc_provider.c	standard
 +osfmk/minicrypto/mc_aes.c	standard
 +osfmk/minicrypto/mc_chacha.c	standard
@@ -508,6 +509,18 @@ diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
  
  # ECC Support
  osfmk/kern/ecc_init.c		standard
+diff --git a/osfmk/corecrypto/ccsha256_di.c b/osfmk/corecrypto/ccsha256_di.c
+--- a/osfmk/corecrypto/ccsha256_di.c
++++ b/osfmk/corecrypto/ccsha256_di.c
+@@ -64,6 +64,7 @@
+ #elif CCSHA256_ARMV6M_ASM
+ 	return &ccsha256_v6m_di;
+ #else
+-	return &ccsha256_ltc_di;
++	extern const struct ccdigest_info *mc_sha256_di(void);  /* minicrypto: the processor's own instructions, or ltc */
++	return mc_sha256_di();
+ #endif
+ }
 diff --git a/osfmk/kern/kalloc.h b/osfmk/kern/kalloc.h
 --- a/osfmk/kern/kalloc.h
 +++ b/osfmk/kern/kalloc.h

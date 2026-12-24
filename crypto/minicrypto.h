@@ -15,6 +15,10 @@ extern const struct ccdigest_info mc_sha512_di;
 void mc_digest(const struct ccdigest_info *di, size_t len, const void *data, void *digest);
 const char *mc_digest_selftest(void);
 
+/* SHA-256 with the processor's instructions where it has them (mc_sha256.c); what ccsha256_di() answers */
+const struct ccdigest_info *mc_sha256_di(void);
+const char *mc_sha256_selftest(void);
+
 /* AES (mc_aes.c) */
 struct ccmode_ecb;
 struct ccmode_cbc;

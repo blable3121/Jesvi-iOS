@@ -18,6 +18,8 @@
 #import <objc/message.h>
 #import <stdatomic.h>
 #import <sys/acl.h>
+#include <pwd.h>
+#include <unistd.h>
 
 #define SAY_WHO         "icons"
 #import "../objc_replace.h"
@@ -150,7 +152,23 @@ store_keep(void)
 		acl_free(list);
 		say("the access control list of \"%s\" taken off", name.UTF8String);
 	}
+	/*
+	 * The program also wants the store's owner by name (fileOwnerAccountName, "_iconservices": its own account). It starts
+	 * before the directory service answers, the name was then nil, and the store went. Its own name is waited for.
+	 */
+	struct passwd *own = getpwuid(geteuid());
+	unsigned waited = 0;
+
+	for (; own == NULL && waited < 10000; waited += 50) {
+		usleep(50 * 1000);
+		own = getpwuid(geteuid());
+	}
 	for (NSString *name in stores) {
+		NSString *path = [caches stringByAppendingPathComponent:name];
+
+		say("the account %u is %s after %u ms; the store's owner: %s, its list: %s, made for build %s", geteuid(), own != NULL ? own->pw_name : "(no name)", waited,
+		    [[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL].fileOwnerAccountName ?: @"(no name)" UTF8String], acl_get_file(path.fileSystemRepresentation, ACL_TYPE_EXTENDED) != NULL ? "there" : "none",
+		    [[[NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"cache_info.plist"]] description] ?: @"(none)" UTF8String]);
 		say("%s: %lu files as the last start left them", name.UTF8String, (unsigned long)[NSFileManager.defaultManager
 		    contentsOfDirectoryAtPath:[caches stringByAppendingPathComponent:name] error:NULL].count);
 	}

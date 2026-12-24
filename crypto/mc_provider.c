@@ -854,6 +854,9 @@ minicrypto_init(void)
 {
 	const char *failed = mc_digest_selftest();
 	if (failed == NULL) {
+		failed = mc_sha256_selftest();
+	}
+	if (failed == NULL) {
 		failed = mc_aes_selftest();
 	}
 	if (failed == NULL) {
