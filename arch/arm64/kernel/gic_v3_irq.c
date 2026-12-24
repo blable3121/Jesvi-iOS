@@ -859,7 +859,12 @@ own_interrupts:
 	 */
 	if (gic_v2) {
 		gic_write32(gicc_base + GICC_BPR, 0);
-		gic_v2_phys_id[cpu] = getCpuDatap()->cpu_phys_id;
+		/*
+		 * (from the register, not from cpu_phys_id: the boot processor comes here before that is filled in. Named 0
+		 * and being 4, it was never found: no signal of another processor reached it unless it slept and woke by
+		 * itself -- whatever thread was on it could not be interrupted, and what it was wanted for waited)
+		 */
+		gic_v2_phys_id[cpu] = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") & 0xffffff);
 		os_atomic_store(&gic_v2_target[cpu], gic_v2_self(), release);
 	} else {
 		__builtin_arm_wsr64("ICC_AP1R0_EL1", 0);
