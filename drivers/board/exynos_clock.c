@@ -36,6 +36,7 @@
 
 extern void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred, uint64_t avoided);
 extern bool sched_cores_of_two_kinds;                                  /* osfmk/kern/sched_prim.c */
+extern uint32_t sched_pulled_to_big;                                    /* osfmk/kern/sched_clutch.c */
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);       /* osfmk/arm64/machine_routines.c (patches/0002) */
 extern uint8_t cluster_id_to_pset_id[];                                 /* osfmk/kern/processor.h, for its own */
 
@@ -928,6 +929,7 @@ clock_thread(void *arg __unused, wait_result_t wr __unused)
 			    "last line, battery %d; %u %% allowed, %u ms of full speed left; boosted %u, pulled %u; moving %u, calm %u of %u looks\n", clocks[0].now / 1000, clocks[1].now / 1000, clocks[2].now / 1000, clocks[3].now / 1000,
 			    memory.now / 1000, cpu, measured, chip, most_chip, hakios_battery_temperature(), limit, burst_left / 5, boosted_looks, pulled,
 			    looks_moving, looks_calm, looks);
+			hakios_say("clocks: %u threads taken over by a big core that had nothing to do\n", sched_pulled_to_big);
 			looks = looks_moving = looks_calm = 0;
 			most_chip = chip;
 		}

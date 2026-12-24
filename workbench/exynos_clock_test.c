@@ -41,6 +41,7 @@ vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; 
 static uint64_t first_cores, last_cores;
 uint8_t cluster_id_to_pset_id[8] = { 5, 6 };
 bool sched_cores_of_two_kinds;
+uint32_t sched_pulled_to_big;
 void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset, uint64_t preferred, uint64_t avoided)
 {
 	CHECK(pset == 6, "set %u", pset);
