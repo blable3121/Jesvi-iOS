@@ -349,6 +349,36 @@ the_filter_adds_up(void)
 }
 
 static void
+the_colours(void)
+{
+	const int64_t one = 1ll << 32, warm[9] = { one, 0, 0, 0, one / 2, 0, 0, 0, one / 4 }, as_it_is[9] = { one, 0, 0, 0, one, 0, 0, 0, one };
+	const int64_t none[9] = { 0 };
+
+	CHECK(!hakios_exynos_colour(warm));                     /* (no panel of ours yet) */
+	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
+	hakios_exynos_scan_show(0xc0004000u, 828, 1792, 3328, 255);
+	CHECK((*reg(DECON + UPDATE_REQ) & UPDATE_COLOUR) == 0); /* nobody asked for any */
+	CHECK((*reg(DECON + DATA_PATH_2) & THROUGH) == 0);
+	CHECK(!hakios_exynos_colour(none));
+	CHECK(hakios_exynos_colour(warm));
+	CHECK((*reg(DECON + C_CONTROL) & C_CURVES) == 0);       /* with the next frame */
+	hakios_exynos_scan_show(0xc0804000u, 828, 1792, 3328, 255);
+	CHECK((*reg(DECON + UPDATE_REQ) & UPDATE_COLOUR) != 0);
+	CHECK((*reg(DECON + C_CONTROL) & C_CURVES) != 0 && (*reg(DECON + DATA_PATH_2) & THROUGH) == THROUGH_COLOUR);
+	CHECK(*reg(DECON + C_SIZE) == (3088u << 16 | 1440u));
+	CHECK(*reg(DECON + C_CURVE(0, 0)) == 16u << 16 && *reg(DECON + C_CURVE(0, 32)) == 1024);
+	const uint32_t green = *reg(DECON + C_CURVE(1, 32)), blue = *reg(DECON + C_CURVE(2, 32));
+	CHECK(green > 740 && green < 755);                      /* half the light: 0.73 of the number */
+	CHECK(blue > 540 && blue < 555);
+	*reg(DECON + UPDATE_REQ) = 0;
+	hakios_exynos_scan_show(0xc0004000u, 828, 1792, 3328, 255);
+	CHECK((*reg(DECON + UPDATE_REQ) & UPDATE_COLOUR) == 0); /* the same: not written again */
+	CHECK(hakios_exynos_colour(as_it_is));
+	hakios_exynos_scan_show(0xc0804000u, 828, 1792, 3328, 255);
+	CHECK((*reg(DECON + C_CONTROL) & C_CURVES) == 0 && (*reg(DECON + DATA_PATH_2) & THROUGH) == 0);
+}
+
+static void
 the_light(void)
 {
 	CHECK(hakios_exynos_scan_start(FB, 1440, 3088));
@@ -682,7 +712,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } all[] = {
-		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light },
+		{ "the_frame_is_scaled", the_frame_is_scaled }, { "the_filter_adds_up", the_filter_adds_up }, { "the_light", the_light }, { "the_colours", the_colours },
 		{ "frames_above_4_gb", frames_above_4_gb }, { "left_alone", left_alone }, { "the_panels_refresh", the_panels_refresh },
 		{ "panel_at_120", panel_at_120 }, { "panel_stays_at_60", panel_stays_at_60 }, { "no_voltages", no_voltages },
 		{ "a_dead_link", a_dead_link }, { "the_panels_light", the_panels_light }, { "another_panels_light", another_panels_light },

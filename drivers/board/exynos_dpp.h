@@ -44,6 +44,9 @@ uint32_t hakios_exynos_scan_errors(void);
  * frame. 1: it was told; 0: not now, to be tried again; -1: not a panel this is known for, nothing was done and never will be. */
 int hakios_exynos_panel_light(uint32_t number);
 
+/* Night Shift's and True Tone's matrix (colour_core.h), from the next frame on. False: it cannot be shown. */
+bool hakios_exynos_colour(const int64_t matrix[9]);
+
 /* The display is off (its picture black already): the panel may sleep; or it is to be lit: back when it is awake. From a thread. */
 void hakios_exynos_panel_dark(bool dark);
 

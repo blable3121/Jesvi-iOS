@@ -493,6 +493,12 @@ echo "/hakios/lib/libhakios-bluetool.dylib BlueTool" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-island.dylib SpringBoard" >> $T/etc/inject.conf
 # the App Store application: the applications of the sources its owner adds (components/store/sources.m)
 echo "/hakios/lib/libhakios-sources.dylib AppStore" >> $T/etc/inject.conf
+# the phone's name kept, and Siri without its wait for fairplayd (components/name, components/siri)
+cat >> $T/etc/inject.conf <<'NAMES'
+/hakios/lib/libhakios-name.dylib lockdownd
+/hakios/lib/libhakios-name-settings.dylib Preferences
+/hakios/lib/libhakios-assistantd.dylib assistantd
+NAMES
 # SpringBoard: display mode changes that complete, there being no display driver to say so (src:
 # components/brightness/inject_backlight.c)
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf

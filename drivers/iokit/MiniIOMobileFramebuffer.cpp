@@ -62,6 +62,7 @@ enum {
 	kFBMethodGetDotPitch            = 28,
 	kFBMethodGetDisplayArea         = 29,
 	kFBMethodSwapCancel             = 52,
+	kFBMethodSetMatrix              = 55,
 	kFBMethodGetColorRemapMode      = 57,
 	kFBMethodNotifications          = 72,
 	kFBMethodChangeFrameInfo        = 73,
@@ -3667,6 +3668,22 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			uint32_t ids[2] = { kFBColorID, kFBTimingID };
 
 			memcpy((uint8_t *) args->structureOutput + 4, ids, sizeof(ids));
+		}
+		return kIOReturnSuccess;
+
+	case kFBMethodSetMatrix:                        /* in: 9; the nine numbers (Night Shift, True Tone: board/colour_core.h) */
+		if (args->scalarInputCount >= 1 && in[0] == 9 && args->structureInput != NULL &&
+		    args->structureInputSize == 9 * sizeof(int64_t)) {
+			int64_t matrix[9];
+			static uint32_t told;
+
+			memcpy(matrix, args->structureInput, sizeof(matrix));
+			const bool shown = hakios_exynos_colour(matrix);
+			if (told < 6) {
+				told++;
+				IOLog("MiniIOMobileFramebuffer: red %lld green %lld blue %lld (of 1000)%s\n", matrix[0] * 1000 >> 32,
+				    matrix[4] * 1000 >> 32, matrix[8] * 1000 >> 32, shown ? "" : ": NOT shown");
+			}
 		}
 		return kIOReturnSuccess;
 

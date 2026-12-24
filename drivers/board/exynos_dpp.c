@@ -34,6 +34,7 @@
 #include "kernel.h"
 #include "log.h"
 #include "mmio.h"
+#include "colour_core.h"
 #include "exynos_panel.h"
 
 #define DECON                   0x19050000ull
@@ -53,6 +54,15 @@
 #define DATA_PATH_1             0x218u                  /* ...; the channel that feeds it */
 #define UPDATE_REQ              0x060u
 #define UPDATE_GLOBAL           (1u << 31)
+#define UPDATE_COLOUR           (1u << 28)
+#define DATA_PATH_2             0x230u                  /* 14:12 what the picture goes through on its way out */
+#define THROUGH                 (7u << 12)
+#define THROUGH_COLOUR          (2u << 12)              /* ...the colour block, whose registers are here: */
+#define C_CONTROL               0x2000u
+#define C_CURVES                (1u << 2)               /* its three curves are on */
+#define C_SIZE                  0x2004u
+#define C_CURVE(c, i)           (0x2134u + 0x84 * (c) + 4 * (i))        /* two of its points in a word, 0 to 1024 each */
+#define CURVE_WORDS             33                      /* 65 points, 16 of 1024 apart */
 #define WIN_CONTROL_0(w)        (0x1000u + 0x30 * (w))  /* the window's own alpha in bits 23:16, how it is laid on 11:8 */
 #define WIN_CONTROL_1(w)        (0x1004u + 0x30 * (w))  /* what each side of that is multiplied by */
 #define WIN_START(w)            (0x1008u + 0x30 * (w))
@@ -124,6 +134,7 @@ static vm_offset_t decon, fetch, scale;
 static uint64_t firmware;                               /* the framebuffer S-Boot left on the panel, its channel and window */
 static uint32_t panel_w, panel_h, window, firmware_channel;
 static uint32_t shown_w, shown_h, shown_pixels, shown_light;
+static uint32_t colour[3], colour_shown[3] = { COLOUR_PCC_ONE, COLOUR_PCC_ONE, COLOUR_PCC_ONE };        /* 0: not asked for */
 static uint32_t firmware_w, firmware_h;                 /* its framebuffer, whatever size the panel now has */
 static bool fast;                                       /* the panel is at 120 */
 
@@ -789,6 +800,56 @@ hakios_exynos_scan_stop(void)
 	unit = 0;
 }
 
+/*
+ * Night Shift and True Tone: iOS's matrix. The block's curves take each colour by itself, and what iOS asks for is each colour
+ * made weaker by itself; what a row takes of another colour is left out. It is shown with the next frame.
+ */
+bool
+hakios_exynos_colour(const int64_t matrix[9])
+{
+	uint32_t made[9];
+	bool neutral;
+
+	if (firmware == 0 || !colour_matrix(matrix, made, &neutral)) {
+		return false;
+	}
+	for (unsigned c = 0; c < 3; c++) {
+		__atomic_store_n(&colour[c], neutral ? COLOUR_PCC_ONE : made[3 * c] + made[3 * c + 1] + made[3 * c + 2], __ATOMIC_RELEASE);
+	}
+	return true;
+}
+
+/* What the frame that is about to be shown needs of it: the bit of UPDATE_REQ, or nothing. */
+static uint32_t
+colour_frame(void)
+{
+	bool other = false, on = false;
+
+	for (unsigned c = 0; c < 3; c++) {
+		const uint32_t wanted = __atomic_load_n(&colour[c], __ATOMIC_ACQUIRE);
+
+		other |= wanted != 0 && wanted != colour_shown[c];
+		colour_shown[c] = wanted != 0 ? wanted : colour_shown[c];
+		on |= colour_shown[c] != COLOUR_PCC_ONE;
+	}
+	if (!other) {
+		return 0;
+	}
+	for (unsigned c = 0; c < 3; c++) {
+		for (unsigned i = 0; i < CURVE_WORDS; i++) {
+			const uint32_t first = 32 * i, second = i < CURVE_WORDS - 1 ? first + 16 : 0;
+			const uint32_t half = COLOUR_PCC_ONE / 2;
+
+			wr(decon + C_CURVE(c, i), (first * colour_shown[c] + half) / COLOUR_PCC_ONE |
+			    (second * colour_shown[c] + half) / COLOUR_PCC_ONE << 16);
+		}
+	}
+	wr(decon + C_SIZE, size(panel_w, panel_h));
+	wr(decon + C_CONTROL, (rd(decon + C_CONTROL) & ~C_CURVES) | (on ? C_CURVES : 0));
+	wr(decon + DATA_PATH_2, (rd(decon + DATA_PATH_2) & ~THROUGH) | (on ? THROUGH_COLOUR : 0));
+	return UPDATE_COLOUR;
+}
+
 void
 hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride, uint32_t light)
 {
@@ -821,8 +882,9 @@ hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t
 		shown_light = light;
 	}
 	wr(decon + DATA_PATH_1, (rd(decon + DATA_PATH_1) & ~(7u << (4 * window))) | channel << (4 * window));
+	const uint32_t colours = colour_frame();
 	__builtin_arm_dsb(0xf);                         /* (the frame in memory before the controller is told of it) */
-	wr(decon + UPDATE_REQ, UPDATE_GLOBAL | 1u << window);
+	wr(decon + UPDATE_REQ, UPDATE_GLOBAL | colours | 1u << window);
 	shown_phys = phys;
 	trigger(0, SHUT_STILL, false);
 }

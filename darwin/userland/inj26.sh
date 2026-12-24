@@ -95,6 +95,10 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-setup.dylib -lobjc -o "$O/l
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-bluetool.dylib -o "$O/libhakios-bluetool.dylib" "$RN/userland/inject_bluetool.c"
 # the Dynamic Island in SpringBoard: MobileGestalt's DeviceSupportsDynamicIsland answered yes, the island drawn black and
 # placed round the camera's hole (components/island/inject_island.c)
+# the phone's name: lockdownd never resets it to "iPhone", Settings never hangs on saving it; Siri does not wait for fairplayd
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-name.dylib -framework CoreFoundation -framework SystemConfiguration -o "$O/libhakios-name.dylib" "$RN/../components/name/inject_name.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-name-settings.dylib -framework CoreFoundation -F"$SDK/System/Library/PrivateFrameworks" -framework Preferences -o "$O/libhakios-name-settings.dylib" "$RN/../components/name/inject_name_settings.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-assistantd.dylib -o "$O/libhakios-assistantd.dylib" "$RN/../components/siri/inject_assistantd.c"
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-sources.dylib -framework Foundation -framework UIKit -framework QuartzCore -lobjc -o "$O/libhakios-sources.dylib" "$RN/../components/store/sources.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-island.dylib -framework CoreFoundation -lobjc -Wl,-undefined,dynamic_lookup -o "$O/libhakios-island.dylib" "$RN/../components/island/inject_island.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
