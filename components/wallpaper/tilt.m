@@ -74,11 +74,9 @@ lock_screen_shows(void)
 	const BOOL on = lock_screen_shows() && !UIAccessibilityIsReduceMotionEnabled();
 
 	if (on && link == nil) {
-		id window = call(call(call(objc_getClass("UIApplication"), "sharedApplication"), "wallpaperController"), "wallpaperWindow");
+		id scenes = call(call(objc_getClass("UIApplication"), "sharedApplication"), "windowSceneManager");
+		id window = call(call(call(scenes, "embeddedDisplayWindowScene"), "wallpaperController"), "wallpaperWindow");
 
-		if (window == nil) {
-			window = call(call(objc_getClass("SBWallpaperController"), "sharedInstance"), "wallpaperWindow");
-		}
 		moved = call(call(call(window, "rootViewController"), "view"), "layer");
 		if (!told) {
 			const int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
