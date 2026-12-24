@@ -366,10 +366,10 @@ the_colours(void)
 	CHECK((*reg(DECON + UPDATE_REQ) & UPDATE_COLOUR) != 0);
 	CHECK((*reg(DECON + C_CONTROL) & C_CURVES) != 0 && (*reg(DECON + DATA_PATH_2) & THROUGH) == THROUGH_COLOUR);
 	CHECK(*reg(DECON + C_SIZE) == (3088u << 16 | 1440u));
-	CHECK(*reg(DECON + C_CURVE(0, 0)) == 16u << 16 && *reg(DECON + C_CURVE(0, 32)) == 1024);
+	CHECK(*reg(DECON + C_CURVE(0, 0)) == 4u << 16 && *reg(DECON + C_CURVE(0, 32)) == 256);
 	const uint32_t green = *reg(DECON + C_CURVE(1, 32)), blue = *reg(DECON + C_CURVE(2, 32));
-	CHECK(green > 740 && green < 755);                      /* half the light: 0.73 of the number */
-	CHECK(blue > 540 && blue < 555);
+	CHECK(green > 185 && green < 188);                      /* half the light: 0.73 of the number */
+	CHECK(blue > 135 && blue < 138);
 	*reg(DECON + UPDATE_REQ) = 0;
 	hakios_exynos_scan_show(0xc0004000u, 828, 1792, 3328, 255);
 	CHECK((*reg(DECON + UPDATE_REQ) & UPDATE_COLOUR) == 0); /* the same: not written again */

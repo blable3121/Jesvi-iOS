@@ -61,8 +61,8 @@
 #define C_CONTROL               0x2000u
 #define C_CURVES                (1u << 2)               /* its three curves are on */
 #define C_SIZE                  0x2004u
-#define C_CURVE(c, i)           (0x2134u + 0x84 * (c) + 4 * (i))        /* two of its points in a word, 0 to 1024 each */
-#define CURVE_WORDS             33                      /* 65 points, 16 of 1024 apart */
+#define C_CURVE(c, i)           (0x2134u + 0x84 * (c) + 4 * (i))        /* two of its points in a word, 0 to 256 each: the panel is an 8-bit one */
+#define CURVE_WORDS             33                      /* 65 points, 4 of 256 apart */
 #define WIN_CONTROL_0(w)        (0x1000u + 0x30 * (w))  /* the window's own alpha in bits 23:16, how it is laid on 11:8 */
 #define WIN_CONTROL_1(w)        (0x1004u + 0x30 * (w))  /* what each side of that is multiplied by */
 #define WIN_START(w)            (0x1008u + 0x30 * (w))
@@ -837,7 +837,7 @@ colour_frame(void)
 	}
 	for (unsigned c = 0; c < 3; c++) {
 		for (unsigned i = 0; i < CURVE_WORDS; i++) {
-			const uint32_t first = 32 * i, second = i < CURVE_WORDS - 1 ? first + 16 : 0;
+			const uint32_t first = 8 * i, second = i < CURVE_WORDS - 1 ? first + 4 : 0;     /* (more than 256 wraps round) */
 			const uint32_t half = COLOUR_PCC_ONE / 2;
 
 			wr(decon + C_CURVE(c, i), (first * colour_shown[c] + half) / COLOUR_PCC_ONE |
