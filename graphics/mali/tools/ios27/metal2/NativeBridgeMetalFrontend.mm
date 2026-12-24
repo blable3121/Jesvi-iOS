@@ -698,6 +698,29 @@ static void texWatch(id owner,const uint8_t *bytes,NSUInteger row,NSUInteger hei
  static unsigned next;std::lock_guard<std::mutex> hold(gTexWatchLock);auto &w=gTexWatch[next++%96];
  w.owner=owner;w.bytes=bytes;w.row=row;w.height=height;w.texture=texture;w.sum=texWatchSum(bytes,row*(height-1));texWatchShow(bytes,row,height);
 }
+// What the GPU reads of a small texture over other memory, against what the processors read there: once a second for each, off
+// to the side in a command buffer of its own.
+extern "C" uint64_t mm_mapping_tag(const void *cpu,uint64_t size);
+static void texWatchGpu(id<MTLTexture> texture) {
+ static char key;NBTexture *t=(NBTexture *)texture;NSNumber *was=objc_getAssociatedObject(t,&key);const uint64_t now=nowUs();
+ static thread_local bool within;
+ if(within || (was && now-was.unsignedLongLongValue<1000000))return;
+ objc_setAssociatedObject(t,&key,@(now),OBJC_ASSOCIATION_RETAIN);
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+  within=true;
+  id<MTLBuffer> buffer=(id<MTLBuffer>)t.buffer;const uint8_t *bytes=(const uint8_t *)buffer.contents+t.offset;const NSUInteger row=t.rowBytes,h=texture.height;
+  static id<MTLCommandQueue> queue=[texture.device newCommandQueue];
+  id<MTLBuffer> out=[texture.device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+  id<MTLCommandBuffer> commands=[queue commandBuffer];id<MTLBlitCommandEncoder> blit=[commands blitCommandEncoder];
+  [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(texture.width,h,1) toBuffer:out destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h];
+  [blit endEncoding];[commands commit];[commands waitUntilCompleted];
+  unsigned other=0;const uint8_t *got=(const uint8_t *)out.contents;
+  for(NSUInteger y=0;y<h;y++)for(NSUInteger x=0;x<texture.width*2;x++)other+=got[y*row+x]!=bytes[y*row+x];
+  texProbeCall("GPU SEES %p buffer %p bytes %p tag %llx: %u bytes others",t.handle,buffer,bytes,mm_mapping_tag(buffer.contents,buffer.length),other);
+  if(other)texWatchShow(got,row,h);
+  within=false;
+ });
+}
 static void texWatchLook(void) {
  static uint64_t last;std::lock_guard<std::mutex> hold(gTexWatchLock);const uint64_t now=nowUs();
  if(now-last<200000)return;
@@ -1239,6 +1262,7 @@ static void waitForResource(id resource) {
  if(!texture && texProbeOn())texProbeCall("no texture at %lu of stage %u",(unsigned long)index,stage);
  if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
  if(texture && texProbeOn() && texture.width<=64 && texture.height<=64 && texture.width>=40 && !(texture.usage&MTLTextureUsageRenderTarget)) {
+  if(texture.width==48 && texture.height==48 && ((NBTexture *)texture).buffer)texWatchGpu(texture);
   // (once for each texture, and again when its bytes are others)
   static char key;NBTexture *t=(NBTexture *)texture;const uint8_t *bytes=t.buffer?(const uint8_t *)[(id<MTLBuffer>)t.buffer contents]+t.offset:nullptr;
   const uint64_t sum=bytes?texWatchSum(bytes,t.rowBytes*(texture.height-1)):1;NSNumber *was=objc_getAssociatedObject(t,&key);
