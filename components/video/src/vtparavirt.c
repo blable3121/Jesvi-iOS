@@ -2202,7 +2202,7 @@ take_over(void)
  * two words are in this build: their addresses are decoded from those instructions, and only those bits may differ.
  */
 static const struct { uint32_t code, mask; } guest_check_code[8] = {
-	{ 0x90000008, 0x9f00001f }, { 0xf9400108, 0xffc003ff }, { 0xb100051f, 0xffffffff }, { 0x540000c1, 0xff00001f },
+	{ 0x90000008, 0x9f00001f }, { 0xf9400108, 0xffc003ff }, { 0xb100051f, 0xffffffff }, { 0x540000c1, 0xffffffff },
 	{ 0x90000008, 0x9f00001f }, { 0xb9400108, 0xffc003ff }, { 0x7100011f, 0xffffffff }, { 0x1a9f17e0, 0xffffffff },
 };
 
