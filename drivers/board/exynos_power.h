@@ -15,6 +15,8 @@
 #define EXYNOS_POWER_LDO13      0x152           /* the microphones' supplies: 1.8 V with nothing in 5-0 */
 #define EXYNOS_POWER_LDO14      0x153
 #define EXYNOS_POWER_SUB_LDO4   0x112d          /* the speakers' amplifiers' 1.8 V, the second chip's */
+#define EXYNOS_POWER_SUB_LDO5   0x112e          /* the camera PHYs' 0.85 V and 1.8 V */
+#define EXYNOS_POWER_SUB_LDO6   0x112f
 #define EXYNOS_POWER_LDO21      0x15a           /* its control: 7-6 on (3: always), 5-0 the voltage, 0.7 V and 25 mV a step */
 #define EXYNOS_POWER_LDO_ON     0xc0u
 

@@ -358,6 +358,34 @@ sensor_down(void)
 
 /* ---- the receiver --------------------------------------------------------------------------------------------------- */
 
+/*
+ * The PHYs' own two supplies, 0.85 V and 1.8 V: LDO 5 and 6 of the second power chip (S2MPS22), off as the phone starts. Without
+ * them the bus answers a PHY's registers with an error, and the one after that with nothing, ever. On: the lower voltage first;
+ * off: last.
+ */
+static bool
+phy_supply(uint32_t which, bool on)
+{
+	uint32_t value = 0;
+
+	if (!hakios_exynos_power_read(which, &value)) {
+		return false;
+	}
+	value = (value & 0xff & ~EXYNOS_POWER_LDO_ON) | (on ? EXYNOS_POWER_LDO_ON : 0);
+	if (!hakios_exynos_power_write(which, value)) {
+		return false;
+	}
+	spin_us(200);
+	return true;
+}
+
+static bool
+phy_power(bool on)
+{
+	return on ? phy_supply(EXYNOS_POWER_SUB_LDO5, true) && phy_supply(EXYNOS_POWER_SUB_LDO6, true) :
+	    phy_supply(EXYNOS_POWER_SUB_LDO6, false) && phy_supply(EXYNOS_POWER_SUB_LDO5, false);
+}
+
 static bool
 part_power(void)
 {
@@ -371,6 +399,10 @@ part_power(void)
 	part_up = true;
 	for (unsigned i = 0; i < sizeof(requests) / sizeof(requests[0]); i++) {
 		wr(clocks + requests[i], (rd(clocks + requests[i]) & ~7u) | 2);
+	}
+	if (!phy_power(true)) {
+		hakios_say("camera: the PHYs' supplies do not come on\n");
+		return false;
 	}
 	wr(PHY_LET, rd(PHY_LET) | 1);
 	/* the two SysMMUs before memory: addresses go through them as they are, which is all that is done here */
@@ -388,6 +420,9 @@ part_down(void)
 {
 	if (part_up) {
 		wr(PHY_LET, rd(PHY_LET) & ~1u);
+		if (!leaving && !phy_power(false)) {            /* (the power chip is not asked on the run's way out) */
+			hakios_say("camera: the PHYs' supplies stay on\n");
+		}
 		if (!hakios_exynos_part_off(PART)) {
 			hakios_say("camera: the receiver's part of the chip keeps its power\n");
 		}
@@ -1018,7 +1053,7 @@ start(void)
 /* cam=6: every part of a start alone, and what the bus says to it: no error of these stops the kernel */
 extern uint32_t hakios_bus_errors(bool let, uint64_t *was);             /* drivers.c */
 
-static void
+static bool
 apart(const char *what, uint32_t value)
 {
 	uint64_t was = 0;
@@ -1027,13 +1062,14 @@ apart(const char *what, uint32_t value)
 	hakios_barrier();
 	hakios_wait_ms(30, false);
 	if ((errors = hakios_bus_errors(true, &was)) != 0) {
-		hakios_say("camera: apart: %s: %u ERRORS (%llx)\n", what, errors, was);
-	} else {
-		hakios_say("camera: apart: %s: %x\n", what, value);
+		hakios_say("camera: apart: %s: %u ERRORS (%llx)\n", what, errors, (unsigned long long)was);
+		return false;           /* (nothing more is asked: what answers with an error may answer with nothing next, and all stands still) */
 	}
+	hakios_say("camera: apart: %s: %x\n", what, value);
+	return true;
 }
 
-static void
+static bool
 all_looks(const char *when)
 {
 	static const struct { const char *name; uint8_t block; uint16_t at; } looks[] = {       /* (a place with no register is an error too) */
@@ -1047,8 +1083,11 @@ all_looks(const char *when)
 
 	hakios_say("camera: apart: ---- %s\n", when);
 	for (unsigned i = 0; i < sizeof(looks) / sizeof(looks[0]); i++) {
-		apart(looks[i].name, rd(block[looks[i].block] + looks[i].at));
+		if (!apart(looks[i].name, rd(block[looks[i].block] + looks[i].at))) {
+			return false;
+		}
 	}
+	return true;
 }
 
 static void
@@ -1059,22 +1098,18 @@ all_apart(void)
 
 	(void)hakios_bus_errors(true, NULL);
 	ok = part_power();
-	apart("the power", ok);
+	ok = apart("the power", ok) && ok && all_looks("power");
 	if (ok) {
-		all_looks("power");
-		wr(block[SYSTEM] + 0x500, 0x3f);
-		all_looks("the PHYs out of their resets");
-		wr(block[SYSTEM] + 0x500, 0);
-		apart("the supplies and the clock", ok = sensor_power());
-		all_looks("the sensor's supplies and clock");
+		ok = sensor_power();
+		ok = apart("the supplies and the clock", ok) && ok;
 	}
 	if (ok) {
 		hakios_cache_flush(memory, memory + MEMORY);
-		apart("the memory", *(volatile uint32_t *)memory);
-		apart("the writer", writer_set(m));
-		apart("the receiver", receiver_set(m));
-		all_looks("writer and receiver");
-		apart("the sensor's start", sensor_start());
+		ok = apart("the memory", *(volatile uint32_t *)memory) && apart("the writer", writer_set(m)) &&
+		    apart("the receiver", receiver_set(m)) && all_looks("writer and receiver");
+	}
+	if (ok) {
+		(void)apart("the sensor's start", sensor_start());
 		hakios_wait_ms(500, false);
 		look();
 		hakios_say("camera: apart: %u frames, writer %x, now %x, error %x; receiver %x, events %x %x %x, frames %u, lanes %x\n", ended,
@@ -1082,7 +1117,7 @@ all_apart(void)
 		    rd(block[RECEIVER] + 0x24), rd(block[RECEIVER] + 0x2c), rd(block[RECEIVER] + 0x500), rd(block[RECEIVER] + 0x700));
 	}
 	all_down();
-	apart("all down", 0);
+	(void)apart("all down", 0);
 	(void)hakios_bus_errors(false, NULL);
 }
 

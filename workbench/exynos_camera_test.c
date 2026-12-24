@@ -90,6 +90,26 @@ hakios_exynos_part_on(uint32_t at, uint32_t access)
 	return powered;
 }
 
+/* the second power chip: the PHYs' two supplies, off as the phone has them, 0.85 V in before the 1.8 V and out after it */
+static uint32_t phy_low = 0x0c, phy_high = 0x2c;
+#define PHYS_FED ((phy_low & 0xc0) == 0xc0 && (phy_high & 0xc0) == 0xc0)
+bool
+hakios_exynos_power_read(uint32_t reg, uint32_t *value)
+{
+	CHECK(reg == 0x112e || reg == 0x112f, "%x", reg);
+	*value = reg == 0x112e ? phy_low : phy_high;
+	return true;
+}
+bool
+hakios_exynos_power_write(uint32_t reg, uint32_t value)
+{
+	CHECK((reg == 0x112e && (value & 0x3f) == 0x0c) || (reg == 0x112f && (value & 0x3f) == 0x2c), "%x at %x", value, reg);
+	*(reg == 0x112e ? &phy_low : &phy_high) = value;
+	CHECK((phy_high & 0xc0) == 0 || (phy_low & 0xc0) == 0xc0, "1.8 V without the 0.85 V");
+	return true;
+}
+uint32_t hakios_bus_errors(__unused bool let, uint64_t *was) { if (was != NULL) { *was = 0; } return 0; }
+
 /* ---- the registers ---- */
 
 #define WORDS 0x5000
@@ -116,6 +136,7 @@ word(vm_offset_t a)
 	for (unsigned b = 0; b < BLOCKS; b++) {
 		if (a >= blocks[b].at && a < blocks[b].at + blocks[b].size) {
 			CHECK(b == TOP || b == PMU || powered, "%lx without power", (unsigned long)a);
+			CHECK(b != PHYS || PHYS_FED, "%lx: a PHY without its supplies (%x, %x)", (unsigned long)a, phy_low, phy_high);
 			return &W(b, a - blocks[b].at);
 		}
 	}
@@ -301,7 +322,8 @@ frame(void)
 {
 	return fake_dev_read("hakios-camera", picture, sizeof(*got) + 1824u * 10 / 8 * 1368 + 65536);
 }
-static bool dark(void) { return !powered && !reset_high && !clock_given && (supply[0x0d] & 0xc0) == 0 && ((supply[0x22] | supply[0x23] | supply[0x2c] | supply[0x2d]) & 0x80) == 0; }
+static bool at_the_end;                         /* (the power chip is not asked on the run's way out: the PHYs' supplies stay) */
+static bool dark(void) { return !powered && (at_the_end || (phy_low == 0x0c && phy_high == 0x2c)) && !reset_high && !clock_given && (supply[0x0d] & 0xc0) == 0 && ((supply[0x22] | supply[0x23] | supply[0x2c] | supply[0x2d]) & 0x80) == 0; }
 static bool
 until_dark(void)
 {
@@ -441,6 +463,7 @@ main(int argc, char **argv)
 		w.c.c = 1600000;
 		CHECK(fake_dev_write("hakios-camera", &w, sizeof(w)) == ENOSPC, "one with no room for it");
 	} else if (strcmp(what, "the_end") == 0) {
+		at_the_end = true;
 		hakios_exynos_camera_quiesce();
 		CHECK(dark(), "left on");
 		CHECK((W(WRITERS, 0x2000) & 1) == 0, "still writing");
