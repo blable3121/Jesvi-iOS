@@ -304,8 +304,14 @@ clocks_on(void)
 		top_found[i] = rd(block[TOP] + top_changed[i]);
 	}
 	clocks_up = true;
+	/*
+	 * The bus the writers go through: 666 MHz, PLL_SHARED4's half, as Android has it, or where that PLL stands still the 533 MHz of
+	 * PLL_SHARED0's quarter, whole. Undivided is what matters: at the firmware's sixth of it, 89 MHz, every frame is dropped.
+	 */
 	if ((rd(block[TOP] + 0x28c) >> 29 & 1) == 0) {
-		hakios_say("camera: PLL_SHARED4 does not run: the bus keeps its clock (%x %x)\n", top_found[0], top_found[1]);
+		if (!clock_field(0x104c, 3, 2) || !clock_field(0x1848, 0xf, 0)) {
+			return false;
+		}
 	} else if (!clock_field(0x104c, 3, 1) || !clock_field(0x1848, 0xf, 0)) {
 		return false;
 	}

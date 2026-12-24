@@ -245,6 +245,7 @@ frames_come(__unused void *argument)
 				W(WRITERS, 0x2000) &= ~2u;
 				place = 0;
 			}
+			CHECK((W(TOP, 0x1848) & 0xf) == 0 && (W(TOP, 0x104c) & 3) == (W(TOP, 0x28c) >> 29 & 1 ? 1u : 2u), "a slow bus: every frame dropped");
 			CHECK(W(SYSTEM, 0x418) == 1 && (W(WRITERS, 0x2004) & 0x7f) == 7 && W(WRITERS, 0x20b0) == ~0u, "the writer's settings");
 			CHECK(to >= 0xdc000000 && to + (uint64_t)STRIDE(size & 0xffff) * (size >> 16) <= 0xe0000000, "written at %x", to);
 			W(WRITERS, 0x2090) = place << 2 | 1;
@@ -366,11 +367,12 @@ main(int argc, char **argv)
 	sensor[0] = 0x30;
 	sensor[1] = 0xa1;
 	W(MMU0, 0x34) = W(MMU1, 0x34) = 0x7u << 28;
-	W(TOP, 0x28c) = 1u << 29;
+	W(TOP, 0x28c) = strcmp(what, "no_interrupt") == 0 ? 0 : 1u << 29;      /* (one of them with that PLL off) */
 	for (unsigned i = 0; i < 6; i++) {
 		W(TOP, top_changed[i]) = 0x100000u + i;
 	}
-	W(TOP, 0x104c) = W(TOP, 0x1848) = W(TOP, 0x101c) = W(TOP, 0x1818) = 0x200;
+	W(TOP, 0x104c) = W(TOP, 0x101c) = W(TOP, 0x1818) = 0x200;
+	W(TOP, 0x1848) = 0x205;
 	picture = malloc(sizeof(*got) + 4560 * 2736 + 65536);
 	got = (struct hakios_camera_frame *)picture;
 	make_file();
