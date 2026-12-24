@@ -1096,6 +1096,8 @@ all_apart(void)
 	const struct ctab_mode *m = &modes[mode_n];
 	bool ok;
 
+	now = (struct settings){ ask.lines, ask.gain, ask.frame_lines };
+	limits(m, &now);
 	(void)hakios_bus_errors(true, NULL);
 	ok = part_power();
 	ok = apart("the power", ok) && ok && all_looks("power");
@@ -1112,6 +1114,13 @@ all_apart(void)
 		(void)apart("the sensor's start", sensor_start());
 		hakios_wait_ms(500, false);
 		look();
+		{
+			uint16_t count = 0, streams = 0;
+
+			(void)reg_get(0x0004, &count);          /* (its low half: the frames it counts, 0xff at rest) */
+			(void)reg_get(0x0100, &streams);
+			hakios_say("camera: apart: the sensor counts %x, streams %x\n", count & 0xff, streams >> 8);
+		}
 		hakios_say("camera: apart: %u frames, writer %x, now %x, error %x; receiver %x, events %x %x %x, frames %u, lanes %x\n", ended,
 		    rd(WRITER_EVENTS), rd(WRITER_NOW), rd(WRITER_ERROR), rd(block[RECEIVER] + 0x04), rd(block[RECEIVER] + 0x14),
 		    rd(block[RECEIVER] + 0x24), rd(block[RECEIVER] + 0x2c), rd(block[RECEIVER] + 0x500), rd(block[RECEIVER] + 0x700));
