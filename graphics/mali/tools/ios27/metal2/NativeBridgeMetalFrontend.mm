@@ -2976,6 +2976,22 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
  id<MTLTexture> made=applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
  if(texProbeOn())texProbeCall("texture of surface %u %lux%lu f%lu usage %lx -> %p",surface?IOSurfaceGetID(surface):0,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.usage,made);
+ if(texProbeOn() && surface && d.pixelFormat==MTLPixelFormatRG8Unorm && d.width>=100 && d.width<=256 && d.height<=256) {
+  // (such a one is an app's icon: its picture whole, a sign for each pixel, and what the surface says of itself)
+  static unsigned shown;
+  if(shown++<6) {
+   IOSurfaceLock(surface,kIOSurfaceLockReadOnly,nullptr);
+   const uint8_t *b=(const uint8_t *)IOSurfaceGetBaseAddress(surface);const size_t row=IOSurfaceGetBytesPerRow(surface);
+   for(NSUInteger y=0;b && y<d.height;y++) {
+    char line[181];NSUInteger x=0;for(;x<180 && x<d.width;x++)line[x]=b[y*row+x*2+1]>100?'#':'.';
+    line[x]=0;texProbeCall("s%u %s",IOSurfaceGetID(surface),line);if(y%8==7)usleep(300);
+   }
+   IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
+   CFDictionaryRef all=IOSurfaceCopyAllValues(surface);
+   texProbeCall("surface %u row %zu size %zu format %x: %.120s",IOSurfaceGetID(surface),row,IOSurfaceGetAllocSize(surface),IOSurfaceGetPixelFormat(surface),[[[(__bridge NSDictionary *)all allKeys] componentsJoinedByString:@" "] UTF8String]);
+   if(all)CFRelease(all);
+  }
+ }
  return made;
 }
 - (id<MTLTexture>)surfaceTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
