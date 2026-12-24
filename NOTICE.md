@@ -87,6 +87,8 @@ HakiOS), as they are there:
   openh264 (BSD-2-Clause), which are not in this repository;
 - the AppleARMBacklight service in `drivers/iokit/MiniIOMobileFramebuffer.cpp`, and what a shutdown leaves mounted
   (inside `kernel/patches/0007-vfs.patch`), APSL-2.0;
+- `components/storage/storage_sizes.c`, and the BlastDoor services known by their long names
+  (`kernel/overlay/bsd/kern/{kern_minimac.c,sandbox_blastdoor.h}`), likewise;
 - `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
 
 ## Excluded from this repository

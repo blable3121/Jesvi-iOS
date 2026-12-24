@@ -391,7 +391,8 @@ minisandbox_check(user_addr_t arg)
 		char name[2 * MAXCOMLEN + 1];
 		const struct sandbox_check_args named = { (uint64_t)args.result, (uint64_t)args.pid, 0 };
 
-		proc_name((int)args.pid, name, sizeof(name));
+		/* the long name: in the short one ThumbnailsBlastDoorService is "ThumbnailsBlastD" */
+		proc_best_name_for_pid((int)args.pid, name, sizeof(name));
 		sandboxed = sandbox_blastdoor_sandboxed(&named, name, minisandbox_blastdoor) != 0;
 	}
 	for (unsigned i = 0; i < sizeof(profiles) / sizeof(profiles[0]) && !sandboxed; i++) {

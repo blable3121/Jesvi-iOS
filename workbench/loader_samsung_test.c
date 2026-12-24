@@ -165,10 +165,11 @@ after_its_own_system(void)
 {
 	CHECK(own_start_next(1, 3, 5, 0) == OWN_OFF && own_start_next(1, 3, 5000, 0) == OWN_OFF, "shut down");
 	CHECK(own_start_next(1, 4, 5, 0) == OWN_AGAIN, "asked to start again");
+	CHECK(own_start_next(1, 3, 500, 1) == OWN_OFF && own_start_next(1, 4, 500, 1) == OWN_AGAIN, "... whoever is there");
 	CHECK(own_start_next(1, 0, 59, 0) == OWN_RECOVERY && own_start_next(1, 1, 0, 0) == OWN_RECOVERY, "ended at once");
 	CHECK(own_start_next(1, 0, 60, 0) == OWN_AGAIN, "ended after it had worked");
 	CHECK(own_start_next(0, 3, 500, 0) == OWN_RECOVERY, "never started, whatever an earlier one had left as its reason");
-	CHECK(own_start_next(1, 3, 500, 1) == OWN_STAY && own_start_next(0, 0, 0, 1) == OWN_STAY, "somebody is there");
+	CHECK(own_start_next(1, 0, 500, 1) == OWN_STAY && own_start_next(0, 0, 0, 1) == OWN_STAY, "somebody is there");
 }
 
 /* the cores the run before switched off: the PMU lets go of all eight, and keeps what else it watches for */

@@ -25,13 +25,14 @@ enum own_next { OWN_STAY, OWN_OFF, OWN_AGAIN, OWN_RECOVERY };
 static enum own_next
 own_start_next(int started, uint64_t reason, uint64_t seconds, int somebody)
 {
+	/* (what was asked of the system itself is done, whoever else is there: a computer ends it with "oem stop") */
+	if (started && (reason == 3 || reason == 4)) {
+		return reason == 3 ? OWN_OFF : OWN_AGAIN;
+	}
 	if (somebody) {
 		return OWN_STAY;
 	}
-	if (started && reason == 3) {
-		return OWN_OFF;
-	}
-	if (started && (reason == 4 || seconds >= OWN_WELL_SECONDS)) {
+	if (started && seconds >= OWN_WELL_SECONDS) {
 		return OWN_AGAIN;
 	}
 	return OWN_RECOVERY;
@@ -105,6 +106,7 @@ own_start(void)
 		began = READ_SYSREG(CNTVCT_EL0);
 		own_running = 1;
 		loader_ctx[CTX_REASON] = 0;     /* (a kernel that hangs says none: not the one before it) */
+		set_result("running", 0, 0);
 		started = run_kernel(0, 0);
 		own_running = 0;
 		switch (own_start_next(started, loader_ctx[CTX_REASON], seconds_since(began),

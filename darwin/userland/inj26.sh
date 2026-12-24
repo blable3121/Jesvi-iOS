@@ -156,6 +156,8 @@ else
 	echo "inj26.sh: no FFmpeg or openh264 (external/ffmpeg/build.sh, external/openh264/build.sh): no video library" >&2
 	rm -f "$O/libhakios-videodec.dylib"
 fi
+# Settings > General > iPhone Storage: the sizes of applications and volumes, which the daemon asks APFS for
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-storage.dylib -o "$O/libhakios-storage.dylib" "$RN/../components/storage/storage_sizes.c"
 for f in "$O"/*.dylib "$O/HakiosAudio"; do
 	pac_strip "$f"
 	"$LDID" -S "$f"

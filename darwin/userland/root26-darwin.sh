@@ -533,6 +533,8 @@ echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 # where videos are decoded, and where they are made (the camera's daemon, screen recording's): H.264 and HEVC in software
 # (src: components/video/src/videodec.c, vtparavirt.c)
 echo "/hakios/lib/libhakios-videodec.dylib mediaplaybackd videocodecd mediaparserd com.apple.WebKit.GPU Photos assetsd photoanalysisd mediaanalysisd replayd cameracaptured" >> $T/etc/inject.conf
+# the sizes on Settings > General > iPhone Storage (src: components/storage/storage_sizes.c)
+echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
 # Camera.app: its preview's picture given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
 # Compass.app: attitude and gravity mixed in the application, for want of a sensor processor (darwin/userland/motion_caps.c)

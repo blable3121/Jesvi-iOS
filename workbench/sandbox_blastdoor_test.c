@@ -21,7 +21,9 @@ static const struct sandbox_check_args am_i = { .result = 0x16f000000ULL, .pid =
 static void
 blastdoor_sandboxed(void)
 {
-	static const char *const names[] = { "MessagesBlastDoorService", "MessagesBlastDoo", "BlastDoor", "SomeBlastDoorHelper" };
+	static const char *const names[] = { "MessagesBlastDoorService", "MessagesBlastDoo", "BlastDoor", "SomeBlastDoorHelper",
+		"ThumbnailsBlastDoorService", "MediaAnalysisBlastDoorService", "TelephonyBlastDoorService",
+		"UnknownSendersBlastDoorService", "MapsBlastDoorService", "WalletBlastDoorService" };
 
 	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		CHECK(sandbox_blastdoor_sandboxed(&am_i, names[i], 1) == 1, "%s", names[i]);
