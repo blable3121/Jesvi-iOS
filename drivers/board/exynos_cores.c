@@ -240,7 +240,11 @@ hakios_exynos_part_on(uint32_t at, uint32_t access)
 		}
 		spin_us(10);
 	}
-	(void)smc(SMC_PART, SMC_PART_COMES, access, SMC_PART_ACCESS);
+	const uint64_t refused = smc(SMC_PART, SMC_PART_COMES, access, SMC_PART_ACCESS);
+
+	if (refused != 0) {
+		hakios_say("exynos: part %x: its registers are not given to us: %llx\n", at, refused);
+	}
 	hakios_exynos_rests(at);
 	for (unsigned p = 0; p < PARTS; p++) {
 		if (parts[p].at == at && at == KEEPS && is_kept) {

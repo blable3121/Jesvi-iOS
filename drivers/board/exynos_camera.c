@@ -1064,7 +1064,10 @@ apart(const char *what)
 static void
 all_apart(void)
 {
-	static const char *const names[BLOCKS] = { "TOP", "PMU", "CLOCKS", "SYSTEM", "WRITERS", "PHYS", "RECEIVER", "MMU0", "MMU1" };
+	static const struct { const char *name; uint8_t block; uint16_t at; } looks[] = {       /* (a place with no register is an error too) */
+		{ "SYSTEM", SYSTEM, 0x500 }, { "WRITERS", WRITERS, 0x08 }, { "MMU0", MMU0, 0x34 }, { "MMU1", MMU1, 0x34 },
+		{ "RECEIVER 0", RECEIVER, 0x00 }, { "RECEIVER 4", RECEIVER, 0x04 }, { "PHYS bias", PHYS, 0x1000 }, { "PHYS 1", PHYS, 0x2b00 },
+	};
 	const struct ctab_mode *m = &modes[mode_n];
 	bool ok;
 
@@ -1072,9 +1075,9 @@ all_apart(void)
 	ok = part_power();
 	hakios_say("camera: apart: requests %x %x %x %x: %s\n", rd(block[CLOCKS] + 0x3058), rd(block[CLOCKS] + 0x3064),
 	    rd(block[CLOCKS] + 0x3078), rd(block[CLOCKS] + 0x307c), ok ? "power" : "NO POWER");
-	for (unsigned i = SYSTEM; ok && i < BLOCKS; i++) {
-		apart(names[i]);
-		hakios_say("camera: apart: %s: %x\n", names[i], rd(block[i] + 4));
+	for (unsigned i = 0; ok && i < sizeof(looks) / sizeof(looks[0]); i++) {
+		apart(looks[i].name);
+		hakios_say("camera: apart: %s: %x\n", looks[i].name, rd(block[looks[i].block] + looks[i].at));
 	}
 	apart("the sensor's supplies and clock");
 	ok = ok && sensor_power();
