@@ -687,6 +687,7 @@ struct slow_look {
 };
 static struct slow_look *slow_looks;
 static uint32_t slow_tried, slow_first, slow_ran;       /* looks begun; when the first did; how long the thread ran in it, us */
+static uint32_t slow_none, slow_other, slow_answer, slow_answer_cpu;    /* looks without an answer; answered by another thread; the slowest, ns */
 static uint64_t slow_ran_before;
 extern uint64_t recount_current_thread_time_mach(void);         /* osfmk/kern/recount.h */
 static thread_t slow_thread;                    /* the frame's being made, by this one; NULL: none is */
@@ -715,6 +716,7 @@ slow_look_here(void *arg)
 	const thread_t th = current_thread();
 
 	if (th != os_atomic_load(&slow_thread, relaxed) || st == NULL) {
+		os_atomic_store(&look->kind, st == NULL ? 'n' : 'o', release);  /* (no state of its own; another thread by now) */
 		return;
 	}
 	const char kind = PSR64_IS_USER(get_saved_state_cpsr(st)) ? 'u' : 'k';
@@ -786,8 +788,9 @@ slow_say(void)
 	if (said++ % 64 == 0) {
 		prof_images(slow_task);
 	}
-	hakios_tl("sf: %u %u ms, %u looks of %u tried, the first after %u us; it ran for %u us\n", slow_frame, slow_took, slow_count, slow_tried,
-	    slow_first, slow_ran);
+	hakios_tl("sf: %u %u ms, %u looks of %u tried, the first after %u us; it ran for %u us; %u not answered, %u by another; the "
+	    "slowest answer %u us, core %u's\n", slow_frame, slow_took, slow_count, slow_tried, slow_first, slow_ran, slow_none, slow_other,
+	    slow_answer / 1000, slow_answer_cpu);
 	for (uint32_t i = 0; i < slow_count; i++) {
 		const struct slow_look *look = &slow_looks[i];
 		char line[250];                         /* (as long as the log takes one) */
@@ -812,6 +815,7 @@ slow_watch(__unused void *arg, __unused wait_result_t wr)
 	for (;;) {
 		thread_t thread;
 		struct slow_look *look;
+		uint64_t took;
 		int state, on = -1;
 
 		if (os_atomic_load(&slow_took, acquire) != 0) {
@@ -853,15 +857,22 @@ slow_watch(__unused void *arg, __unused wait_result_t wr)
 		}
 		if (on >= 0 && on != cpu_number()) {
 			(void)cpu_xcall(on, slow_look_here, look);      /* (which does not wait for it) */
-			for (int us = 0; us < 200 && os_atomic_load(&look->kind, acquire) == '?'; us += 5) {
+			for (int us = 0; us < 2000 && os_atomic_load(&look->kind, acquire) == '?'; us += 5) {
 				delay(5);
 			}
+			absolutetime_to_nanoseconds(mach_absolute_time() - look->at, &took);
+			if (took > slow_answer) {
+				slow_answer = (uint32_t)took;
+				slow_answer_cpu = (uint32_t)on;
+			}
+			slow_none += os_atomic_load(&look->kind, relaxed) == '?';
+			slow_other += look->kind == 'o' || look->kind == 'n';
 		} else if (on < 0) {
 			look->kind = (state & TH_WAIT) && !(state & TH_RUN) ? 'w' : 'r';
 			look->frames = slow_kernel_stack(thread, look->stack);
 			look->frames += waits_stack(thread, look->stack + look->frames);
 		}
-		if (os_atomic_load(&slow_thread, acquire) == thread && look->kind != '?') {
+		if (os_atomic_load(&slow_thread, acquire) == thread && look->kind != '?' && look->kind != 'o' && look->kind != 'n') {
 			slow_count++;
 		}
 		delay_for_interval(1, NSEC_PER_MSEC);
@@ -889,7 +900,7 @@ hakios_slow_begins(void)
 	if (os_atomic_load(&slow_took, acquire) != 0) {
 		return;
 	}
-	slow_count = slow_tried = slow_first = 0;
+	slow_count = slow_tried = slow_first = slow_none = slow_other = slow_answer = 0;
 	slow_ran_before = slow_running();
 	slow_since = mach_absolute_time();
 	slow_task = current_task();
