@@ -957,3 +957,104 @@ hakios_prof_start(void)
 		thread_deallocate(thread);
 	}
 }
+
+/*
+ * kern.hakios.knock=CORE (root, a test): is a processor there when another one wants it? For five seconds a thread bound to
+ * it does nothing but look at the clock, with interrupts on, and notes each time it was away for longer than 300 us; and
+ * from here it is signalled every millisecond, and how long its answer took is noted. Away and late together: something
+ * below this kernel had it, or a handler. Late and never away: the signal did not arrive.
+ */
+#include <sys/sysctl.h>
+#include <sys/kauth.h>
+#include <sys/errno.h>
+extern processor_t thread_bind(processor_t processor);
+static struct { int core; uint32_t stop, over, gaps, gap_most, ready; uint64_t answered; } knock;
+
+static void
+knock_spin(__unused void *arg, __unused wait_result_t wr)
+{
+	uint64_t last, limit;
+
+	(void)thread_bind(cpu_to_processor(knock.core));
+	thread_block(THREAD_CONTINUE_NULL);
+	nanoseconds_to_absolutetime(300 * NSEC_PER_USEC, &limit);
+	last = mach_absolute_time();
+	os_atomic_store(&knock.ready, 1, release);
+	while (os_atomic_load(&knock.stop, acquire) == 0) {
+		const uint64_t now = mach_absolute_time();
+
+		if (now - last > limit) {
+			uint64_t ns;
+
+			absolutetime_to_nanoseconds(now - last, &ns);
+			knock.gaps++;
+			knock.gap_most = MAX(knock.gap_most, (uint32_t)(ns / NSEC_PER_USEC));
+			hakios_tl("knock: core %d was away for %llu us, until %llu\n", knock.core, ns / NSEC_PER_USEC, now);
+		}
+		last = now;
+	}
+	(void)thread_bind(PROCESSOR_NULL);
+	os_atomic_store(&knock.over, 1, release);
+	thread_terminate(current_thread());
+}
+
+static void
+knock_answer(void *arg)
+{
+	os_atomic_store((uint64_t *)arg, mach_absolute_time(), release);
+}
+
+static int
+sysctl_knock SYSCTL_HANDLER_ARGS
+{
+	int core = -1, error = sysctl_handle_int(oidp, &core, 0, req);
+	uint32_t late = 0, most = 0, asked = 0;
+	thread_t thread;
+
+	(void)arg1, (void)arg2;
+	if (error != 0 || req->newptr == USER_ADDR_NULL) {
+		return error;
+	}
+	if (!kauth_cred_issuser(kauth_cred_get()) || core < 0 || core > ml_get_max_cpu_number()) {
+		return EINVAL;
+	}
+	bzero(&knock, sizeof(knock));
+	knock.core = core;
+	if (kernel_thread_start_priority(knock_spin, NULL, 60, &thread) != KERN_SUCCESS) {
+		return ENOMEM;
+	}
+	thread_deallocate(thread);
+	for (int i = 0; i < 2000 && os_atomic_load(&knock.ready, acquire) == 0; i++) {
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	for (int i = 0; i < 5000 && knock.ready != 0; i++) {
+		uint64_t before, ns;
+
+		delay_for_interval(1, NSEC_PER_MSEC);
+		if (cpu_number() == core) {
+			continue;
+		}
+		os_atomic_store(&knock.answered, 0, release);
+		before = mach_absolute_time();
+		(void)cpu_xcall(core, knock_answer, &knock.answered);
+		for (int us = 0; us < 50000 && os_atomic_load(&knock.answered, acquire) == 0; us += 2) {
+			delay(2);
+		}
+		asked++;
+		absolutetime_to_nanoseconds((knock.answered != 0 ? knock.answered : mach_absolute_time()) - before, &ns);
+		if (ns > 300 * NSEC_PER_USEC) {
+			late++;
+			most = MAX(most, (uint32_t)(ns / NSEC_PER_USEC));
+			hakios_tl("knock: core %d answered after %llu us, at %llu, asked by core %d\n", core, ns / NSEC_PER_USEC, knock.answered, cpu_number());
+		}
+	}
+	os_atomic_store(&knock.stop, 1, release);
+	for (int i = 0; i < 2000 && os_atomic_load(&knock.over, acquire) == 0; i++) {
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	hakios_tl("knock: core %d: %u asked, %u answered late, the latest after %u us; away %u times, for %u us at most\n", core, asked, late,
+	    most, knock.gaps, knock.gap_most);
+	return 0;
+}
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios, OID_AUTO, knock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_knock, "I", "");
