@@ -6,8 +6,8 @@
 	description = "Samsung Galaxy Note20 Ultra 5G";
 	soc = "exynos990";
 
-	// Nothing yet: a feature is listed once its driver has been seen to work on this phone under this kernel. The
-	// drivers here are Qualcomm's; the Exynos ones (UFS, touch, Mali-G77, DPU ...) come one at a time.
+	// None: features name Qualcomm phones' drivers. An Exynos 990's are chosen by the soc above and switched on by boot
+	// arguments (README.md beside this).
 	features = <>;
 
 	// An AMOLED panel (S6E3HAC, 1440x3088): the display driver tells it how bright to be, over Samsung's own link. The

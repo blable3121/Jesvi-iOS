@@ -13,6 +13,7 @@ Documentation in Simplified Chinese: [中文](Documentation/README.md#中文).
 | What | State |
 | --- | --- |
 | Darwin 27.2 (24B119) | Home screen on a Snapdragon 780G phone, booted from RAM, drawn in software (`gpu=0`). Lock screen in QEMU. |
+| Darwin 27.2 on a Galaxy Note20 Ultra | From the phone's own storage, drawn by its Mali-G77 through Metal at 120 Hz, Liquid Glass included. Started over USB. [What works](arch/arm64/boot/dts/c2s/README.md), [porting to another Exynos 990](Documentation/exynos990.md). |
 | Darwin 26.6.2 (23G90) | Home screen on the same phone, first on 31 October 2026. |
 | Written, not yet seen on a phone | Bluetooth (`bt=2`), the kernel's own UFS driver (`phone_perf`), one image for a phone. Covered by the host tests and, where possible, by QEMU. |
 | Not working | What Darwin draws with the GPU (app icons, Liquid Glass) while the GPU is off. |

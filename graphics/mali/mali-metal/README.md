@@ -1,5 +1,10 @@
 # mali-metal
 
+> **In this repository** the driver has been taken on from here to the Mali-G77 (Valhall v9) and is what draws Darwin 27 on a
+> Galaxy Note20 Ultra: see [GPU.md](../../../arch/arm64/boot/dts/c2s/GPU.md) and [exynos990.md](../../../Documentation/exynos990.md).
+> What follows is Scion's own text from commit 6e866c8, for the Mali-G72 it began on. Its milestones, "off by default" and its
+> links to `docs/ios27` are about that tree, not this one.
+
 A native Metal driver for the Galaxy S9's Mali-G72 (Bifrost v6, job manager): Metal's render passes and draws
 encoded straight into Bifrost job chains and framebuffer descriptors, without metal2vulkan's translation and
 PanVK's Vulkan layer in between. The design, the costs it removes and the milestones are in
