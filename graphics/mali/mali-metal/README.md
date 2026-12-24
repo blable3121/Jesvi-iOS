@@ -8,7 +8,7 @@
 A native Metal driver for the Galaxy S9's Mali-G72 (Bifrost v6, job manager): Metal's render passes and draws
 encoded straight into Bifrost job chains and framebuffer descriptors, without metal2vulkan's translation and
 PanVK's Vulkan layer in between. The design, the costs it removes and the milestones are in
-[docs/ios27/NATIVE-METAL.md](../docs/ios27/NATIVE-METAL.md).
+its `NATIVE-METAL.md`.
 
 This is **M0** and the first part of **M1**: desk work, host-tested, off everywhere. Nothing in the bundle builds or
 loads it: M1's phone test is `mmtest`, a separate program (`tools/ios27/metal2/mk-mmtest.sh`), and no process is switched.

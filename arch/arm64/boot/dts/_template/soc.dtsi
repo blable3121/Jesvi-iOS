@@ -196,6 +196,11 @@
 		io-size = <0x3FC00000>;         // (these two are what the Snapdragon 7-series ports use)
 		ufs = <0x01D84000>;             // optional: the UFS host controller (the ufshc node's reg "ufs_mem"), for the
 		                                // loader's and the kernel's own requests to the storage (ufs_native=)
+		// ufs-exynos;                  // optional: that controller is an Exynos', with Samsung's registers around it
+		// exynos-pmu = <0x15860000>;   // optional: an Exynos' power unit (system-controller, reboot's pmu_base): how a
+		                                // restart is asked for, and what S-Boot starts after it
+		// exynos-watchdog = <0x10050000>;      // optional: watchdog_cl0, which S-Boot leaves running
+		// exynos-watchdog-cmu = <0x10020000>;  // ... and the clock unit with the gate of its clock
 		gic-dist = <0x17A00000>;        // the arm,gic-v3 node's reg: its first entry
 		gic-redist = <0x17A60000>;      // ... its second
 		gic-version = <3>;              // optional: 2 for a GICv2 (arm,gic-400, arm,cortex-a15-gic); gic-redist is

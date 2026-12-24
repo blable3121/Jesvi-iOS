@@ -50,6 +50,9 @@ as when it was one file.
 | `src/dsu_extents.c` | Where the DSU image lies in userdata: Android's `lp_metadata`, read. |
 | `src/dsu_place.c` | The DSU image found on the phone, and read through its extents. |
 | `src/ufs_service.c` | `ufs=2`, the service itself: the storage's units and partitions listed, the kernel's requests answered. |
+| `src/usbfn.c` | The USB port in the loader's own hands, where the firmware has no driver for it (an Exynos' DWC3). |
+| `src/drop.c` | Files a computer sends while Darwin runs, put where the kernel reads them (`/dev/hakios-drop`). |
+| `src/samsung.c` | What an Exynos Galaxy needs besides: its watchdog, and a restart that S-Boot takes for one. |
 | `src/charger_start.c` | The firmware's charger protocols found, the first reading (`charger.c` reads). |
 | `src/othercore_start.c` | The kernel on another core: started through the firmware's power interface, watched. |
 | `src/watchdog.c` | The hypervisor's watchdog. |

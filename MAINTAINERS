@@ -167,6 +167,48 @@ T:	make docs-check
 T:	workbench/bootargs_test.py
 D:	Documentation/boot-args.md
 
+EXYNOS 990 GALAXYS
+F:	arch/arm64/boot/dts/c2s/
+F:	arch/arm64/boot/uefi/c2s/
+F:	arch/arm64/boot/src/samsung.c
+F:	arch/arm64/boot/src/usbfn.c
+F:	arch/arm64/boot/src/drop.c
+F:	drivers/board/exynos*
+F:	drivers/board/mali.c
+F:	drivers/iokit/BoardMali.cpp
+F:	drivers/board/sec_ts.c
+F:	drivers/board/max77705.c
+F:	drivers/board/s2mpb02.c
+F:	drivers/board/bcm4375.c
+F:	drivers/board/bcm4775.c
+F:	drivers/board/usb_headphones.c
+F:	drivers/board/dwc3.c
+F:	drivers/board/drop_box.c
+F:	graphics/mali/
+F:	tools/app-installer/
+T:	workbench/mali_driver_test.c
+T:	workbench/exynos_clock_test.c
+T:	workbench/exynos_cores_test.c
+T:	workbench/exynos_dpp_test.c
+T:	workbench/exynos_keys_test.c
+T:	workbench/placement_test.c
+T:	workbench/exynos_sound_test.c
+T:	workbench/exynos_mic_test.c
+T:	workbench/usb_headphones_test.c
+T:	workbench/exynos_haptic_test.c
+T:	workbench/s2mpb02_test.c
+T:	workbench/exynos_camera_test.c
+T:	workbench/sec_ts_driver_test.c
+T:	workbench/max77705_test.c
+T:	workbench/bcm4775_test.c
+T:	workbench/dwc3_driver_test.c
+T:	workbench/loader_usbfn_test.c
+T:	workbench/loader_samsung_test.c
+T:	workbench/drop_box_test.c
+T:	workbench/resign_test.c
+D:	Documentation/exynos990.md
+K:	mali=, clocks=, fb_hz=, sound=, sensors=, headphones=, haptic=
+
 GPU AND METAL
 F:	drivers/board/adreno.c
 F:	drivers/board/adreno_profile.h

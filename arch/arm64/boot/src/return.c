@@ -176,7 +176,7 @@ interrupts_signalled(const struct platform *plat, uint64_t on)
 	if (plat->gic_version == 2) {
 		was = *gic_v2_register(plat->gic_redist, 0x00);
 		*gic_v2_register(plat->gic_redist, 0x00) = (uint32_t)on;
-		__asm__ volatile ("dsb sy\n\tisb");
+		__asm__ volatile ("dsb sy\n\tisb" ::: "memory");
 	} else {
 		__asm__ volatile ("mrs %0, S3_0_C12_C12_7" : "=r" (was));       /* ICC_IGRPEN1_EL1 */
 		__asm__ volatile ("msr S3_0_C12_C12_7, %0\n\tisb" : : "r" (on));
@@ -204,7 +204,7 @@ gic_v2_restore(const struct platform *plat)
 		*gic_v2_register(plat->gic_redist, 0x04) = gic_v2_kept[0];
 		*gic_v2_register(plat->gic_redist, 0x08) = gic_v2_kept[1];
 		*gic_v2_register(plat->gic_redist, 0x00) = gic_v2_kept[2];
-		__asm__ volatile ("dsb sy\n\tisb");
+		__asm__ volatile ("dsb sy\n\tisb" ::: "memory");
 	}
 }
 
