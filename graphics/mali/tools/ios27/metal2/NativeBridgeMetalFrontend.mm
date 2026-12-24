@@ -721,6 +721,7 @@ static void texWatchGpu(id<MTLTexture> texture) {
   within=false;
  });
 }
+static char gTexBinds;
 static void texWatchLook(void) {
  static uint64_t last;std::lock_guard<std::mutex> hold(gTexWatchLock);const uint64_t now=nowUs();
  if(now-last<200000)return;
@@ -1261,6 +1262,12 @@ static void waitForResource(id resource) {
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
  if(!texture && texProbeOn())texProbeCall("no texture at %lu of stage %u",(unsigned long)index,stage);
  if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
+ if(texture && texProbeOn()) {
+  // (what one command buffer in two seconds draws from: said when it is committed)
+  NBTexture *t=(NBTexture *)texture;NSMutableArray *list=objc_getAssociatedObject(_commandBuffer,&gTexBinds);
+  if(!list){list=[NSMutableArray new];objc_setAssociatedObject(_commandBuffer,&gTexBinds,list,OBJC_ASSOCIATION_RETAIN);}
+  [list addObject:[NSString stringWithFormat:@"%lux%lu f%lu%s%s u%lx s%lu %p row%lu",(unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,t.surface?" surface":"",t.buffer?" buffer":"",(unsigned long)texture.usage,(unsigned long)texture.storageMode,t.handle,(unsigned long)t.rowBytes]];
+ }
  if(texture && texProbeOn() && texture.width<=64 && texture.height<=64 && texture.width>=40 && !(texture.usage&MTLTextureUsageRenderTarget)) {
   if(texture.width==48 && texture.height==48 && ((NBTexture *)texture).buffer)texWatchGpu(texture);
   // (once for each texture, and again when its bytes are others)
@@ -1985,7 +1992,10 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  if(queue)dispatch_async(queue,run);else run();
 }
 - (void)commit {
- if(texProbeOn()){texProbeCall("commit %p",self);texWatchLook();}
+ if(texProbeOn()){texProbeCall("commit %p",self);texWatchLook();
+  static uint64_t last;NSArray *list=objc_getAssociatedObject(self,&gTexBinds);const uint64_t now=nowUs();
+  if(list.count>12 && now-last>2000000){last=now;for(NSString *one in list)texProbeCall("BOUND %s",one.UTF8String);}
+ }
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
  if(_turned.count && !self.encodeFailure)sweetEncodeTurns(self);
  self.committed=YES;
