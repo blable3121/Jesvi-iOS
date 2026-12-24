@@ -477,6 +477,24 @@ gic_v3_spi_count(uint32_t intid)
 	return 0;
 }
 
+/*
+ * Boot-arg irq_slow=US (0: not looked at): a line for each interrupt whose handling took longer than that, and which it
+ * was. A processor in one does nothing else: a handler of 6 ms was a picture lost for whatever thread was on it.
+ */
+static TUNABLE(uint32_t, irq_slow, "irq_slow", 0);
+extern void hakios_tl(const char *fmt, ...) __printflike(1, 2);
+
+static void
+gic_say_slow(uint64_t since, uint32_t intid)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(mach_absolute_time() - since, &ns);
+	if (ns >= irq_slow * NSEC_PER_USEC) {
+		hakios_tl("irq: %u took %llu us on core %d\n", intid, ns / NSEC_PER_USEC, cpu_number());
+	}
+}
+
 static void
 gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub, __unused int source)
 {
@@ -494,6 +512,8 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		if (intid >= GIC_INTID_SPURIOUS_MIN && intid <= GIC_INTID_SPURIOUS_MOST) {
 			break;
 		}
+		const uint64_t since = irq_slow != 0 ? mach_absolute_time() : 0;
+
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
 #if defined(GENERIC_PSCI_SMP)
@@ -522,6 +542,9 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 
 		gic_end(iar);
 		gic_active_iar[cpu] = 0;
+		if (__improbable(since != 0)) {
+			gic_say_slow(since, intid);
+		}
 	}
 }
 
