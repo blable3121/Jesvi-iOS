@@ -84,6 +84,9 @@ $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/hakios-tweaktest.dyli
 # motion and heading for the Compass, from the kernel's samples (components/sensors/motion.m)
 $DYN -dynamiclib -fobjc-arc -install_name /hakios/lib/libhakios-motion.dylib -framework Foundation -framework CoreMotion -framework CoreLocation \
 	-lobjc -o "$O/libhakios-motion.dylib" "$RN/../components/sensors/motion.m"
+# Control Center's pages swiped without working out every tile's margins anew (components/controlcenter/insets.m)
+$DYN -dynamiclib -fobjc-arc -install_name /hakios/lib/libhakios-cc.dylib -framework Foundation -lobjc \
+	-o "$O/libhakios-cc.dylib" "$RN/../components/controlcenter/insets.m"
 # the lock screen's wallpaper moved as the phone is turned (components/wallpaper/tilt.m)
 $DYN -dynamiclib -fobjc-arc -install_name /hakios/lib/libhakios-tilt.dylib -framework Foundation -framework QuartzCore -lobjc \
 	-Wl,-U,_UIAccessibilityIsReduceMotionEnabled -o "$O/libhakios-tilt.dylib" "$RN/../components/wallpaper/tilt.m"
