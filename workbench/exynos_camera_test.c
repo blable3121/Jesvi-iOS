@@ -373,6 +373,10 @@ hakios_image_file(const char *dir, const char *name, uint64_t *size, __unused in
 {
 	const bool is_back = strcmp(name, "camera-s5khm1.tab") == 0;
 
+	/* (the wide and the zoom one are not modelled here: a small image without their tables) */
+	if (strcmp(name, "camera-s5k2l3.tab") == 0 || strcmp(name, "camera-s5k3m5.tab") == 0) {
+		return NULL;
+	}
 	CHECK(strcmp(dir, "fw") == 0 && (is_back || strcmp(name, "camera-s5k3j1.tab") == 0), "%s/%s", dir, name);
 	*size = file_bytes;
 	return no_file ? NULL : files[is_back];
