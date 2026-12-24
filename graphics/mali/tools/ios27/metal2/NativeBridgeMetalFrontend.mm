@@ -1238,6 +1238,16 @@ static void waitForResource(id resource) {
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
  if(!texture && texProbeOn())texProbeCall("no texture at %lu of stage %u",(unsigned long)index,stage);
  if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
+ if(texture && texProbeOn() && texture.width<=64 && texture.height<=64 && texture.width>=40 && !(texture.usage&MTLTextureUsageRenderTarget)) {
+  // (once for each texture, and again when its bytes are others)
+  static char key;NBTexture *t=(NBTexture *)texture;const uint8_t *bytes=t.buffer?(const uint8_t *)[(id<MTLBuffer>)t.buffer contents]+t.offset:nullptr;
+  const uint64_t sum=bytes?texWatchSum(bytes,t.rowBytes*(texture.height-1)):1;NSNumber *was=objc_getAssociatedObject(t,&key);
+  if(!was || was.unsignedLongLongValue!=sum) {
+   objc_setAssociatedObject(t,&key,@(sum),OBJC_ASSOCIATION_RETAIN);
+   texProbeCall("DRAWN %p %lux%lu f%lu surface %u buffer %p bytes %p row %lu %s",t.handle,(unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,t.surface?IOSurfaceGetID(t.surface):0,t.buffer,bytes,(unsigned long)t.rowBytes,was?"again, other bytes":"");
+   if(bytes)texWatchShow(bytes,t.rowBytes,texture.height);
+  }
+ }
  sweetDrawNoteTexture(self,stage,index,texture);
  if(texture && [(NBTexture *)texture surface]) {
   NBTexture *t=(NBTexture *)texture;

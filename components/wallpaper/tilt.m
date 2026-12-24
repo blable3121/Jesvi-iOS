@@ -39,6 +39,7 @@ extern BOOL UIAccessibilityIsReduceMotionEnabled(void);
 @implementation HakiosTilt {
 	CADisplayLink *link;
 	CALayer *moved;
+	NSMutableArray<CALayer *> *copies;      /* of the wallpaper's front part, in the lock screen's own window */
 	double turn[2], shown[2], size, last;
 	uint64_t gyro_time;
 	double told_at;
@@ -87,6 +88,22 @@ tell(int fd, CALayer *layer, unsigned depth)
 	}
 }
 
+/* The lock screen shows the front part of the wallpaper again over the clock (a portal in a "floating layer replica"). A portal
+ * does not take part in what its source's window does: it is moved alike. */
+static void
+find_copies(CALayer *layer, unsigned depth, NSMutableArray<CALayer *> *into)
+{
+	id view = layer.delegate;
+
+	if (view != nil && strstr(object_getClassName(view), "FloatingLayerReplica") != NULL) {
+		[into addObject:layer];
+		return;
+	}
+	for (CALayer *under in depth < 16 ? layer.sublayers : nil) {
+		find_copies(under, depth + 1, into);
+	}
+}
+
 /* Every quarter of a second: whether the lock screen shows. The frames are asked for only while it does. */
 - (void)look
 {
@@ -97,6 +114,13 @@ tell(int fd, CALayer *layer, unsigned depth)
 		id window = call(call(call(scenes, "embeddedDisplayWindowScene"), "wallpaperController"), "wallpaperWindow");
 
 		moved = call(call(call(window, "rootViewController"), "view"), "layer");
+		copies = [NSMutableArray array];
+		for (id w in ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(objc_getClass("UIWindow"),
+		    sel_registerName("allWindowsIncludingInternalWindows:onlyVisibleWindows:"), YES, YES)) {
+			if (strstr(object_getClassName(w), "CoverSheetWindow") != NULL) {
+				find_copies(call(w, "layer"), 0, copies);
+			}
+		}
 		if (!told) {
 			const int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
 
@@ -109,8 +133,8 @@ tell(int fd, CALayer *layer, unsigned depth)
 						tell(fd, call(w, "layer"), 1);
 					}
 				}
-				dprintf(fd, "hakios: tilt: the wallpaper's window %s, its layer %s\n", window ? object_getClassName(window) : "is not there",
-				    moved ? object_getClassName(moved) : "neither");
+				dprintf(fd, "hakios: tilt: the wallpaper's window %s, its layer %s, %lu copies\n", window ? object_getClassName(window) : "is not there",
+				    moved ? object_getClassName(moved) : "neither", (unsigned long)copies.count);
 				close(fd);
 			}
 		}
@@ -140,6 +164,9 @@ tell(int fd, CALayer *layer, unsigned depth)
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
 	moved.transform = t;
+	for (CALayer *copy in copies) {
+		copy.transform = t;
+	}
 	[CATransaction commit];
 }
 
@@ -190,6 +217,7 @@ tell(int fd, CALayer *layer, unsigned depth)
 		[self put];
 		[link invalidate];
 		link = nil;
+		copies = nil;
 		return;
 	}
 	if (change > 0.0008 || fabs(grow) > 0.0004) {   /* (a hundredth of a point) */
