@@ -1052,6 +1052,51 @@ start(void)
 	return true;
 }
 
+/* cam=6: every part of a start alone, each named before it is tried, 100 ms for an answer that comes late */
+static void
+apart(const char *what)
+{
+	hakios_barrier();
+	hakios_wait_ms(100, false);
+	hakios_say("camera: apart: %s ...\n", what);
+}
+
+static void
+all_apart(void)
+{
+	static const char *const names[BLOCKS] = { "TOP", "PMU", "CLOCKS", "SYSTEM", "WRITERS", "PHYS", "RECEIVER", "MMU0", "MMU1" };
+	const struct ctab_mode *m = &modes[mode_n];
+	bool ok;
+
+	apart("the power");
+	ok = part_power();
+	hakios_say("camera: apart: requests %x %x %x %x: %s\n", rd(block[CLOCKS] + 0x3058), rd(block[CLOCKS] + 0x3064),
+	    rd(block[CLOCKS] + 0x3078), rd(block[CLOCKS] + 0x307c), ok ? "power" : "NO POWER");
+	for (unsigned i = SYSTEM; ok && i < BLOCKS; i++) {
+		apart(names[i]);
+		hakios_say("camera: apart: %s: %x\n", names[i], rd(block[i] + 4));
+	}
+	apart("the sensor's supplies and clock");
+	ok = ok && sensor_power();
+	apart("the receiver's setting");
+	ok = ok && receiver_set(m);
+	apart("the frames' memory out of the caches");
+	hakios_cache_flush(memory, memory + MEMORY);
+	apart("the memory read");
+	hakios_say("camera: apart: memory %x\n", *(volatile uint32_t *)memory);
+	apart("the writer's setting");
+	ok = ok && writer_set(m);
+	apart("the sensor's start");
+	ok = ok && sensor_start();
+	hakios_wait_ms(500, false);
+	look();
+	hakios_say("camera: apart: %s: %u frames, writer %x, now %x, error %x\n", ok ? "all of it" : "NOT all", ended, rd(WRITER_EVENTS),
+	    rd(WRITER_NOW), rd(WRITER_ERROR));
+	apart("all down");
+	all_down();
+	apart("end");
+}
+
 static void
 camera_thread(__unused void *argument, __unused wait_result_t result)
 {
@@ -1074,6 +1119,10 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 	sensor_down();
 	hakios_say("camera: the front sensor %s\n", answers ? "answers" : "is NOT there: no camera");
 	if (!answers || level < 5) {
+		return;
+	}
+	if (level == 6) {
+		all_apart();
 		return;
 	}
 	if ((major = cdevsw_add(-1, &camera_cdevsw)) < 0 ||
