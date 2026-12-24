@@ -52,6 +52,13 @@ said(const char *format, ...)
 LCK_MTX_DECLARE(hakios_rsc_lock, 0);       /* (board/soc.c's, which this test does not take in: the RPMh slots' lock) */
 #define printf said
 #include "board/input.c"
+
+void hakios_slow_begins(void) { }
+uint64_t kvtophys(vm_offset_t va);
+uint64_t kvtophys(vm_offset_t va) { return va; }
+void ustacks_to_log(const char *name);
+void ustacks_to_log(const char *name) { (void)name; }
+void hakios_slow_ends(uint32_t turn, uint32_t slow_ms) { (void)turn; (void)slow_ms; }
 #undef printf
 #pragma GCC diagnostic pop
 

@@ -166,6 +166,10 @@ kern_return_t thread_terminate(thread_t thread);        /* (the calling thread's
 bool ml_get_interrupts_enabled(void);
 boolean_t ml_set_interrupts_enabled(boolean_t enable);  /* (a test's own) */
 bool PE_parse_boot_argn(const char *name, void *value, int size);
+/* (a boot argument read at the kernel's start: here it is what it is without one) */
+#ifndef TUNABLE
+#define TUNABLE(type, var, name, value) type var = value
+#endif
 bool PE_parse_boot_arg_str(const char *name, char *value, int size);
 
 /* sysctl */

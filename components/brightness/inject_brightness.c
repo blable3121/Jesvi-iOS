@@ -126,7 +126,7 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 		return;
 	}
 	if (trace && key_is(key, CFSTR("DisplayBrightness"))) {
-		char line[96];
+		char line[128];
 
 		snprintf(line, sizeof(line), "hakios-brightness: %s: to the kernel: %g\n", process, number);
 		say(line);

@@ -39,13 +39,13 @@ typedef uint32_t CFStringEncoding;
 typedef const void *CFTypeRef, *CFAllocatorRef;
 typedef enum { kCFNumberFloatType = 5, kCFNumberDoubleType = 6 } CFNumberType;
 
-enum { TYPE_BOOLEAN = 1, TYPE_NUMBER, TYPE_STRING };
+enum { TYPE_BOOLEAN = 1, TYPE_NUMBER, TYPE_STRING, TYPE_DICTIONARY };
 struct test_cf {
 	CFTypeID type;
 	double number;                  /* a boolean's value, a number's */
 	const char *string;
 };
-typedef const struct test_cf *CFStringRef, *CFBooleanRef, *CFNumberRef;
+typedef const struct test_cf *CFStringRef, *CFBooleanRef, *CFNumberRef, *CFDictionaryRef;
 
 #define kCFAllocatorDefault     NULL
 #define kCFStringEncodingUTF8   0x08000100
@@ -115,6 +115,37 @@ CFStringGetCString(CFStringRef string, char *out, CFIndex size, CFStringEncoding
 	}
 	strcpy(out, string->string);
 	return true;
+}
+
+/* a dictionary of one key: a level with the name it goes by */
+struct test_dictionary {
+	struct test_cf cf;
+	const struct test_cf *key, *value;
+};
+static const int kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks;
+
+static CFTypeID CFDictionaryGetTypeID(void) { return TYPE_DICTIONARY; }
+
+static CFDictionaryRef
+CFDictionaryCreate(CFAllocatorRef allocator, const void **keys, const void **values, CFIndex count, const void *of_keys, const void *of_values)
+{
+	static struct test_dictionary d;
+	static struct test_cf key, value;       /* (what CFRetain() would keep) */
+
+	(void)allocator; (void)of_keys; (void)of_values;
+	CHECK(count == 1, "a dictionary of %ld", count);
+	key = *(const struct test_cf *)keys[0];
+	value = *(const struct test_cf *)values[0];
+	d = (struct test_dictionary){ { TYPE_DICTIONARY, 0, NULL }, &key, &value };
+	return &d.cf;
+}
+
+static const void *
+CFDictionaryGetValue(CFDictionaryRef dictionary, const void *key)
+{
+	const struct test_dictionary *d = (const struct test_dictionary *)dictionary;
+
+	return CFEqual(d->key, key) ? d->value : NULL;
 }
 
 static struct test_cf *
@@ -448,13 +479,15 @@ scenario_copy(void)
 	*sysctl_value("hw.backlight.auto") = 0;
 	*sysctl_value("hw.backlight.level") = 420;
 	answer = (const struct test_cf *)method(the_client, sel, (id)(void *)CFSTR("DisplayBrightness"));
+	CHECK(answer != NULL && answer->type == TYPE_DICTIONARY, "the slider asks for a dictionary");
+	answer = CFDictionaryGetValue(answer, CFSTR("Brightness"));
 	CHECK(answer != NULL && answer->type == TYPE_NUMBER && fabs(answer->number - 0.42) < 1e-6, "by hand: %g",
 	    answer ? answer->number : -1);
-	CFRelease(answer);
 	*sysctl_value("hw.backlight.auto") = 1;
 	answer = (const struct test_cf *)method(the_client, sel, (id)(void *)CFSTR("DisplayBrightness"));
+	CHECK(answer != NULL && answer->type == TYPE_DICTIONARY, "the slider asks for a dictionary");
+	answer = CFDictionaryGetValue(answer, CFSTR("Brightness"));
 	CHECK(answer != NULL && fabs(answer->number - 0.3) < 1e-6, "automatic: the panel's now, %g", answer ? answer->number : -1);
-	CFRelease(answer);
 	answer = (const struct test_cf *)method(the_client, sel, (id)(void *)CFSTR("DisplayBrightnessAuto"));
 	CHECK(answer == kCFBooleanTrue, "the switch");
 	their_copies = 0;

@@ -38,7 +38,19 @@ typedef struct fake_task *task_t;
 struct fake_thread {
 	queue_chain_t task_threads;
 	int state;
+	void *continuation;
+	vm_offset_t kernel_stack;
+	struct { void *kstackptr; } machine;
 };
+struct arm_kernel_saved_state { uint64_t fp, lr; };
+static const vm_size_t kernel_stack_size = 16384;
+#define ptrauth_key_return_address      0
+#ifndef VM_KERNEL_UNSLIDE
+#define VM_KERNEL_UNSLIDE(address)      ((uint64_t)(address))
+#endif
+#ifndef ptrauth_strip
+#define ptrauth_strip(value, key)       (value)
+#endif
 #define TH_RUN                  0x04
 static struct fake_task the_task, kernel_task_itself;
 static struct fake_thread the_thread;
