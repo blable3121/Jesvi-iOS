@@ -965,6 +965,7 @@ hakios_prof_start(void)
  * below this kernel had it, or a handler. Late and never away: the signal did not arrive.
  */
 extern processor_t thread_bind(processor_t processor);
+extern void gic_v3_irq_say_own(void);
 void hakios_knock(int core);            /* (the sysctl: board/exynos_clock.c, for this file is Mach's and has no BSD headers) */
 static struct { int core; uint32_t stop, over, gaps, gap_most, ready; uint64_t answered; } knock;
 
@@ -991,6 +992,7 @@ knock_spin(__unused void *arg, __unused wait_result_t wr)
 		}
 		last = now;
 	}
+	gic_v3_irq_say_own();
 	(void)thread_bind(PROCESSOR_NULL);
 	os_atomic_store(&knock.over, 1, release);
 	thread_terminate(current_thread());
@@ -1020,7 +1022,7 @@ hakios_knock(int core)
 	for (int i = 0; i < 2000 && os_atomic_load(&knock.ready, acquire) == 0; i++) {
 		delay_for_interval(1, NSEC_PER_MSEC);
 	}
-	for (int i = 0; i < 5000 && knock.ready != 0; i++) {
+	for (int i = 0; i < 5000 && knock.ready != 0 && late < 10; i++) {
 		uint64_t before, ns;
 
 		delay_for_interval(1, NSEC_PER_MSEC);
@@ -1030,7 +1032,7 @@ hakios_knock(int core)
 		os_atomic_store(&knock.answered, 0, release);
 		before = mach_absolute_time();
 		(void)cpu_xcall(core, knock_answer, &knock.answered);
-		for (int us = 0; us < 50000 && os_atomic_load(&knock.answered, acquire) == 0; us += 2) {
+		for (int us = 0; us < 10000 && os_atomic_load(&knock.answered, acquire) == 0; us += 2) {
 			delay(2);
 		}
 		asked++;

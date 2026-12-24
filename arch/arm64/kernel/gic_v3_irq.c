@@ -495,6 +495,21 @@ gic_say_slow(uint64_t since, uint32_t intid)
 	}
 }
 
+/* This processor's own interrupts, as the controller has them (kern.hakios.knock: arch/arm64/kernel/prof.c) */
+void
+gic_v3_irq_say_own(void)
+{
+	const int cpu = cpu_number();
+	const vm_offset_t own = gic_own_base(cpu);
+
+	if (own != 0) {
+		hakios_tl("gic: core %d: enabled %08x, pending %08x, active %08x, first priorities %08x, group %08x; it is %02x, id %x; of %u\n",
+		    cpu, gic_read32(own + GICD_ISENABLER(0)), gic_read32(own + GICD_ICPENDR(0)), gic_read32(own + GICD_ICACTIVER(0)),
+		    gic_read32(own + GICD_IPRIORITYR(0)), gic_read32(own + GICD_IGROUPR(0)), gic_v2_target[cpu], gic_v2_phys_id[cpu],
+		    ml_get_cpu_count());
+	}
+}
+
 static void
 gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub, __unused int source)
 {
