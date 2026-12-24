@@ -3,8 +3,9 @@
  *
  * Apple's own pages want an account's session that is signed by Apple's FairPlay, which is not there on such a phone: they
  * stay empty. Over them comes one page: what the added sources offer (lists in the form AltStore and SideStore read), a
- * search, a page for each application, GET, OPEN. No source is there from the start and nothing is asked of anybody before
- * one was added. Apple's catalog is not shown: what is in it cannot be had without Apple's own signature and keys.
+ * search, a page for each application, GET, OPEN; and an IPA that is on the phone already (Files, Safari's downloads) is
+ * installed from there. The sources it begins with (FIRST_SOURCES) are the makers' own lists and one of open-source
+ * applications picked by hand (picks.json, made by tools/app-picks.py); the owner takes away and adds. Apple's catalog is not shown: what is in it cannot be had without Apple's own signature and keys.
  *
  * GET loads the IPA and has it installed by hakios-appd (components/installer/appd.m): "INSTALL PATH\n" over APPD_SOCKET,
  * answered by the lines "installing N %", "done: NAME", "failed: WHY". Said on /dev/console: "hakios-sources: ...".
@@ -13,6 +14,7 @@
  * by ios-hyper (components/store/storepages.m there); this is written anew, for sources alone.
  */
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <errno.h>
@@ -25,6 +27,16 @@
 #include "../installer/appd.h"
 
 #define SOURCES         @"HakiosSources"
+#define FIRST_SOURCES   @[ \
+	@"https://raw.githubusercontent.com/blable3121/Jesvi-iOS/ios27-c2s/components/store/picks.json", \
+	@"https://apps.altstore.io/", \
+	@"https://community-apps.sidestore.io/sidecommunity.json", \
+	@"https://alt.getutm.app", \
+	@"https://altstore.oatmealdome.me", \
+	@"https://provenance-emu.com/apps.json", \
+	@"https://alt.crystall1ne.dev", \
+	@"https://pokemmo.com/altstore/", \
+]
 #define LIST_MOST       (32 << 20)      /* bytes of a list: more is no list */
 #define CHANGED         @"HakiosSourcesChanged"
 
@@ -129,6 +141,7 @@ read_list(NSData *data, NSString *source, NSString **name)
 @property (strong) NSMutableDictionary<NSString *, NSString *> *names;             /* by source: its own, or what is wrong */
 @property (strong) NSMutableDictionary<NSString *, NSString *> *states;            /* by application: what its button says */
 @property (strong) NSURLSession *downloads;
+@property (copy) NSString *file;                /* the IPA of the owner's own that is being installed */
 @end
 
 @implementation HKStore
@@ -151,7 +164,7 @@ read_list(NSData *data, NSString *source, NSString **name)
 
 - (NSArray<NSString *> *)sources
 {
-	return [NSUserDefaults.standardUserDefaults stringArrayForKey:SOURCES] ?: @[];
+	return [NSUserDefaults.standardUserDefaults stringArrayForKey:SOURCES] ?: FIRST_SOURCES;
 }
 
 - (void)setSources:(NSArray<NSString *> *)sources
@@ -249,6 +262,29 @@ read_list(NSData *data, NSString *source, NSString **name)
 	if (error != nil) {
 		[self ended:task.taskDescription why:error.localizedDescription];
 	}
+}
+
+/* An IPA of the owner's own; the file is a copy that is ours. */
+- (void)installFile:(NSURL *)file
+{
+	NSString *name = file.lastPathComponent;
+	NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".ipa"]];
+
+	if (![NSFileManager.defaultManager moveItemAtPath:file.path toPath:path error:nil]) {
+		[self ended:name why:@"The file cannot be read"];
+		return;
+	}
+	self.file = name;
+	[self changed];
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSString *why = [self install:path];
+
+		[NSFileManager.defaultManager removeItemAtPath:path error:nil];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			self.file = nil;
+			[self ended:name why:why];
+		});
+	});
 }
 
 /* nil: it is installed */
@@ -637,7 +673,7 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 
 /* ---- the first page */
 
-@interface HKListPage : UITableViewController <UISearchResultsUpdating>
+@interface HKListPage : UITableViewController <UISearchResultsUpdating, UIDocumentPickerDelegate>
 @end
 @implementation HKListPage {
 	NSArray<NSString *> *_sources;          /* those that have something to show */
@@ -656,6 +692,8 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 	self.navigationItem.searchController = search;
 	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Sources" style:UIBarButtonItemStylePlain target:self
 	    action:@selector(sources)];
+	self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Install IPA" style:UIBarButtonItemStylePlain target:self
+	    action:@selector(pick)];
 	self.tableView.rowHeight = UITableViewAutomaticDimension;
 	self.tableView.estimatedRowHeight = 82;
 	[self.tableView registerClass:HKCell.class forCellReuseIdentifier:@"app"];
@@ -670,6 +708,23 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 	[self.navigationController pushViewController:[[HKSourcesPage alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
 }
 
+- (void)pick
+{
+	UTType *ipa = [UTType typeWithFilenameExtension:@"ipa"] ?: UTTypeData;
+	UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ ipa ] asCopy:YES];
+
+	picker.delegate = self;
+	[self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)files
+{
+	(void)picker;
+	if (files.firstObject != nil && HKStore.shared.file == nil) {
+		[HKStore.shared installFile:files.firstObject];
+	}
+}
+
 - (void)updateSearchResultsForSearchController:(UISearchController *)search
 {
 	(void)search;
@@ -680,11 +735,20 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 {
 	NSString *words = self.navigationItem.searchController.searchBar.text ?: @"";
 	NSMutableArray *sources = [NSMutableArray array], *shown = [NSMutableArray array];
+	NSMutableSet<NSString *> *seen = [NSMutableSet set];
 	NSUInteger all = 0;
 
 	for (NSString *source in HKStore.shared.sources) {
 		NSArray<HKApp *> *apps = HKStore.shared.apps[source] ?: @[];
 
+		/* (each once: the first source that has it) */
+		apps = [apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(HKApp *app, NSDictionary *bindings) {
+			const BOOL new = ![seen containsObject:app.identifier];
+
+			(void)bindings;
+			[seen addObject:app.identifier];
+			return new;
+		}]];
 		all += apps.count;
 		if (words.length > 0) {
 			apps = [apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(HKApp *app, NSDictionary *bindings) {
@@ -698,6 +762,8 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 		}
 	}
 	[self.refreshControl endRefreshing];
+	self.navigationItem.leftBarButtonItem.title = HKStore.shared.file != nil ? @"Installing…" : @"Install IPA";
+	self.navigationItem.leftBarButtonItem.enabled = HKStore.shared.file == nil;
 	if (![sources isEqual:_sources] || ![shown isEqual:_shown]) {  /* (not for each per cent of a download) */
 		_sources = sources;
 		_shown = shown;
