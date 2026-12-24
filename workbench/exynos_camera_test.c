@@ -537,7 +537,7 @@ main(int argc, char **argv)
 			CHECK(frame() == 0, "no frame");
 		}
 		CHECK(got->focus == 1023 && front_lens[0] == 0xff && front_lens[1] == 0x80 && front_lens[2] == 0, "the lens %x %x", front_lens[0], front_lens[1]);
-		c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = 2, .b = ~0u };
+		c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = 9, .b = ~0u };
 		CHECK(fake_dev_write("hakios-camera", &c, sizeof(c)) == EINVAL, "a sensor nobody has");
 	} else if (strcmp(what, "no_back") == 0) {
 		struct hakios_camera_command c = { .command = HAKIOS_CAMERA_SENSOR, .a = 1, .b = ~0u };

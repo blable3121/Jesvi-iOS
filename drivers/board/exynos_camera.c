@@ -1,6 +1,7 @@
 /*
  * The cameras of a Galaxy Note20 Ultra (Exynos 990) for Darwin: the front one, Samsung's S5K3J1 on four D-PHY lanes, and the
- * main one at the back, the S5KHM1 on three C-PHY trios; the chip's receiver behind each, its writer into memory, and
+ * main one at the back, the S5KHM1 on three C-PHY trios, with the wide one beside it, the S5K2L3 on three trios as well, and the
+ * zoom one, the S5K3M5 on four D-PHY lanes; the chip's receiver behind each, its writer into memory, and
  * /dev/hakios-camera (include/board/camera.h), which is served here as the SM7325 phones' driver (board/camera.c) serves it.
  *
  *   cam=1        looked at only: how the camera's supplies stand
@@ -26,6 +27,10 @@
  *   supplies   BUCK2, LDO7 1.8 V, gpm0-0 lets the 2.8 V in, LDO1 1.05 V, gpb0-6 the core's, LDO14 the lens's 3.3 V, LDO10 1.8 V
  *   receiver   0x17070000, its PHY 0x170d2300
  *   writer     0x170c3000, SPI 190, chosen in 0x1702041c
+ *
+ * The wide one (I2C 0x10 on two pins of its own, gpm14-0 and gpm15-0) and the zoom one (0x2d, on the front one's bus) are in
+ * cameras[] alike. Their lenses stay where they are: the wide one has no motor, and the zoom one's is on a bus not found yet.
+ * The zoom one sends the rows of its focus pixels besides its picture (channel 1), which nobody writes.
  *
  * All of the receiver's side is one part of the chip, which has power only while frames are wanted (board/exynos_cores.c).
  * The writer knows 32 places for frames and goes round them; they are four buffers here, in the memory the loader keeps
@@ -141,6 +146,7 @@ static struct camera {
 	uint16_t phy, writer, input;    /* of PHYS, WRITERS and SYSTEM (what comes to the writer: INPUT_IS there) */
 	uint8_t input_is, receiver, reset_bit;
 	bool three_wires;               /* C-PHY */
+	bool either;                    /* a PHY for trios too, told that it has lanes (else as the reset leaves it) */
 	uint32_t interrupt, gain_most, digital_unity, usual;    /* usual: its mode without cam_mode= */
 	struct supply supplies[12];
 
@@ -191,7 +197,7 @@ static struct camera {
 	.sensor_bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x00, 2), .sda = EXYNOS_PIN(PINS_PERIC0, 0x00, 3) },
 	.address = 0x2d, .no_lens = true, .begins = 0x0100, .reset = EXYNOS_PIN(PINS_CMGP, 0x400, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 0),
 	.clock = { 0x1018, 0x1814, 0x201c, 0x3004 }, .request = 0x3068,
-	.phy = 0x1b00, .writer = 0x4000, .input = 0x420, .input_is = 2, .receiver = RECEIVER2, .reset_bit = 1,
+	.phy = 0x1b00, .writer = 0x4000, .input = 0x420, .input_is = 2, .receiver = RECEIVER2, .reset_bit = 1, .either = true,
 	.interrupt = 32 + 191, .gain_most = 0x200, .digital_unity = 0x0100, .usual = 1,
 	.supplies = {
 		{ "BUCK2", 0x0d, 0xc0, 0x0e, 0x90, 0 }, { "the core's", 0, 0, 0, 0, EXYNOS_PIN(PINS_PERIC1, 0x0e0, 6) },
@@ -557,6 +563,10 @@ phy_set(uint32_t settle)
 		wr(lane - 0x100 + 0x10, rd(lane - 0x100 + 0x10) | 3u << 8);     /* (the skew of the one before it) */
 		wr(lane + 0x14, 0x8680);
 		wr(lane + 0x18, 0x4000);
+		if (cam->either && lane < clock + 0x400) {
+			wr(lane + 0x08, 0x8);
+			wr(lane + 0x24, 0x40);
+		}
 		wr(lane + 0x30, (rd(lane + 0x30) & ~0x1ffu) | settle);
 		wr(lane + 0x34, 3);
 		wr(lane + 0x40, rd(lane + 0x40) | 1);
@@ -1072,6 +1082,9 @@ camera_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	f.sensor = (uint32_t)(cam - cameras);
 	f.darwin_front = cameras[0].there ? 0 : HAKIOS_CAMERA_NONE;
 	f.darwin_back = cameras[1].there ? 1 : 0;               /* (the front one too, on a phone whose back one does not answer) */
+	for (unsigned i = 0; i < CAMERAS; i++) {
+		f.present |= (uint8_t)(cameras[i].there << i);
+	}
 	strlcpy(f.chip, cam->chip, sizeof(f.chip));
 	lck_mtx_unlock(&lock);
 
@@ -1418,7 +1431,12 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 		}
 		if (session()) {
 			failed = 0;
-		} else if (++failed == 3) {
+		} else if (++failed == 3 && cam - cameras > 1 && cameras[1].there) {
+			hakios_say("camera: no frames of the %s one, three times: the main one instead\n", cam->name);
+			cam->there = false;
+			change_to(&cameras[1], usual_of(&cameras[1]));
+			failed = 0;
+		} else if (failed == 3) {
 			hakios_say("camera: no frames, three times: off for the rest of the run\n");
 			broken = true;
 			wakeup(&newest);

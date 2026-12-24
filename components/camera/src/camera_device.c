@@ -501,11 +501,47 @@ static const struct camera {
 #endif
 };
 
-/* the kernel's sensor whose frames a camera shows: the board's; a phone with no front camera gives the back one's */
+/*
+ * The sensors beside the back camera's own, by how far the graph zooms (ZoomFactor, where 1.0 is the ultra-wide's picture and
+ * 2.0 the wide camera's, "1x"): a Galaxy Note20 Ultra's S5K2L3, whose picture takes in twice as much, below 1x, and its
+ * S5K3M5 behind the folded lens, 4.6 times as near, from 5x on. The kernel says which of them answer (the header's `present').
+ */
+static const struct other_sensor { const char *chip; uint8_t sensor; float from, to, base; } other_sensors[] = {
+	{ "S5K2L3", 2, 0, 1.97f, 1.0f },
+	{ "S5K3M5", 3, 9.9f, 1e9f, 9.2f },
+};
+
+/*
+ * the kernel's sensor whose frames a camera shows at the zoom asked: the board's (a phone with no front camera gives the back
+ * one's), or one of those above; and in BASE the zoom that its own whole picture is at. A sensor at work is left a little
+ * later than it is gone to: a pinch that trembles at the edge does not change it to and fro.
+ */
 static uint32_t
-sensor_of(const struct camera *camera, const struct hakios_camera_frame *head)
+sensor_of(const struct camera *camera, const struct hakios_camera_frame *head, float asked, double *base)
 {
-	return camera->front && head->darwin_front != HAKIOS_CAMERA_NONE ? head->darwin_front : head->darwin_back;
+	*base = camera->base_zoom > 0 ? camera->base_zoom : 1;
+	if (camera->front) {
+		return head->darwin_front != HAKIOS_CAMERA_NONE ? head->darwin_front : head->darwin_back;
+	}
+	for (unsigned i = 0; camera->base_zoom > 1 && asked > 0 && i < sizeof(other_sensors) / sizeof(other_sensors[0]); i++) {
+		const struct other_sensor *o = &other_sensors[i];
+		const float slack = head->sensor == o->sensor ? 1.04f : 1;
+
+		if ((head->present >> o->sensor & 1) != 0 && asked >= o->from / slack && asked < o->to * (o->to < 100 && slack > 1 ? 1.01f : 1)) {
+			*base = o->base;
+			return o->sensor;
+		}
+	}
+	return head->darwin_back;
+}
+
+/* the sensor's own zoom for what the graph asked: never less than the whole sensor (NaN: 1, not a NaN crop) */
+static float
+own_zoom(double asked, double base)
+{
+	const double zoom = asked / base;
+
+	return (float)(!(zoom >= 1) ? 1 : zoom > MAX_ZOOM ? MAX_ZOOM : zoom);
 }
 
 struct stream {
@@ -519,6 +555,7 @@ struct stream {
 	double          min_fps, max_fps;
 	float           zoom;           /* ZoomFactor: the picture is the middle 1/zoom of the sensor each way */
 	float           zoom_asked;     /* ...and the ZoomFactor itself, in the graph's units (cameras[].base_zoom) */
+	double          sensor_base;    /* the zoom_asked that is the whole picture of the sensor at work (sensor_of()) */
 	const struct camera *camera;
 	CFStringRef     port;
 	bool            af_now;         /* a focus asked for (AutoFocusNow and the like): a search at the next frame */
@@ -783,13 +820,8 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
 			CFNumberGetValue(value, kCFNumberDoubleType, &zoom);
 		}
-		/* (in the sensor's own terms: what the graph asked over the camera's base zoom, never less than the whole sensor;
-		 * NaN: 1, not a NaN crop) */
-		double base = s->camera->base_zoom > 0 ? s->camera->base_zoom : 1;
-
-		s->zoom_asked = (float)zoom;
-		zoom = zoom / base;
-		zoom = !(zoom >= 1) ? 1 : zoom > MAX_ZOOM ? MAX_ZOOM : zoom;
+		s->zoom_asked = (float)zoom;    /* (the worker goes to another sensor for it where there is one) */
+		zoom = own_zoom(zoom, s->sensor_base);
 		if (fabs(zoom - s->zoom) >= 0.25 || (zoom == 1) != (s->zoom == 1)) {
 			say("stream: zoom %.2fx asked, %.2fx of the sensor", s->zoom_asked, zoom);
 		}
@@ -1090,7 +1122,7 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	 */
 	/* (in the units it asked in: the sensor's zoom times the camera's base, or what it asked when that was less) */
 	{
-		double base = st_of != NULL && st_of->camera->base_zoom > 0 ? st_of->camera->base_zoom : 1, asked = st_of != NULL ? st_of->zoom_asked : 0;
+		double base = st_of != NULL ? st_of->sensor_base : 1, asked = st_of != NULL ? st_of->zoom_asked : 0;
 		double applied = isp->zoom * base;
 
 		md_put(m, MD_ZOOM, number_f(asked > 0 && asked < applied ? asked : applied));
@@ -1613,7 +1645,7 @@ worker(void *context)
 	uint8_t *buffer = NULL;
 	size_t bytes = 0;
 	uint32_t tuned_for = ~0u;
-	bool switched = false;
+	uint32_t asked_for = ~0u;       /* the sensor the kernel was last asked to go to, not there yet */
 	float lux = -1, cct = -1;
 	struct af af = { 0 };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
@@ -1656,12 +1688,15 @@ worker(void *context)
 				}
 				continue;
 			}
-			if (head.sensor != sensor_of(s->camera, &head)) {
-				/* another camera's frames (the kernel's last sensor): changed, and the next ones are this one's */
-				if (!switched) {
-					struct hakios_camera_command c = { .command = HAKIOS_CAMERA_SENSOR, .a = sensor_of(s->camera, &head), .b = ~0u };
+			double base = 1;
+			const uint32_t wanted = sensor_of(s->camera, &head, s->zoom_asked, &base);
 
-					switched = true;
+			if (head.sensor != wanted) {
+				/* another camera's frames (the kernel's last sensor): changed, and the next ones are this one's */
+				if (asked_for != wanted) {
+					struct hakios_camera_command c = { .command = HAKIOS_CAMERA_SENSOR, .a = wanted, .b = ~0u };
+
+					asked_for = wanted;
 					say("the kernel's frames are camera %u's: to %u, the %s", head.sensor, c.a, s->camera->name);
 					(void)write(device, &c, sizeof(c));
 				}
@@ -1683,7 +1718,11 @@ worker(void *context)
 				say("no memory for a frame of %zu bytes", bytes);
 				break;
 			}
-			say("frames of %ux%u from the kernel (the %s)", head.width, head.height, s->camera->name);
+			s->sensor_base = base;
+			s->zoom = own_zoom(s->zoom_asked, base);
+			asked_for = ~0u;
+			memset(&af, 0, sizeof(af));     /* (another sensor's lens) */
+			say("frames of %ux%u from the kernel (the %s, camera %u)", head.width, head.height, s->camera->name, head.sensor);
 			continue;
 		}
 		uint64_t r0 = mach_absolute_time();
@@ -1714,6 +1753,16 @@ worker(void *context)
 			continue;
 		}
 		failures = 0;
+		{
+			double base = 1;
+
+			/* (a zoom that another sensor is there for: back to the header, which asks for it) */
+			if (sensor_of(s->camera, f, s->zoom_asked, &base) != f->sensor) {
+				free(buffer);
+				buffer = NULL;
+				continue;
+			}
+		}
 
 		const uint8_t *raw = buffer + f->header_bytes;
 		struct hakios_camera_command c;
@@ -1734,7 +1783,7 @@ worker(void *context)
 		lux = lux < 0 ? lux_index(&isp, f) : lux * 0.9f + lux_index(&isp, f) * 0.1f;
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
 		isp_tune(&isp, lux, cct);
-		isp.zoom = s->zoom;
+		isp.zoom = s->zoom = own_zoom(s->zoom_asked, s->sensor_base);
 		isp.turned = f->upside_down;
 		if (isp_ae(&isp, f, &st, &c)) {
 			(void)write(device, &c, sizeof(c));
@@ -2110,6 +2159,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	s->torch = -1;
 	s->min_fps = 2;
 	s->zoom = 1;
+	s->sensor_base = camera->base_zoom > 0 ? camera->base_zoom : 1;
 	s->af_window[0] = s->af_window[1] = 0.3f;
 	s->af_window[2] = s->af_window[3] = 0.7f;
 	s->max_fps = 30;

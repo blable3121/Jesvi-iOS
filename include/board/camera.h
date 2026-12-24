@@ -44,7 +44,7 @@ struct hakios_camera_frame {
 	uint8_t         upside_down;    /* 1: its pictures are turned half round from the way Darwin has that camera's */
 	uint8_t         darwin_back;       /* which sensors are Darwin's back camera ... */
 	uint8_t         darwin_front;      /* ... and its front one (HAKIOS_CAMERA_NONE: the phone gives it none) */
-	uint8_t         unused;
+	uint8_t         present;        /* the sensors that answer, a bit each (HAKIOS_CAMERA_SENSOR takes these); 0: not said */
 	uint32_t        reserved;
 };
 
