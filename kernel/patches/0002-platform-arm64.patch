@@ -1479,7 +1479,7 @@ diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
  	return machine_info.memory_size;
  }
  
-+extern void loader_return(void);
++extern void loader_return_halt(boolean_t restart);
 +extern void hakios_adreno_stop(void);
 +
  __attribute__((noreturn))
@@ -1491,7 +1491,7 @@ diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
  	}
 +	/* No platform driver powers the machine off: hand control (and the log) back to the loader. */
 +	hakios_adreno_stop();
-+	loader_return();
++	loader_return_halt(reboot);
  	while (1) {
  		;
  	}

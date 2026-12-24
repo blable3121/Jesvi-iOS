@@ -62,6 +62,7 @@
 #include "src/drop.c"             /* files for the system that runs, from a computer (/dev/hakios-drop) */
 #include "src/download.c"         /* where a download over USB goes, and how much of it fits */
 #include "src/commands.c"         /* the commands taken over USB */
+#include "src/own_start.c"        /* the kernel that came with the loader, started by itself */
 #include "src/ramfb.c"            /* QEMU's display in the shape of the phone's screen */
 
 /*
@@ -99,7 +100,14 @@ efi_main(efi_handle image, efi_system_table *st)
 	IMAGE = image;
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
-	console_banner();
+	/* (a phone that starts by itself shows its logo and no text: known before the first word) */
+	screen_quiet = 1;
+	int have_payload = parse_payload(&pi, 0);
+
+	screen_quiet = have_payload && pi.own_start;
+	if (!screen_quiet) {
+		console_banner();
+	}
 	print("XNULOADER v3  |  UEFI recovery\n");
 	print("CurrentEL=%x MIDR=%x MMFR0=%x CNTFRQ=%d image=%x\n", READ_SYSREG(CurrentEL) >> 2, READ_SYSREG(MIDR_EL1),
 	    READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(CNTFRQ_EL0), (uint64_t)(uintptr_t)&__ImageBase);
@@ -125,6 +133,9 @@ efi_main(efi_handle image, efi_system_table *st)
 			print("display: unknown framebuffer; keeping the firmware mode\n");
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
+	if (have_payload && pi.own_start) {
+		boot_logo_row = show_boot_logo(pi.logo, pi.logo_size);
+	}
 	print("platform %s\n", PLAT->name);
 	if (PLAT->counter_hz != 0) {
 		counter_hz_given = PLAT->counter_hz;
@@ -146,13 +157,15 @@ efi_main(efi_handle image, efi_system_table *st)
 
 	print_firmware_times();
 
-	int have_payload = parse_payload(&pi, 0);
 	/* ABL/U-Boot may start the loader without an XNUP payload. That is a
 	 * recoverable packaging or transfer error, not a reason to cold-reset the
 	 * phone: bring up the same fastboot channel used by --usb payloads so the
 	 * host can send a payload and run it. */
 	if (!have_payload) {
 		print("no XNUP payload; entering USB recovery\n");
+	}
+	if (have_payload && pi.own_start) {
+		own_start();
 	}
 	if ((!have_payload || pi.usb_mode) && usb_start()) {
 		flush_log();

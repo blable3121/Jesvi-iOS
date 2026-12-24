@@ -263,6 +263,7 @@ fb_command(char *cmd)
 			if (to_ramdisk == 1) {
 				resident_rd_size = before;      /* (what was after it is being written over) */
 			}
+			payload_is_own = payload_is_own && to_ramdisk;
 			fb_reply_data(total);
 			while (got < total) {
 				uint64_t want = total - got > USB_CHUNK ? USB_CHUNK : total - got;
@@ -423,6 +424,10 @@ fb_command(char *cmd)
 			log_len = 0;
 			ufs_survey();
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem stay") && !busy) {
+			/* (own_start.c: the loader waits for commands until it is told otherwise, however long the host is silent) */
+			loader_stays = LOADER_STAYS;
+			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem memmap")) {
 			/* the firmware's memory map into the log (then "oem log" and fetch it) */
 			print_memory_map();
@@ -511,6 +516,7 @@ usb_poll_command(void)
 	fb_command(cmd);
 }
 
+/* For good; or, when the phone starts by itself (loader_stays), until the computer has been silent for long enough. */
 static void
 usb_command_loop(void)
 {
@@ -519,6 +525,9 @@ usb_command_loop(void)
 		char cmd[128];
 		int64_t n;
 
+		if (loader_stays == LOADER_STAYS_A_WHILE && seconds_since(host_last_cmd) > OWN_SILENCE_SECONDS) {
+			return;
+		}
 		if (!usb_connected) {
 			usb_wait(0xff); /* returns on the next cable state change */
 			continue;

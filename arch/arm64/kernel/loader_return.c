@@ -101,6 +101,7 @@ void loader_checkpoint(uint64_t n);
 char     loader_log[LOADER_LOG_SIZE] __attribute__((aligned(64)));
 uint32_t loader_log_len;
 static bool     loader_return_entered;
+static uint64_t loader_halt_reason;             /* loader_jump()'s, when the system ended by itself: 3 off, 4 again */
 
 /* One L1 table and one L2 table are enough to map a single 2 MB block. */
 static uint64_t loader_l1[512] __attribute__((aligned(4096)));
@@ -576,7 +577,8 @@ static_kvtophys(const void *va)
 }
 
 /*
- * Jump to the loader's return stub. reason: 0 = orderly end, 2 = checkpoint.
+ * Jump to the loader's return stub. reason: 0 = orderly end, 2 = checkpoint, 3 = the system was shut down (the phone is to
+ * go off), 4 = it was asked to start again.
  * Returns only if no loader is listening.
  */
 static void
@@ -802,7 +804,15 @@ loader_return(void)
 		}
 	}
 	hakios_usb_quiesce();          /* the rest of the log sent, this text with it; the USB controller stopped */
-	loader_jump(0, 0);
+	loader_jump(loader_halt_reason, 0);
+}
+
+/* The system has ended by itself: Shut Down (restart false), or a restart. */
+void
+loader_return_halt(boolean_t restart)
+{
+	loader_halt_reason = restart ? 4 : 3;
+	loader_return();
 }
 
 /* Bring-up aid: stop here if the loader asked for checkpoint n. */

@@ -4,6 +4,7 @@
  * the screen is left to the kernel (and to "oem screenshot").
  */
 static int screen_quiet;
+static int own_running;         /* the kernel that runs is the phone's own, started by itself (own_start.c) */
 
 enum {
 	EFI_TEXT_LIGHTGRAY = 7,

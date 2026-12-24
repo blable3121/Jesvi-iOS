@@ -19,6 +19,11 @@ static int download_to_ramdisk;     /* set by "oem ramdisk" for the one download
 static int download_ramdisk_append; /* ... "oem ramdisk append": after what is there (an image over 4 GB, in pieces) */
 static uint8_t *usb_rx_buf, *usb_tx_buf;
 static int usb_connected;
+static int payload_is_own = 1;          /* nothing has been sent in the place of the payload the loader came with */
+/* own_start.c: until when the loader waits for commands: LOADER_STAYS, for good; _A_WHILE, until the computer is silent */
+enum { LOADER_STAYS = 1, LOADER_STAYS_A_WHILE };
+static int loader_stays;
+#define OWN_SILENCE_SECONDS     120
 static usb_device_descriptor_set usb_set;       /* what usb_start() told the controller, for another start (usb_lend.c) */
 
 static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
@@ -128,6 +133,11 @@ usb_wait(uint8_t endpoint)
 		}
 		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint) {
 			return data.transfer.status == UsbDeviceTransferStatusCompleteOK ? (int64_t)data.transfer.bytes_completed : -1;
+		}
+		if (running_live == NULL && loader_stays == LOADER_STAYS) {
+			host_last_cmd = READ_SYSREG(CNTVCT_EL0);        /* (asked to stay by hand: the watchdog is fed for as long) */
+		} else if (running_live == NULL && loader_stays != 0 && seconds_since(host_last_cmd) > OWN_SILENCE_SECONDS) {
+			return -1;
 		}
 		if (READ_SYSREG(CNTVCT_EL0) - last_pet > freq) {
 			last_pet = READ_SYSREG(CNTVCT_EL0);

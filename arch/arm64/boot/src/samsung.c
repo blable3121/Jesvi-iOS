@@ -6,6 +6,7 @@
  * wrong, they hold for every way the phone restarts, the watchdog's included: whatever happens under the loader or the
  * kernel, it comes back in its recovery system, where a computer reaches it.
  */
+#define PMU_PS_HOLD             0x030c          /* bit 8: the power chip is told to stay on */
 #define PMU_RST_STAT            0x0404
 #define PMU_INFORM2             0x0808u
 #define PMU_INFORM3             0x080cu
@@ -72,6 +73,39 @@ restart(int into)
 	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
 	for (;;) {
 	}
+}
+
+/*
+ * Off, as Samsung's own power-off does it: the power chip is not told to stay on any more -- once the power key is let go,
+ * which would start the phone again. With a charger in, the power chip starts it by itself: then this is a restart. Comes
+ * back only on a machine that does not know how, or that stays on.
+ */
+#define EXYNOS990_PMU           0x15860000u
+#ifndef EXYNOS990_ALIVE_PINS
+#define EXYNOS990_ALIVE_PINS    0x15850000u     /* gpa0-3 volume up, gpa0-4 volume down, gpa2-4 power: low while pressed */
+#endif
+#define ALIVE_GPA0_LEVELS       0x04
+#define ALIVE_GPA2_LEVELS       0x44
+
+static int
+exynos_key_held(uint32_t levels, unsigned pin)
+{
+	return PLAT != NULL && PLAT->exynos_pmu == EXYNOS990_PMU && (exynos_rd(EXYNOS990_ALIVE_PINS + levels) >> pin & 1) == 0;
+}
+
+static void
+power_off(void)
+{
+	if (PLAT == NULL || PLAT->exynos_pmu == 0) {
+		return;
+	}
+	for (int i = 0; i < 100 && exynos_key_held(ALIVE_GPA2_LEVELS, 4); i++) {
+		BS->stall(100000);
+	}
+	exynos_wr(PLAT->exynos_pmu + PMU_INFORM2, exynos_rd(PLAT->exynos_pmu + PMU_INFORM2) & ~(0xffu << 16));
+	exynos_wr(PLAT->exynos_pmu + PMU_INFORM3, 0);
+	exynos_wr(PLAT->exynos_pmu + PMU_PS_HOLD, exynos_rd(PLAT->exynos_pmu + PMU_PS_HOLD) & ~(1u << 8));
+	BS->stall(3000000);
 }
 
 /*

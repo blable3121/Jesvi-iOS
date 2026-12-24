@@ -46,6 +46,7 @@ static int cores_left_on;
  * until the window server's first frame. The row under it where the kernel's progress bar goes (boot-arg
  * hakios_bar_y); 0 when nothing was shown (no logo, a verbose boot, no screen, or a picture that does not fit).
  */
+static uint32_t boot_logo_row;          /* what the last call gave, while the logo is on the screen */
 static uint32_t
 show_boot_logo(const uint8_t *logo, uint32_t size)
 {
@@ -305,9 +306,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		for (const char *c = pi.cmdline; *c; c++) {
 			verbose |= starts_with(c, "-v") && (c[2] == ' ' || c[2] == 0) && (c == pi.cmdline || c[-1] == ' ');
 		}
-		if (!verbose) {
-			bar_y = show_boot_logo(pi.logo, pi.logo_size);
+		if (!verbose && boot_logo_row == 0) {
+			boot_logo_row = show_boot_logo(pi.logo, pi.logo_size);
 		}
+		bar_y = own_running || verbose ? 0 : boot_logo_row;     /* (a phone that starts by itself shows its logo alone) */
 		ba->video.v_baseAddr = SCREEN.base;
 		ba->video.v_display = verbose ? 0 : 1;
 		ba->video.v_rowBytes = SCREEN.stride;
@@ -787,7 +789,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("the kernel will run on core %x (this is core %x)\n", kernel_mpidr, this_mpidr);
 	}
 	print("jumping to %x\n", entry_va + slide);
-	flush_log();
+	if (!own_running) {
+		flush_log();            /* (a start by itself leaves the last run's log where it is, for whoever asks why it ended) */
+	}
+	boot_logo_row = 0;              /* (the screen is the kernel's) */
 	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet or exynos_wdt, see loader_return.c in XNU). */
 	wdt_set_ms(60000);
 

@@ -65,7 +65,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 {
 	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
 	int64_t status;
-	int arrived = 0, watching_only = 0;
+	int arrived = 0, watching_only = 0, well = 0;
 
 	running_live = live;
 	running_slide = slide;
@@ -104,7 +104,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	block_area.watch.beats = 0;
 	watch_stage(WATCH_PASS, 0);
 	print("core %x: the firmware answers %d to the request to start it\n", mpidr, (uint64_t)status);
-	if (PLAT->log_other_cpu) {
+	if (PLAT->log_other_cpu && !own_running) {
 		flush_log();
 	}
 	while (status == 0) {
@@ -118,7 +118,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		 */
 		if (!watching_only && seconds_since(started) >= noted + 2) {
 			noted = seconds_since(started);
-			if (PLAT->log_other_cpu) {
+			if (PLAT->log_other_cpu && !own_running) {
 				if (!arrived) {
 					print("%d s: the core has not arrived\n", noted);
 				} else {
@@ -136,6 +136,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			daif = READ_SYSREG(DAIF);
 			__asm__ volatile ("msr daifset, #0xf");
 			group1 = interrupts_signalled(PLAT, 0);
+		}
+		if (own_running && !well && seconds_since(started) >= OWN_WELL_SECONDS && PLAT->exynos_pmu != 0) {
+			well = 1;               /* (from here on a restart of any kind starts the phone's own system again) */
+			exynos_start_into(INFORM3_BOOT);
 		}
 		/* both are written by a core with its caches off: look at memory, not at our copy */
 		flush_dcache((uint64_t)(uintptr_t)&other_cpu_done, (uint64_t)(uintptr_t)&other_cpu_done + 8);

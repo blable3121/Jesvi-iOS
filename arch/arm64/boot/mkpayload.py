@@ -15,6 +15,8 @@ ap.add_argument('-o', '--output', required=True)
 ap.add_argument('--cmdline', default='')
 ap.add_argument('--physbase', default='', help='hex: force XNU physical base (testing)')
 ap.add_argument('--usb', action='store_true', help='make the loader stay resident and take commands over USB')
+ap.add_argument('--own-start', action='store_true',
+                help='the kernel in this payload is started by itself, with nothing on the screen but the boot logo (own_start.c)')
 ap.add_argument('--rdres', default='', help='hex size of a root image already placed at the resident address (QEMU)')
 ap.add_argument('--checkpoint', default='', help='kernel checkpoint to stop at; 999 = loader self test')
 ap.add_argument('items', nargs='*')
@@ -34,6 +36,8 @@ if args.physbase:
     add('physbase', args.physbase.lower().replace('0x', '').encode() + b'\0')
 if args.rdres:
     add('rdres', args.rdres.lower().replace('0x', '').encode() + b'\0')
+if args.own_start:
+    add('own-start', b'1\0')
 if args.usb:
     add('usb', b'1\0')
 if args.checkpoint:

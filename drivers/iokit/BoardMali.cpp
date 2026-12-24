@@ -27,6 +27,7 @@
 #include "../../bsd/sys/board/mali.h"
 
 extern "C" void flush_dcache64(addr64_t address, unsigned count, int phys);
+extern "C" void hakios_say(const char *format, ...);
 
 #define BUFFER_MAX              (2ull << 30)
 #define BUFFERS_MOST            65536u

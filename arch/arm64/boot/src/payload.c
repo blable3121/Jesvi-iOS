@@ -19,6 +19,7 @@ struct payload_info {
 	const uint8_t *logo;            /* the boot logo (HakiOS OpenCore's Kernel > BootLogo): "HKLOGO2", width, height, pixels */
 	uint32_t logo_size;
 	int usb_mode;
+	int own_start;                  /* this payload's kernel is started by itself (own_start.c) */
 };
 
 /*
@@ -232,6 +233,8 @@ parse_payload(struct payload_info *pi, int verbose)
 		} else if (str_eq(name, "bootlogo")) {
 			pi->logo = p + sizeof(*e);               /* shown instead of the log while the kernel starts (run.c) */
 			pi->logo_size = e->size;
+		} else if (str_eq(name, "own-start")) {
+			pi->own_start = 1;
 		} else if (str_eq(name, "usb")) {
 			pi->usb_mode = 1;                         /* stay in the loader and take commands over USB */
 		}

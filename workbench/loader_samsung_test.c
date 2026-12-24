@@ -27,7 +27,11 @@ print(const char *format, ...)
 static void registers_live(void);
 #define EXYNOS_BARRIER() registers_live()
 #include "src/platform.h"
+static uint32_t alive_pins[0x80 / 4];
+#define EXYNOS990_ALIVE_PINS    ((uint64_t)(uintptr_t)alive_pins)
 #include "src/samsung.c"
+#define OWN_START_TEST
+#include "src/own_start.c"
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -139,6 +143,34 @@ where_a_restart_goes(void)
 	CHECK(reset_by_uefi && !restarted, "UEFI's, with no machine known");
 }
 
+/* off: the power chip let go of, and nothing said of a restart, which S-Boot would take for one */
+static void
+switched_off(void)
+{
+	machine();
+	pmu[PMU_PS_HOLD / 4] = 0x5300;
+	power_off();
+	CHECK(pmu[PMU_PS_HOLD / 4] == 0x5200, "%#x", pmu[PMU_PS_HOLD / 4]);
+	CHECK(pmu[PMU_INFORM2 / 4] == 0x12005678 && pmu[PMU_INFORM3 / 4] == 0 && !restarted, "%#x, %#x", pmu[PMU_INFORM2 / 4],
+	    pmu[PMU_INFORM3 / 4]);
+	phone.exynos_pmu = 0;                   /* another machine: nothing is touched */
+	pmu[PMU_PS_HOLD / 4] = 0x5300;
+	power_off();
+	CHECK(pmu[PMU_PS_HOLD / 4] == 0x5300, "left alone");
+}
+
+/* what follows the phone's own system: a kernel that does not work is not started over and over */
+static void
+after_its_own_system(void)
+{
+	CHECK(own_start_next(1, 3, 5, 0) == OWN_OFF && own_start_next(1, 3, 5000, 0) == OWN_OFF, "shut down");
+	CHECK(own_start_next(1, 4, 5, 0) == OWN_AGAIN, "asked to start again");
+	CHECK(own_start_next(1, 0, 59, 0) == OWN_RECOVERY && own_start_next(1, 1, 0, 0) == OWN_RECOVERY, "ended at once");
+	CHECK(own_start_next(1, 0, 60, 0) == OWN_AGAIN, "ended after it had worked");
+	CHECK(own_start_next(0, 3, 500, 0) == OWN_RECOVERY, "never started, whatever an earlier one had left as its reason");
+	CHECK(own_start_next(1, 3, 500, 1) == OWN_STAY && own_start_next(0, 0, 0, 1) == OWN_STAY, "somebody is there");
+}
+
 /* the cores the run before switched off: the PMU lets go of all eight, and keeps what else it watches for */
 static void
 cores_taken_back(void)
@@ -201,7 +233,8 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "where_a_restart_goes", where_a_restart_goes }, { "cores_taken_back", cores_taken_back }, { "the_watchdog", the_watchdog },
+		{ "where_a_restart_goes", where_a_restart_goes }, { "switched_off", switched_off },
+		{ "after_its_own_system", after_its_own_system }, { "cores_taken_back", cores_taken_back }, { "the_watchdog", the_watchdog },
 		{ "one_that_does_not_run", one_that_does_not_run },
 	};
 
