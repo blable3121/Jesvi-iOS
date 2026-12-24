@@ -683,6 +683,31 @@ static void flushSurfaces(NSMutableSet *surfaces,bool finish=false) {
   gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);
  }
 }
+// With the probe on: the last small textures over other memory, and whether their bytes change under them.
+static struct {id owner;const uint8_t *bytes;NSUInteger row,height;uint64_t sum;void *texture;} gTexWatch[96];
+static std::mutex gTexWatchLock;
+static uint64_t texWatchSum(const uint8_t *bytes,NSUInteger length) {uint64_t sum=1469598103934665603ull;for(NSUInteger i=0;i<length;i++)sum=(sum^bytes[i])*1099511628211ull;return sum;}
+static void texWatchShow(const uint8_t *bytes,NSUInteger row,NSUInteger height) {
+ for(NSUInteger y=0;y<height;y+=2) {
+  char line[65];const NSUInteger px=row/64?row/64:1;   // (a sign for each 64th of a row)
+  for(NSUInteger x=0;x<64;x++)line[x]=bytes[y*row+x*px+(px>=4?3:px-1)]>100?'#':'.';
+  line[64]=0;texProbeCall("  %s",line);
+ }
+}
+static void texWatch(id owner,const uint8_t *bytes,NSUInteger row,NSUInteger height,void *texture) {
+ static unsigned next;std::lock_guard<std::mutex> hold(gTexWatchLock);auto &w=gTexWatch[next++%96];
+ w.owner=owner;w.bytes=bytes;w.row=row;w.height=height;w.texture=texture;w.sum=texWatchSum(bytes,row*(height-1));texWatchShow(bytes,row,height);
+}
+static void texWatchLook(void) {
+ static uint64_t last;std::lock_guard<std::mutex> hold(gTexWatchLock);const uint64_t now=nowUs();
+ if(now-last<200000)return;
+ last=now;
+ for(auto &w:gTexWatch) {
+  if(!w.owner)continue;
+  const uint64_t sum=texWatchSum(w.bytes,w.row*(w.height-1));
+  if(sum!=w.sum){w.sum=sum;texProbeCall("CHANGED %p row %lu",w.texture,(unsigned long)w.row);texWatchShow(w.bytes,w.row,w.height);}
+ }
+}
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_on_buffer(buffer.handle,&descriptor,offset,row,surface);
@@ -703,11 +728,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
  NmbTexture *handle=nmb_texture_new_linear(self.handle,&descriptor,offset,row,image);
  if(texProbeOn()) {
   texProbeCall("linear texture %lux%lu f%lu levels %lu at %lx row %lu image %lu -> %p",(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.mipmapLevelCount,(unsigned long)offset,(unsigned long)row,(unsigned long)image,handle);
-  const uint8_t *b=(const uint8_t *)self.contents;
-  for(NSUInteger y=0;b && d.width<=64 && d.height<=64 && y<d.height && d.width>=40;y++) {
-   char line[100];NSUInteger x=0;const NSUInteger px=row/64?row/64:1;   // (a sign for each 64th of a row)
-   for(;x<64;x++)line[x]=b[offset+y*row+x*px+(px>=4?3:px-1)]>100?'#':'.';line[x]=0;texProbeCall("  %s",line);
-  }
+  if(d.width<=64 && d.height<=64 && d.width>=40)texWatch(self,(const uint8_t *)self.contents+offset,row,d.height,handle);
  }
  if(!handle){NBLOG_TEXTURE(@"native-metal: linear texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
@@ -1930,7 +1951,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  if(queue)dispatch_async(queue,run);else run();
 }
 - (void)commit {
- if(texProbeOn())texProbeCall("commit %p",self);
+ if(texProbeOn()){texProbeCall("commit %p",self);texWatchLook();}
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
  if(_turned.count && !self.encodeFailure)sweetEncodeTurns(self);
  self.committed=YES;
