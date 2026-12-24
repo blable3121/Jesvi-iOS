@@ -494,6 +494,8 @@ echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.
 echo "/hakios/lib/libhakios-bluetool.dylib BlueTool" >> $T/etc/inject.conf
 # SpringBoard: the Dynamic Island, round the camera's punch hole (boot-arg island=0: none; src: components/island/inject_island.c)
 echo "/hakios/lib/libhakios-island.dylib SpringBoard" >> $T/etc/inject.conf
+# the lock screen's wallpaper moved as the phone is turned (components/wallpaper/tilt.m)
+echo "/hakios/lib/libhakios-tilt.dylib SpringBoard" >> $T/etc/inject.conf
 # Install IPA in the Home Screen's edit menu (components/installer/sb_installer.m)
 echo "/hakios/lib/libhakios-installer.dylib SpringBoard" >> $T/etc/inject.conf
 # the phone's name kept, and Siri without its wait for fairplayd (components/name, components/siri)
@@ -537,7 +539,7 @@ echo "/hakios/lib/libhakios-videodec.dylib mediaplaybackd videocodecd mediaparse
 echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
 # Camera.app: its preview's picture given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
-# Compass.app: attitude and gravity mixed in the application, for want of a sensor processor (darwin/userland/motion_caps.c)
+# Compass.app: motion and heading from the kernel's samples, for want of a sensor processor (components/sensors/motion.m)
 echo "/hakios/lib/libhakios-motion.dylib Compass" >> $T/etc/inject.conf
 # locationd: its Mescal signer refused before it asks fairplayd, which never answers here and would hold one of
 # locationd's silos, and every client behind it, for good (src: components/location/inject_locationd.c)

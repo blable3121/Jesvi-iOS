@@ -89,6 +89,7 @@ HakiOS), as they are there:
   (inside `kernel/patches/0007-vfs.patch`), APSL-2.0;
 - `components/storage/storage_sizes.c`, and the BlastDoor services known by their long names
   (`kernel/overlay/bsd/kern/{kern_minimac.c,sandbox_blastdoor.h}`), likewise;
+- `components/sensors/motion.m` (changed: this kernel's samples, no barometer), likewise;
 - `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
 
 ## Excluded from this repository

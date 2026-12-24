@@ -81,13 +81,53 @@ hakios_motion_latest(struct hakios_motion *m)
 	lck_mtx_unlock(&motion_lock);
 }
 
+/*
+ * A program that reads the sensors itself (kern.hakios.motion_live, motion_turn: components/sensors) wants them while it
+ * reads: each reading keeps its sensors on for LEASE_MS more. Nothing is to be taken back when it stops or dies.
+ */
+#define LEASE_MS                1500
+static uint64_t lease_end[HAKIOS_MOTION_SENSORS];
+static void (*changed)(void);
+
+static uint32_t
+leased(void)
+{
+	const uint64_t now = mach_absolute_time();
+	uint32_t bits = 0;
+
+	for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS; s++) {
+		if (__atomic_load_n(&lease_end[s], __ATOMIC_RELAXED) > now) {
+			bits |= 1u << s;
+		}
+	}
+	return bits;
+}
+
+static void
+lease(uint32_t sensors)
+{
+	const uint32_t before = leased();
+	void (*tell)(void) = __atomic_load_n(&changed, __ATOMIC_ACQUIRE);
+	uint64_t length;
+
+	nanoseconds_to_absolutetime(LEASE_MS * 1000000ull, &length);
+	for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS; s++) {
+		if (sensors >> s & 1) {
+			__atomic_store_n(&lease_end[s], mach_absolute_time() + length, __ATOMIC_RELAXED);
+		}
+	}
+	if ((sensors & ~before) != 0 && tell != NULL) {
+		tell();
+	}
+}
+
 uint32_t
 hakios_motion_wanted(void)
 {
-	return __atomic_load_n(&wanted, __ATOMIC_RELAXED);
-}
+	const uint32_t read = leased();
 
-static void (*changed)(void);
+	return __atomic_load_n(&wanted, __ATOMIC_RELAXED) | read | HAKIOS_MOTION_FAST(read);
+}
 
 void
 hakios_motion_tell(void (*function)(void))
@@ -100,7 +140,10 @@ sysctl_motion SYSCTL_HANDLER_ARGS
 {
 	struct hakios_motion m;
 
-#pragma unused(oidp, arg1, arg2)
+#pragma unused(oidp, arg1)
+	if (arg2 != 0 && req->oldptr != USER_ADDR_NULL) {
+		lease((uint32_t)arg2);
+	}
 	hakios_motion_latest(&m);
 	return SYSCTL_OUT(req, &m, sizeof(m));
 }
@@ -109,7 +152,7 @@ sysctl_motion SYSCTL_HANDLER_ARGS
 static int
 sysctl_sensors_wanted SYSCTL_HANDLER_ARGS
 {
-	int value = (int)hakios_motion_wanted(), error;
+	int value = (int)__atomic_load_n(&wanted, __ATOMIC_RELAXED), error;
 	void (*tell)(void);
 
 #pragma unused(oidp, arg1, arg2)
@@ -163,3 +206,8 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, sensors_wanted, CTLTYPE_INT | CTLFLAG_RW | C
     sysctl_sensors_wanted, "I", "the sensors that are to stream, a bit each (sys/board/motion.h)");
 SYSCTL_PROC(_kern_hakios, OID_AUTO, motion, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0,
     sysctl_motion, "S,hakios_motion", "the motion sensors' latest samples (struct hakios_motion, sys/board/motion.h)");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, motion_live, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL,
+    1 << HAKIOS_MOTION_ACCEL | 1 << HAKIOS_MOTION_GYRO | 1 << HAKIOS_MOTION_MAG, sysctl_motion, "S,hakios_motion",
+    "the same, the accelerometer, the gyroscope and the magnetometer kept on by the reading");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, motion_turn, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL,
+    1 << HAKIOS_MOTION_GYRO, sysctl_motion, "S,hakios_motion", "the same, the gyroscope kept on by the reading");

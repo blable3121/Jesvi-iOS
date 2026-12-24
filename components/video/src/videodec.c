@@ -13,6 +13,8 @@
  * Pictures: 8-bit 4:2:0 -> NV12 ('420v'/'420f'), 10-bit -> 'x420'/'xf20' (bi-planar, 10 bits in the high bits).
  * Log: "hakios: video: ..." on /dev/console.
  */
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -664,6 +666,39 @@ ffmpeg_log(void *avcl, int level, const char *format, va_list ap)
 }
 
 /*
+ * AV1 pictures (AVIF: YouTube's thumbnails) stayed grey: Apple's own software decoder, AV1SW, refuses a buffer that has room
+ * left of or above the picture, and CMPhoto gives it one for each tile but the first of a larger picture. The tile is
+ * written from the buffer's base address on, which that room does not move, so the refusal is taken out: one word of this
+ * process' copy of the shared cache, compared with its neighbours first (iOS 27.2, 24B119).
+ */
+#define AV1_REFUSAL     0x2c51791c0UL   /* ldr x8, [left]; ldr x9, [top]; orr x8, x8, x9; cbz x8, go on */
+
+extern const void *_dyld_get_shared_cache_range(size_t *length);
+
+static void
+av1_takes_tiles(void)
+{
+	static const uint32_t known[4] = { 0xf94037e8, 0xf9402fe9, 0xaa090108, 0xb4000428 };
+	size_t length = 0;
+	const uintptr_t slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - 0x180000000UL;
+	uint32_t *const at = (uint32_t *)(AV1_REFUSAL + slide);
+	const vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
+
+	if (length < AV1_REFUSAL - 0x180000000UL + sizeof(known) || memcmp(at, known, sizeof(known)) != 0) {
+		say("AV1SW is another one: left as it is");
+		return;
+	}
+	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+		say("AV1SW's code cannot be written");
+		return;
+	}
+	at[2] = 0xd2800008;             /* mov x8, #0 */
+	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+	sys_icache_invalidate(&at[2], sizeof(at[2]));
+	say("AV1 pictures in tiles are taken");
+}
+
+/*
  * (2026-12-08) The Opus hiding for Safari's web processes (12-01, all69/70: an AudioComponentFindNext interposer + an
  * +[AVURLAsset isPlayableExtendedMIMEType:] hook, opt-in by /private/var/tmp/opus-hide) is gone: Safari's silent video was
  * the realtime clamp (kernel thread_policy.c, 12-04), not Opus. Old code: videodec.c.before-opusclean-1208.
@@ -680,6 +715,7 @@ start(void)
 		return;
 	}
 	av_log_set_callback(ffmpeg_log);
+	av1_takes_tiles();
 	/* (first: VideoToolbox asks for the paravirtual host once, and registering a decoder can be what makes it ask) */
 	vtpv_start();
 	OSStatus h264 = VTRegisterVideoDecoder(kCMVideoCodecType_H264, create);
