@@ -3,11 +3,15 @@
 camera_tab.h: "RWCTAB02"), out of the sensor's header in a Galaxy's kernel source (drivers/media/platform/exynos/camera/
 sensor/module_framework/cis/is-cis-*-set*.h: Samsung's, GPL; neither it nor what this makes of it is in the repository).
 
-usage: samsungsensor.py HEADER.h OUT.tab ID WIDTHxHEIGHT:TABLE:MIPI[:SETTLE] ...
+usage: samsungsensor.py [OPTIONS] HEADER.h OUT.tab ID[/MASK] WIDTHxHEIGHT:TABLE:MIPI[:SETTLE] ...
 
-  ID       what the sensor's first register reads as
+  ID       what the sensor's first register reads as (0/0: whatever it does)
   a mode   its size, the name of its table (sensor_3j1_setfile_A_ left out, as in 1824x1368_30fps), the table of its link's
            speed (mipi_BINNING_903_mhz), and the receiver's settle time (9)
+  --init=NAME,NAME ...   the tables a sensor gets first (Global), one after the other
+  --put=REGISTER=VALUE   a register written after those
+  --last=HEADER.h:NAME   a table written after each mode's
+  --cphy                 it sends on three trios, not on four lanes
 
 A table there is triplets: register, value, bytes. I2C_MODE_BURST_ADDR in a register's place starts a burst at the register in
 the value, I2C_MODE_BURST_DATA is a word of it, I2C_MODE_DELAY waits the value's microseconds.
@@ -18,6 +22,11 @@ import sys
 
 KINDS = ('I2C_MODE_BURST_ADDR', 'I2C_MODE_BURST_DATA', 'I2C_MODE_DELAY')
 BURST_AT, BURST_WORD, DELAY = 0xf0000001, 0xf0000002, 0xf0000003
+
+
+def text_of(header):
+    source = open(header, encoding='latin1').read()
+    return re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', source, flags=re.S))
 
 
 def number(text):
@@ -62,18 +71,28 @@ def timing(source, name):
 
 
 def main():
-    if len(sys.argv) < 5:
+    options = dict((a[2:].split('=', 1) + [''])[:2] for a in sys.argv[1:] if a.startswith('--'))
+    arguments = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if len(arguments) < 4 or set(options) - {'init', 'put', 'last', 'cphy'}:
         sys.exit(__doc__)
-    source = open(sys.argv[1], encoding='latin1').read()
-    source = re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', source, flags=re.S))
-    tables, modes = [('init', table(source, 'Global'))], []
-    for n, given in enumerate(sys.argv[4:]):
+    source = text_of(arguments[0])
+    first, last, cphy = [], [], 'cphy' in options
+    for name in options.get('init', 'Global').split(','):
+        first += table(source, name)
+    if 'put' in options:
+        first.append([int(v, 0) for v in options['put'].split('=')] + [2, 0, 0])
+    if 'last' in options:
+        header, name = options['last'].rsplit(':', 1)
+        last = table(text_of(header), name)
+    tables, modes = [('init', first)], []
+    for n, given in enumerate(arguments[3:]):
         size, name, link, settle = (given.split(':') + ['9'])[:4]
         width, height = (int(v) for v in size.split('x'))
         clock, line, frame = timing(source, name)
-        modes.append((width, height, 0, 0, 4, 0, int(settle), clock, line, frame, clock * 1000 // (line * frame), 0x2b))
-        tables += [('res%d' % n, table(source, name)), ('link%d' % n, table(source, link))]
-    out = bytearray(b'RWCTAB02') + struct.pack('<8I', 0x20, 2, 2, 0, int(sys.argv[3], 0), 0xffff, 0, len(modes))
+        modes.append((width, height, 0, 0, 3 if cphy else 4, int(cphy), int(settle), clock, line, frame, clock * 1000 // (line * frame), 0x2b))
+        tables += [('res%d' % n, table(source, name)), ('link%d' % n, table(source, link) + last)]
+    known = [int(v, 0) for v in (arguments[2] + '/0xffff').split('/')[:2]]
+    out = bytearray(b'RWCTAB02') + struct.pack('<8I', 0x20, 2, 2, 0, known[0], known[1], 0, len(modes))
     for mode in modes:
         out += struct.pack('<12I', *mode)
     for name in ('pwrup', 'pwrdn'):
@@ -86,7 +105,7 @@ def main():
         print('%-6s %4d entries' % (name, len(entries)))
     for mode in modes:
         print('%dx%d: %d lines of %d ns, %.2f frames a second' % (mode[0], mode[1], mode[9], mode[8] * 10**9 // mode[7], mode[10] / 1000))
-    open(sys.argv[2], 'wb').write(out)
+    open(arguments[1], 'wb').write(out)
 
 
 main()

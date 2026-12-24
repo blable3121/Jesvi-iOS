@@ -1578,8 +1578,12 @@ load_tuning(struct isp *isp, const struct hakios_camera_frame *f)
 		say("the %s's colour tuning from %s: %u colour matrices' lights, %u lens shadings'", f->chip, path,
 		    isp->tuning->ccm.lights, isp->tuning->lsc.lights);
 	} else {
-		say("no colour tuning for the %s (%s): no colour matrix, no lens shading", chip, path);
-		isp_set_ccm(isp, (const float[9]){ 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+		/*
+		 * A phone sensor's usual matrix, each row 1 in all: a filter lets much of the other two colours through, and with none
+		 * taken out again skin is green. (Its numbers: the iOS 16 port of the Galaxy S20, whose front sensor was tried with it.)
+		 */
+		say("no colour tuning for the %s (%s): a phone sensor's usual colour matrix, no lens shading", chip, path);
+		isp_set_ccm(isp, (const float[9]){ 1.72f, -0.56f, -0.16f, -0.28f, 1.58f, -0.30f, 0.02f, -0.66f, 1.64f });
 		isp->lsc.on = false;
 	}
 }
