@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- MediaToolbox gives the window server this many "wireless" (AirPlay) displays; there is nobody to serve them here -->
+	<!-- the virtual displays MediaToolbox gives the window server: a screen recording takes its picture from one of them -->
 	<key>wirelessdisplay_max_count</key>
-	<integer>0</integer>
+	<integer>2</integer>
 </dict>
 </plist>

@@ -139,6 +139,23 @@ ${DYN/xnu-clang/xnu-clang++} -std=c++17 -fvisibility=hidden -dynamiclib -install
 # (components/location/inject_locationd_gnss.c; linked two-level to CoreGPS for the one Swift function it replaces)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-locationd.dylib -framework CoreFoundation -o "$O/libhakios-locationd.dylib" \
 	"$RN/../components/location/inject_locationd_gnss.c" "$RN/../components/location/tbd/CoreGPS.tbd"
+# H.264 and HEVC for VideoToolbox, which has decoders for Apple's hardware alone: FFmpeg's (components/video/src/videodec.c,
+# vtparavirt.c), and an H.264 encoder, openh264, for the camera's videos and screen recordings. The two are made once, by
+# external/{ffmpeg,openh264}/build.sh; without them the library is left out.
+FFP=${FFMPEG_PREFIX:-${EXT:-$XNUDEPS/external}/ffmpeg/prefix}
+OHP=${OPENH264_PREFIX:-${EXT:-$XNUDEPS/external}/openh264/prefix}
+if [ -f "$FFP/lib/libavcodec.a" ] && [ -f "$OHP/lib/libopenh264.a" ]; then
+	$DYN -O2 -DHAKIOS_IOS27 -dynamiclib -install_name /hakios/lib/libhakios-videodec.dylib -I"$FFP/include" -I"$OHP/include" \
+		-framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework AudioToolbox -lobjc \
+		-Wl,-U,_VTRegisterVideoDecoder -Wl,-U,_VTVideoDecoderGetClassID -Wl,-U,_VTDecoderSessionGetPixelBufferPool \
+		-Wl,-U,_VTDecoderSessionSetPixelBufferAttributes -Wl,-U,_VTDecoderSessionEmitDecodedFrame \
+		-Wl,-U,_CMDerivedObjectCreate -Wl,-U,_CMBaseObjectGetDerivedStorage -framework IOSurface \
+		-o "$O/libhakios-videodec.dylib" "$RN/../components/video/src/videodec.c" "$RN/../components/video/src/vtparavirt.c" \
+		"$FFP/lib/libavcodec.a" "$FFP/lib/libavutil.a" "$OHP/lib/libopenh264.a" -lc++ -lm
+else
+	echo "inj26.sh: no FFmpeg or openh264 (external/ffmpeg/build.sh, external/openh264/build.sh): no video library" >&2
+	rm -f "$O/libhakios-videodec.dylib"
+fi
 for f in "$O"/*.dylib "$O/HakiosAudio"; do
 	pac_strip "$f"
 	"$LDID" -S "$f"

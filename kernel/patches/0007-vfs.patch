@@ -481,7 +481,24 @@ diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
 diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
 --- a/bsd/vfs/vfs_subr.c
 +++ b/bsd/vfs/vfs_subr.c
-@@ -11432,6 +11432,11 @@ vfs_getextflags(mount_t mp)
+@@ -4290,6 +4290,16 @@ unmount_callback(mount_t mp, void *arg)
+ 	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM))) { //MNTK_BACKS_ROOT
+ 		printf("unmount(%d) %s skipped\n", uip->u_only_non_system, mntname);
+ 		mount_iterdrop(mp);     // VFS_ITERATE_CB_DROPREF
++	} else if (!uip->u_only_non_system
++	    && (((mp->mnt_flag & MNT_ROOTFS) && (mp->mnt_flag & MNT_RDONLY)) ||
++	    strncmp(mp->mnt_vfsstat.f_fstypename, "devfs", MFSNAMELEN) == 0)) {
++		/*
++		 * The last pass of a halt or restart leaves devfs and a read-only root mounted: neither has anything to write,
++		 * and devfs's forced unmount waits for good on a device a driver of ours still holds open (ios-hyper's finding:
++		 * Shut Down stopped after "unmount(0) /dev", the screen black, the phone not off).
++		 */
++		printf("unmount(%d) %s left mounted (nothing to write)\n", uip->u_only_non_system, mntname);
++		mount_iterdrop(mp);     // VFS_ITERATE_CB_DROPREF
+ 	} else {
+ 		printf("unmount(%d) %s\n", uip->u_only_non_system, mntname);
+ 
+@@ -11432,6 +11442,11 @@ vfs_getextflags(mount_t mp)
  	return flags_ext;
  }
  
@@ -493,7 +510,7 @@ diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
  char *
  vfs_getfstypenameref_locked(mount_t mp, size_t *lenp)
  {
-@@ -11441,6 +11446,10 @@ vfs_getfstypenameref_locked(mount_t mp, size_t *lenp)
+@@ -11441,6 +11456,10 @@ vfs_getfstypenameref_locked(mount_t mp, size_t *lenp)
  		name = mp->fstypename_override;
  	} else {
  		name = mp->mnt_vfsstat.f_fstypename;

@@ -71,7 +71,7 @@ extern void loader_log_line(const char *line);     /* osfmk/arm64/loader_return.
 #define PSCI_AFFINITY_OFF       1
 
 #define PSCI_SMP_START_SECONDS  5       /* how long a started core is waited for */
-#define PSCI_SMP_STOP_SECONDS   3       /* ... and the cores that were told to stop */
+#define PSCI_SMP_STOP_SECONDS   5       /* ... and the cores that were told to stop */
 
 extern void loader_return(void);
 extern void loader_log_putc(char c);
@@ -444,6 +444,7 @@ psci_smp_stop_rest(void)
 
 		if (cpu != me && cdp != NULL && (cpu == psci_smp_boot_cpu() || (psci_smp_started & (1u << cpu)))) {
 			gic_v3_irq_signal_stop(cdp->cpu_phys_id);
+			gic_v3_irq_signal(cdp->cpu_phys_id);
 		}
 	}
 	/* for those that wait with their interrupts off (wait_while_mp_kdp_trap(), after a panic) */
@@ -460,7 +461,7 @@ void
 psci_smp_stop_others(void)
 {
 	int me, max_cpu;
-	uint64_t now, deadline;
+	uint64_t now, deadline, next, again;
 
 	if (psci_smp_started == 0) {
 		return;                 /* there is only this one */
@@ -486,8 +487,15 @@ psci_smp_stop_others(void)
 		now = mach_absolute_time();
 		nanoseconds_to_absolutetime(PSCI_SMP_STOP_SECONDS * NSEC_PER_SEC, &deadline);
 		deadline += now;
+		nanoseconds_to_absolutetime(50 * NSEC_PER_MSEC, &again);
+		next = now + again;
 		while (!os_atomic_load(&psci_smp_stopping, acquire) && now < deadline) {
 			now = mach_absolute_time();
+			if (now >= next) {
+				/* (the ordinary signal: any interrupt will do) */
+				gic_v3_irq_signal(cpu_datap(psci_smp_boot_cpu())->cpu_phys_id);
+				next = now + again;
+			}
 		}
 		if (!os_atomic_load(&psci_smp_stopping, acquire)) {
 			/*
@@ -527,6 +535,18 @@ psci_smp_stop_others(void)
 			psci_smp_note(" did not stop: it is left running\n", cpu);
 		}
 	}
+}
+
+/*
+ * Is anything of the kind going on? Looked at with every interrupt a processor takes (gic_v3_irq.c), its timer's as well:
+ * on the Exynos 990 the signal sent for it was never seen to arrive -- each time another processor than the boot processor
+ * ended the system, that one "did not answer" and neither did the rest, while all of them went on working.
+ */
+bool
+psci_smp_ending(void)
+{
+	return os_atomic_load(&psci_smp_stopping, relaxed) || (os_atomic_load(&psci_smp_boot_wanted, relaxed) &&
+	    cpu_number() == psci_smp_boot_cpu());
 }
 
 /*

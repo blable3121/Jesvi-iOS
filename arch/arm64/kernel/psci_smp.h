@@ -50,6 +50,7 @@ extern uint64_t         psci_sleep_wake_at;
 /* osfmk/arm64/gic_v3_irq.c */
 extern void             gic_v3_irq_signal(uint32_t phys_id);
 extern void             gic_v3_irq_signal_stop(uint32_t phys_id);
+extern bool             psci_smp_ending(void);
 extern void             gic_v3_irq_quiesce(void);
 extern void             gic_v3_irq_cpu_shutdown(void);
 

@@ -473,6 +473,9 @@ try:
 except (OSError, KeyError, ValueError, plistlib.InvalidFileException) as e:
     raise SystemExit(f'root26-darwin.sh: the system version is not in {sys.argv[2]}: {e}')
 flags = {'MobileTimerFlags': {'core_data': {'Enabled': major >= 27}}}
+# ReplayKit/recordingHEVC off: a screen recording is then written as H.264, which there is an encoder for (components/video)
+if major >= 27:
+    flags['ReplayKit'] = {'recordingHEVC': {'Enabled': False}}
 for domain, features in flags.items():
     with open(f'{sys.argv[1]}/{domain}.plist', 'wb') as f:
         plistlib.dump(features, f)
@@ -527,6 +530,9 @@ echo "/hakios/lib/libhakios-pictures.dylib Journal JournalWidgets JournalWidgets
 # cameracaptured, iOS 27's camera daemon: the flashlight's server given the kernel's flashlight (src:
 # components/camera/src/inject_capture.c). It does nothing where the kernel has none (boot-arg torch=3).
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
+# where videos are decoded, and where they are made (the camera's daemon, screen recording's): H.264 and HEVC in software
+# (src: components/video/src/videodec.c, vtparavirt.c)
+echo "/hakios/lib/libhakios-videodec.dylib mediaplaybackd videocodecd mediaparserd com.apple.WebKit.GPU Photos assetsd photoanalysisd mediaanalysisd replayd cameracaptured" >> $T/etc/inject.conf
 # Camera.app: its preview's picture given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
 # Compass.app: attitude and gravity mixed in the application, for want of a sensor processor (darwin/userland/motion_caps.c)

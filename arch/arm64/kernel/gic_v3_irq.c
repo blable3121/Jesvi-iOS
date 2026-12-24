@@ -496,6 +496,12 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		}
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
+#if defined(GENERIC_PSCI_SMP)
+		if (__improbable(psci_smp_ending())) {
+			psci_smp_stop_here();   /* (whatever this interrupt was) */
+		}
+#endif
+
 		if (intid == GIC_INTID_VTIMER) {
 			/* same sequence as the FIQ path in sleh_fiq() */
 			getCpuDatap()->cpu_decrementer = -1; /* Large */

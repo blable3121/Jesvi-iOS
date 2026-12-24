@@ -82,6 +82,11 @@ HakiOS), as they are there:
   its NOTICE gives them (HakiOS', APSL-2.0);
 - `components/location/inject_locationd.c` (HakiOS', with ios-hyper's additions), `components/name/`,
   `components/siri/inject_assistantd.c`, `components/installer/{sb_installer.m,zipread.h}` (changed), `drivers/board/colour_core.h`, `workbench/colour_test.c`, likewise;
+- `components/video/src/`, `external/` (changed), likewise: the guest side's messages after UniXNU's QcomIris
+  (BSD-2-Clause-Patent). Its build fetches FFmpeg (LGPL-2.1-or-later, the H.264 and HEVC decoders alone) and Cisco's
+  openh264 (BSD-2-Clause), which are not in this repository;
+- the AppleARMBacklight service in `drivers/iokit/MiniIOMobileFramebuffer.cpp`, and what a shutdown leaves mounted
+  (inside `kernel/patches/0007-vfs.patch`), APSL-2.0;
 - `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
 
 ## Excluded from this repository
