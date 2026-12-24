@@ -67,6 +67,7 @@ class HakiosMaliUserClient : public IOUserClient
 	IOBufferMemoryDescriptor *      fShown;         /* struct hakios_mali_shown, the driver's to write */
 	IOMemoryMap *                   fShownMap;
 	IOLock *                        fLock;          /* the buffers */
+	const char * volatile           fAt;            /* what the call that has fLock is at, for one that waits long for it */
 	struct mali_buffer *            fBuffers;       /* handle n is fBuffers[n - 1] */
 	uint32_t                        fRoom, fFree, fGone;
 	uint32_t                        fCalls;         /* under way (gMaliLock) */
@@ -555,7 +556,17 @@ HakiosMaliUserClient::giveBack(uint32_t handle)
 {
 	IOReturn ret = kIOReturnBadArgument;
 
-	IOLockLock(fLock);
+	/* (nobody is in a hurry here: what holds the lock for seconds is said) */
+	for (unsigned ms = 0; !IOLockTryLock(fLock); ms++) {
+		if (ms == 3000) {
+			const char * at = fAt;
+
+			hakios_say("HakiosMali: pid %d: its lock is not free for 3 s: %s; given %llu, over %llu\n", proc_selfpid(), at != NULL ? at : "?",
+			    (unsigned long long) hakios_mali_given(fSpace), (unsigned long long) hakios_mali_done(fSpace));
+		}
+		IOSleep(1);
+	}
+	fAt = "giving back a buffer";
 	if (handle != 0 && handle <= fRoom && fBuffers[handle - 1].memory != NULL && !fBuffers[handle - 1].given_back) {
 		struct mali_buffer * b = &fBuffers[handle - 1];
 
@@ -656,7 +667,9 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 		if (handle == 0 || handle > fRoom || fBuffers[handle - 1].surface == NULL || fBuffers[handle - 1].given_back) {
 			ret = kIOReturnBadArgument;
 		} else {
+			fAt = "looking who else draws into a picture";
 			await(fBuffers[handle - 1].surface->drawn, others, clients, &waits);
+			fAt = "making a picture ready";
 			ready(&fBuffers[handle - 1]);
 			MiniIOSurface * s = fBuffers[handle - 1].surface;
 
@@ -666,6 +679,7 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 			}
 		}
 	}
+	fAt = "giving the pass";
 	if (ret == kIOReturnSuccess) {
 		ask->number = hakios_mali_submit(fSpace, &ask->pass, others, waits, over, shows, ask->what);
 		ret = ask->number != 0 ? kIOReturnSuccess : kIOReturnNotReady;
@@ -679,6 +693,7 @@ HakiosMaliUserClient::give(struct hakios_mali_give * ask)
 			fBuffers[(handles[i] & ~HAKIOS_MALI_DRAWN) - 1].surface->drawn = ticket;
 		}
 	}
+	fAt = "taking back buffers after a pass";
 	reap();
 	IOLockUnlock(fLock);
 	if (handles != few) {

@@ -1177,17 +1177,92 @@ sleep_until_kicked(uint32_t ms)
 	}
 }
 
+/*
+ * Passes wait and no slot has anything to do: they are looked at once more, should a look have been missed; and when that
+ * starts nothing for STILL_MS, what each program waits for is said, once a standstill. (gpu_lock; true: to be said)
+ */
+#define STILL_MS                1000
+static uint64_t still_since;                    /* since when nothing was begun though something waits, us; 0: it moves */
+static bool still_said;
+static unsigned looked_again;                   /* how often the second look began something */
+
+static bool
+look_for_standstill(void)
+{
+	bool say = false;
+
+	if (slots[FRAGMENT].runs.space != NULL || slots[VERTEX].runs.space != NULL) {
+		still_since = 0;
+		still_said = false;
+		return false;
+	}
+	fill();
+	if (slots[FRAGMENT].runs.space != NULL || slots[VERTEX].runs.space != NULL) {
+		looked_again += still_since != 0;       /* (the first look may be the first there was) */
+		still_since = 0;
+		still_said = false;
+	} else if (still_since == 0) {
+		still_since = now_us();
+	} else if (!still_said && now_us() - still_since >= STILL_MS * 1000ull) {
+		say = still_said = true;
+	}
+	return say;
+}
+
+static void
+say_standstill(void)
+{
+	hakios_say("mali: A STANDSTILL: passes wait and nothing runs (looks that helped so far: %u)\n", looked_again);
+	for (unsigned i = 0; i < PROGRAMS; i++) {
+		boolean_t was = hold();
+		struct mali_space *s = programs[i];
+		struct pass p = { 0 };
+		char name[20] = "", others[2][20] = { "", "" };
+		uint64_t given = 0, done = 0, at[SLOTS] = { 0 }, other_done[2] = { 0 };
+		uint32_t panel = 0;
+		int here = -1, pid = 0;
+		bool waits = s != NULL && s->done != s->given;
+
+		if (waits) {
+			p = *pass_of(s, s->done + 1);
+			strlcpy(name, s->name, sizeof(name));
+			given = s->given;
+			done = s->done;
+			at[0] = s->at[0];
+			at[1] = s->at[1];
+			here = s->here;
+			pid = s->pid;
+			panel = p.shown_over != NULL ? *p.shown_over : 0;
+			for (unsigned k = 0; k < MIN(2, HAKIOS_MALI_OTHERS); k++) {
+				if (p.others[k].space != NULL) {
+					strlcpy(others[k], p.others[k].space->name, sizeof(others[k]));
+					other_done[k] = p.others[k].space->done;
+				}
+			}
+		}
+		let_go(was);
+		if (waits) {
+			hakios_say("mali: standstill: %s (%d), space %d: given %llu, done %llu, next pixels %llu vertices %llu; the first: left %#x, after %llu %llu, "
+			    "panel %u of %u, %s %llu of %llu, %s %llu of %llu\n", name, pid, here, (unsigned long long)given, (unsigned long long)done,
+			    (unsigned long long)at[0], (unsigned long long)at[1], p.left, (unsigned long long)p.after[0], (unsigned long long)p.after[1],
+			    panel, p.shown_over != NULL ? p.shows : 0, others[0], (unsigned long long)other_done[0], (unsigned long long)p.others[0].pass,
+			    others[1], (unsigned long long)other_done[1], (unsigned long long)p.others[1].pass);
+		}
+	}
+}
+
 static void
 mali_loop(void)
 {
 	for (;;) {
-		bool busy, turn_on, turn_off, trouble;
+		bool busy, turn_on, turn_off, trouble, still = false;
 		boolean_t was = hold();
 
 		kicked = false;
 		busy = !idle();
 		if (on && busy && !stuck) {
 			look_for_hangs();
+			still = look_for_standstill();
 		}
 		trouble = on && stuck;
 		turn_on = !on && !lost && busy;
@@ -1195,6 +1270,9 @@ mali_loop(void)
 		resting = !busy;
 		let_go(was);
 		say_notes();
+		if (still) {
+			say_standstill();
+		}
 		if (trouble) {
 			start_again();
 		} else if (turn_on) {
@@ -1599,6 +1677,9 @@ hakios_mali_space_end(struct mali_space *s)
 		pass_of(s, n)->left &= in_slots;
 	}
 	count_done(s);
+	if (on) {
+		fill();                 /* (whoever waited for one that is not begun any more: no interrupt comes for it) */
+	}
 	let_go(was);
 	while (hakios_mali_wait(s, last, 1000000) == HAKIOS_MALI_LATE) {
 	}
@@ -1626,6 +1707,9 @@ hakios_mali_space_free(struct mali_space *s)
 	}
 	if (s->here >= 0) {
 		space_take_away((unsigned)s->here);
+	}
+	if (on) {
+		fill();
 	}
 	let_go(was);
 
@@ -1856,7 +1940,11 @@ hakios_mali_submit(struct mali_space *s, const struct hakios_mali_pass *pass, co
 		if (!full || refused) {
 			return refused ? 0 : n;
 		}
-		(void)hakios_mali_wait(s, room, 1000000);
+		if (hakios_mali_wait(s, room, 1000000) == HAKIOS_MALI_LATE) {
+			was = hold();
+			kick();                 /* (a second without one of 64 over: the thread looks what the matter is) */
+			let_go(was);
+		}
 	}
 }
 

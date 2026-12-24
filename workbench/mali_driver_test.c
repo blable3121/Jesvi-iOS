@@ -1288,6 +1288,51 @@ program_ends(void)
 	CHECK(hakios_mali_wait(b.space, 1, 2000000) == HAKIOS_MALI_DONE, "the others go on");
 }
 
+/* a program waits for a pass that is not begun any more, its own program having ended: it goes on */
+static void
+waits_for_one_that_ends(void)
+{
+	struct program a, b;
+	struct hakios_mali_pass one = { 0 };
+	struct hakios_mali_other never = { 0 };
+
+	bring("mali=1 mali_idle_ms=0");
+	program(&a, "a", false);
+	program(&b, "b", true);
+	/* (a's only pass waits for the panel, so nothing of it is in a slot and no interrupt will come) */
+	one.chain[0] = ends(&a, 0);
+	left_panel = 0;
+	CHECK(hakios_mali_submit(a.space, &one, NULL, 0, &left_panel, 1, 0) == 1, "taken");
+	never = (struct hakios_mali_other){ a.space, 1 };
+	one.chain[0] = 0;
+	one.chain[1] = writes(&b, 1, 5);
+	CHECK(hakios_mali_submit(b.space, &one, &never, 1, NULL, 0, 0) == 1, "taken");
+	hakios_mali_space_end(a.space);
+	CHECK(hakios_mali_wait(b.space, 1, 20000) == HAKIOS_MALI_DONE && value_of(&b, 1) == 5, "it goes on at once");
+	hakios_mali_space_free(a.space);
+}
+
+/* a pass waits for one that never comes: what stands in the way is said, once, and it goes on when that is over */
+static void
+standstill(void)
+{
+	struct program a, b;
+	struct hakios_mali_pass one = { 0 };
+	struct hakios_mali_other never;
+
+	bring("mali=1 mali_idle_ms=0");
+	program(&a, "a", false);
+	program(&b, "b", true);
+	never = (struct hakios_mali_other){ a.space, 1 };
+	one.chain[1] = writes(&b, 1, 5);
+	CHECK(hakios_mali_submit(b.space, &one, &never, 1, NULL, 0, 0) == 1, "taken");
+	SOON(logged("A STANDSTILL"), "said");
+	SOON(logged("standstill: b "), "whose it is: %s", log_text);
+	CHECK(hakios_mali_wait(b.space, 1, 0) == HAKIOS_MALI_LATE, "not begun");
+	pass(&a, writes(&a, 1, 1), 0, 0, 0);
+	CHECK(hakios_mali_wait(b.space, 1, 2000000) == HAKIOS_MALI_DONE, "it goes on");
+}
+
 static void
 run_ends(void)
 {
@@ -1387,7 +1432,8 @@ static const struct { const char *name; void (*run)(void); } scenarios[] = {
 	{ "two_ends", two_ends }, { "job_fails", job_fails }, { "bus_fault", bus_fault }, { "page_fault", page_fault },
 	{ "job_hangs", job_hangs }, { "stop_not_heeded", stop_not_heeded }, { "chip_gone", chip_gone },
 	{ "many_programs", many_programs }, { "turns", turns }, { "makes_way", makes_way }, { "power_goes_and_comes", power_goes_and_comes },
-	{ "memory", memory }, { "remapped", remapped }, { "full", full }, { "program_ends", program_ends }, { "run_ends", run_ends },
+	{ "memory", memory }, { "remapped", remapped }, { "full", full }, { "program_ends", program_ends }, { "waits_for_one_that_ends", waits_for_one_that_ends }, { "standstill", standstill },
+	{ "run_ends", run_ends },
 	{ "no_answer", no_answer }, { "stress", stress }, { "sees_the_caches", sees_the_caches }, { "says_it_sees", says_it_sees },
 	{ "hangs_on_the_caches", hangs_on_the_caches }, { "caches_left_alone", caches_left_alone },
 };
