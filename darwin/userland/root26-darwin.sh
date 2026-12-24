@@ -507,6 +507,9 @@ echo "/hakios/lib/libhakios-wifid.dylib wifid" >> $T/etc/inject.conf
 # the programs that show icons, and the one that draws them: what was drawn at the last start is used again (src:
 # components/icons/inject_icons.m)
 echo "/hakios/lib/libhakios-icons.dylib SpringBoard iconservicesagent Preferences chronod" >> $T/etc/inject.conf
+# the passcode, for want of a Secure Enclave: a lock of the screen, not of the files (src: components/passcode/passcode.m;
+# boot-arg nopin=1 takes it away)
+echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 # the applications with pictures for a wide-color display alone, which this display is not told to be (src:
 # components/pictures/inject_pictures.m). Without it Journal, for one, stops where it asks for one of them.
 echo "/hakios/lib/libhakios-pictures.dylib Journal JournalWidgets JournalWidgetsSecure Reminders Fitness FindMy Photos MobileSMS Music AppStore FaceTime Podcasts Preview Tips Preferences bug_probe" >> $T/etc/inject.conf

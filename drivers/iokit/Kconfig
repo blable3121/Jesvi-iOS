@@ -30,7 +30,8 @@ config IOKIT_BLUETOOTH
 config IOKIT_KEYSTORE
 	def_bool y
 	help
-	  AppleKeyStore for a device without a passcode (MiniAppleKeyStore.cpp).
+	  AppleKeyStore for a device without a passcode (MiniAppleKeyStore.cpp), and the AppleCredentialManager
+	  that LocalAuthentication asks (MiniAppleCredentialManager.cpp): no passcode set.
 
 config IOKIT_MEDIA
 	def_bool QCOM_UFS

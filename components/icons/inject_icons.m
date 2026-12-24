@@ -7,6 +7,9 @@
  * each start, while the home screen waited for the same cores. An icon made of the same thing is the same icon: it is taken
  * for good (ICONS_STALE=1 in the environment, by the boot-arg exec_env: Apple's answer is left).
  *
+ * And iconservicesagent begins by throwing the whole store away if there is an access control list on its folder. The one that
+ * containermanagerd gives the group container is handed down to it here, at every start: it is taken off before that look.
+ *
  * What became of the looks into the store is said once they come to rest; and in SpringBoard, when each name under an icon was
  * drawn and how long it took.
  */
@@ -14,6 +17,7 @@
 #import <mach/mach_time.h>
 #import <objc/message.h>
 #import <stdatomic.h>
+#import <sys/acl.h>
 
 #define SAY_WHO         "icons"
 #import "../objc_replace.h"
@@ -124,6 +128,29 @@ new_label(id self, SEL cmd, id parameters)
 	return image;
 }
 
+/* The store's folders without the access control list handed down to them; before the program itself begins. */
+static void
+store_keep(void)
+{
+	NSString *caches = @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache";
+	NSArray<NSString *> *stores = [NSFileManager.defaultManager contentsOfDirectoryAtPath:caches error:NULL];
+
+	for (NSString *name in [stores ?: @[] arrayByAddingObject:@""]) {      /* (the caches' own last: what is made in it later) */
+		NSString *path = [caches stringByAppendingPathComponent:name];
+		acl_t list = acl_get_file(path.fileSystemRepresentation, ACL_TYPE_EXTENDED), none;
+
+		if (list == NULL) {
+			continue;
+		}
+		none = acl_init(0);
+		if (acl_set_file(path.fileSystemRepresentation, ACL_TYPE_EXTENDED, none) != 0) {
+			say("the access control list of \"%s\" stays (%s): the store will be thrown away", name.UTF8String, strerror(errno));
+		}
+		acl_free(none);
+		acl_free(list);
+	}
+}
+
 /* How many pictures the store has at the start: none, and they did not last. */
 static void
 store_seen(void)
@@ -163,6 +190,7 @@ start(void)
 		(void)replace(class, names, 1);
 	}
 	if (strcmp(getprogname(), "iconservicesagent") == 0) {
+		store_keep();
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 			store_seen();
 		});

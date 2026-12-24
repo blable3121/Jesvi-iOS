@@ -31,6 +31,10 @@ a comment beside it in the code. This page is the map.
 - Interrupts through a GICv3 (`pe_fiq.c`), a performance-counter unit with no counters (`kpc.c`).
 - Memory: bootstrap tables for up to 8 GB, DMA memory outside the kernel's window mapped non-cacheable,
   no `DC ZVA` on mappings the Qualcomm hypervisor treats as device memory.
+- The instruction cache is invalidated by the lines that changed, not whole on every processor, where it is
+  physically tagged (`caches_asm.s`, checked at the start); memory mapped non-cacheable is not flushed; unmapping
+  goes in batches of 128 pages. From [UniXNU](https://github.com/UniXNU/UniXNU), BSD-2-Clause-Patent, by way of
+  [ios-hyper](https://github.com/melvincarroz/ios-hyper).
 - The console: `/dev/console` is every daemon's standard error and is copied to the loader's log; the
   text console does not scroll by reading the framebuffer back.
 
@@ -45,6 +49,9 @@ a comment beside it in the code. This page is the map.
 
 - Slower cores as "secondaries" (`sched_slow_secondaries`): a thread moves to a faster core as soon as
   one goes idle. Inactive while the pairing in 0002 does nothing.
+- The interface first: the thread groups of backboardd and SpringBoard, and the render server's work intervals, keep
+  the scheduler's top interactivity score, and waiting work ages towards it evenly (`sched_clutch.c`,
+  `thread_group.c`, `work_interval.c`). From UniXNU as well.
 - Work-interval calls of Darwin's CoreAudio answered instead of refused (50 log lines a second otherwise).
 - IPC: boot-arg `ipc_legacy=1` for an older user space; the sandbox message-filter query answers
   "nothing to check" (Darwin 26's libxpc drops every client otherwise).
@@ -60,6 +67,8 @@ a comment beside it in the code. This page is the map.
 - The shared region is 7 GiB: Darwin 27's dyld cache with its maximum slide does not fit in 6.
 - The dyld pager and shared-region slide apply arm64e fixups without signing: on a CPU without PAC an
   authenticated pointer stays a plain one.
+- An app may copy or share a part of the shared region that has no memory yet (`vm_map.c`): Apple's release kernels do
+  it, a development kernel's assertion stopped the phone. From ios-hyper.
 - A cryptex image mounted as its own volume inside Preboot counts as part of it.
 
 ## 0006-bsd-process: exec, signing, and what newer Darwin asks of the kernel

@@ -1,7 +1,7 @@
 diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
 --- a/iokit/Kernel/IOLib.cpp
 +++ b/iokit/Kernel/IOLib.cpp
-@@ -130,8 +130,12 @@
+@@ -130,8 +130,12 @@ static lck_mtx_t *  gIOMallocContiguousEntriesLock;
  enum { kIOPageableMaxAllocSize = 512ULL * 1024 * 1024 };
  enum { kIOPageableMapSize      = 8ULL * kIOPageableMaxAllocSize  };
  #else

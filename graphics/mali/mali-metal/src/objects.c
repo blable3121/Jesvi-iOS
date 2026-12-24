@@ -286,8 +286,9 @@ struct NmbFunction {
 #define MMD_CALL() mm_set_call(__func__ + 4)
 
 /* A function's samplers past the ones the encoder binds: its own (`constexpr sampler`, made with the pipeline) and,
- * for every index it does not declare, a filler -- the compiler counts as many samplers as textures (pan_compiler.c:
- * sampler_count = texture_count), and Metal binds only those the function names. */
+ * for every index it does not declare, a filler -- there are at least as many samplers as textures (pan_compiler.c:
+ * sampler_count = texture_count; more where the function reads more, air.c's mm_nir_sampler_count), and Metal binds
+ * only those the function names. */
 struct mo_samplers {
    uint32_t api;                                /* the [[sampler(n)]] the function declares: the encoder's */
    struct mm_sampler *own[MM_MAX_SAMPLERS];     /* its own, by the translator's index */

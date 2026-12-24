@@ -69,6 +69,17 @@ the speakers and the microphone (`board/exynos_sound.c`, `board/exynos_mic.c`, `
 its `redwood_exynos_sound.c`), Bluetooth's chip (`board/exynos_bt.c`: its `redwood_exynos_bt.c`) and the sensors' hub (`board/bcm4775.c`, `board/bcm4775_core.h`). The registers those name
 are Samsung's and Cirrus' Linux drivers' (GPL-2.0), read for facts; no code of them is here.
 
+From [ios-hyper](https://github.com/melvincarroz/ios-hyper) (melvincarroz: iOS 27 on the Xiaomi 17 Pro Max, itself on
+HakiOS), as they are there:
+
+- UniXNU's kernel patches ([UniXNU](https://github.com/UniXNU/UniXNU), `patches/xnu-12377`: arm64-hotpath-cache-idle,
+  arm64-pmap-remove-batch, arm64-ui-critical-tg-ageout), BSD-2-Clause-Patent, Copyright (c) 2026 UniXNU contributors:
+  inside `kernel/patches/0002-platform-arm64.patch` and `0004-mach.patch`; the licence:
+  [LICENSES/other/BSD-2-Clause-Patent](LICENSES/other/BSD-2-Clause-Patent);
+- a part of the shared region copied before it has memory (inside `kernel/patches/0005-vm.patch`), APSL-2.0;
+- `drivers/iokit/MiniAppleCredentialManager.cpp`, APSL-2.0;
+- `components/passcode/passcode.m`; the tweak it began as had FakePass by alexia (MIT) for its model.
+
 ## Excluded from this repository
 
 Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:

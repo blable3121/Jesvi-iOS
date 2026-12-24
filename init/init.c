@@ -1595,7 +1595,7 @@ launchservices_for_this_image(void)
  * that drew some of them wrong: a finished icon is kept for good, right or wrong (Settings' Wi-Fi, Bluetooth and Battery
  * were plain squares long after the driver knew how to draw what is on them). ICONS_DRAWN goes up with such a repair.
  */
-#define ICONS_DRAWN     "2"             /* 1: RenderBox's generic program (uber_fragment); 2: its path_edges (no fragment function); 3: bitmaps whose rows are not 64's */
+#define ICONS_DRAWN     "3"             /* 1: RenderBox's generic program (uber_fragment); 2: its path_edges (no fragment function); 3: samplers past the number of textures (every blur of uber_fragment's) */
 #define ICONS_KEPT      "/private/var/db/hakios-icons-drawn"
 #define ICONS_CACHES    "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache"
 

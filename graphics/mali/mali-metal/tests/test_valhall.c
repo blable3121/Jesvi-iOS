@@ -5,6 +5,11 @@
  * A pipeline without a fragment function (RenderBox's path_edges: the lines of a shape drawn into depth and stencil,
  * which icons' glyphs are made with): made, and drawn with no fragment shader at all, where the same draw with one has
  * it. The draw's own words are read from pandecode's text.
+ *
+ * A kernel whose textures' slots are expressions of function constants (VideoToolbox's, all of them): each is read and
+ * written at the slot the constants give, and one that is left out has none.
+ *
+ * A kernel with three samplers of its own and one texture: its table of samplers has all three.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -146,8 +151,79 @@ test_no_fragment_function(void)
    mmd_device_release(dev);
 }
 
+/* mm_slots_cs with its two constants (-2: not supplied), or NULL: refused */
+static struct mm_kernel *
+slots_kernel(struct mm_device *dev, int32_t from, int32_t to)
+{
+   struct mm_function_constant fc[2];
+   unsigned n = 0;
+   memset(fc, 0, sizeof(fc));
+   const int32_t values[2] = {from, to};
+   for (unsigned i = 0; i < 2; i++) {
+      if (values[i] == -2)
+         continue;
+      fc[n].index = i;
+      fc[n].type = 29 /* MTLDataTypeInt */;
+      memcpy(fc[n++].bytes, &values[i], 4);
+   }
+   struct mm_air_library *lib = mm_air_library_new(mm_slots_cs_bc, mm_slots_cs_bc_size, true);
+   struct mm_air_function *fn = lib ? mm_air_function_specialize(lib, "mm_slots_cs", fc, n) : NULL;
+   struct mm_kernel *k = fn ? mm_kernel_new(dev, fn) : NULL;
+   mm_air_function_destroy(fn);
+   mm_air_library_destroy(lib);
+   return k;
+}
+
+static void
+test_texture_slots(void)
+{
+   setenv("MM_VISIBLE", "1", 1);
+   mm_switches_reread();
+   struct mm_fake_gpu *f = mm_fake_gpu_new();
+   struct mm_device *dev = mm_device_new(&f->gpu);
+   static const struct {
+      int32_t from, to;
+      uint32_t textures, images;
+   } cases[] = {{0, 1, 1, 0x2}, {3, 0, 4, 0x1}, {1, 2, 2, 0x4}, {-2, 1, 0, 0x2}, {-1, 5, 0, 0x20}};
+
+   for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+      struct mm_kernel *k = slots_kernel(dev, cases[i].from, cases[i].to);
+      CHECK(k && k->cs.info.images_used == cases[i].images && k->cs.info.texture_count == cases[i].textures,
+            "slots %d and %d: a table of %u textures and written ones 0x%x wanted, %u and 0x%x read: %s", cases[i].from,
+            cases[i].to, cases[i].textures, cases[i].images, k ? (unsigned)k->cs.info.texture_count : 0,
+            k ? (unsigned)k->cs.info.images_used : 0, mm_last_error());
+      mm_kernel_destroy(k);
+   }
+   struct mm_kernel *bad = slots_kernel(dev, 0, 4000);
+   CHECK(!bad && strstr(mm_last_error(), "slot"), "a slot past Metal's is refused by name: %s", mm_last_error());
+   mm_kernel_destroy(bad);
+   mm_device_destroy(dev);
+   mm_fake_gpu_destroy(f);
+}
+
+static void
+test_own_samplers(void)
+{
+   struct mm_fake_gpu *f = mm_fake_gpu_new();
+   struct mm_device *dev = mm_device_new(&f->gpu);
+   struct mm_air_library *lib = mm_air_library_new(mm_samplers_cs_bc, mm_samplers_cs_bc_size, true);
+   struct mm_air_function *fn = lib ? mm_air_function_new(lib, "mm_samplers_cs") : NULL;
+   struct mm_kernel *k = fn ? mm_kernel_new(dev, fn) : NULL;
+
+   CHECK(k && k->cs.info.texture_count == 1 && k->cs.info.sampler_count == 3,
+         "one texture read through three samplers: %u textures and %u samplers in the tables: %s",
+         k ? (unsigned)k->cs.info.texture_count : 0, k ? (unsigned)k->cs.info.sampler_count : 0, mm_last_error());
+   mm_kernel_destroy(k);
+   mm_air_function_destroy(fn);
+   mm_air_library_destroy(lib);
+   mm_device_destroy(dev);
+   mm_fake_gpu_destroy(f);
+}
+
 void
 mm_test_valhall(void)
 {
+   test_own_samplers();
+   test_texture_slots();
    test_no_fragment_function();
 }

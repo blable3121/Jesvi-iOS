@@ -6,6 +6,7 @@
  *   MiniIOSurface.cpp              IOSurface: pixel buffers shared between processes
  *   MiniIOMobileFramebuffer.cpp    IOMobileFramebuffer: the display (the boot framebuffer)
  *   MiniAppleKeyStore.cpp          AppleKeyStore: the keybag of a device without a passcode
+ *   MiniAppleCredentialManager.cpp AppleCredentialManager: authentication contexts, no passcode
  *   MiniIONetworkStack.cpp         IONetworkStack: what configd's interface namer waits for
  *   MiniIOReport.cpp               IOReportHub: what libIOReport reads the drivers' reports through
  */
@@ -17,6 +18,7 @@
 void MiniIOSurfaceStart(IOService * provider);
 void MiniIOMobileFramebufferStart(IOService * provider);
 void MiniAppleKeyStoreStart(void);
+void MiniAppleCredentialManagerStart(void);
 void MiniIONetworkStackStart(void);
 void MiniFairPlayStart(void);
 void MiniIOHIDResourceStart(void);

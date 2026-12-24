@@ -57,13 +57,14 @@
 #include "util/u_dynarray.h"
 
 /* Bump when what a cache entry holds, or how a binary is made from AIR, changes (a new Mesa pin or patch too). */
-#define MM_CACHE_VERSION 10 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
+#define MM_CACHE_VERSION 11 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
                             * 4: a fragment function's key holds its targets' formats (framebuffer fetch);
                             * 5: noperspective from the linked fragment function; 6: render functions' device
                             * buffers (the trailer's table and buffer words); 7: fragment functions reserve FAU
                             * words 0-3 (the blend colour); 8: texture size queries through the driver's table
                             * (the trailer's texture word);
-                             9: a day's builds left undefined values undefined (air_to_nir.c, fold_scratch) */
+                             9: a day's builds left undefined values undefined (air_to_nir.c, fold_scratch);
+                            * 11: pan_shader_info.sampler_count is the samplers read, not the textures */
 static const char mm_cache_magic[8] = "mmshade1";
 
 struct mm_air_library {
@@ -151,6 +152,33 @@ struct mm_ubo_ext {
    char magic[8];
 };
 static const char mm_ubo_ext_magic[8] = {'m', 'm', 'u', 'b', 'o', 'e', 'x', '1'};
+
+/* How long NIR's table of samplers has to be: to the last one it reads. The compiler gives the number of textures for it,
+ * and a function with samplers of its own has more: RenderBox's uber_fragment reads four textures through seventeen. A
+ * read through a sampler past the table gives zeros, which was every blur of that function's. */
+static unsigned
+mm_nir_sampler_count(const nir_shader *nir, const struct air_shader_info *info)
+{
+   unsigned used = 0, all = 0;
+   for (unsigned i = 0; i < info->num_resources; i++)
+      if (info->resources[i].kind == AIR_RESOURCE_SAMPLER)
+         all = MAX2(all, info->resources[i].index + 1);
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+            const nir_tex_instr *tex = nir_instr_as_tex(instr);
+            /* (Valhall's index has its table's number on top: mm_lower_res_indices) */
+            used = MAX2(used, (tex->sampler_index & BITFIELD_MASK(24)) + 1);
+            if (nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset) >= 0 ||
+                nir_tex_instr_src_index(tex, nir_tex_src_sampler_handle) >= 0)
+               used = MAX2(used, all);
+         }
+      }
+   }
+   return MIN2(used, MM_MAX_SAMPLERS);
+}
 
 static void
 mm_nir_ubo_extents(nir_shader *nir, struct mm_ubo_ext *ext)
@@ -1905,7 +1933,9 @@ mm_compile_air_linked(struct mm_device *dev, const struct mm_air_function *fn, c
       const bool with_ext = mm_ubo_mutation != 2 && mm_ubo_ext_wanted(fn, ubo_mask);
       if (with_ext)
          mm_nir_ubo_extents(nir, &ext);
+      const unsigned samplers = mm_nir_sampler_count(nir, &info);
       pan_shader_compile(nir, &inputs, &binary, &out->info);
+      out->info.sampler_count = MAX2(out->info.sampler_count, samplers);
       out->info.ubo_mask = ubo_mask; /* the compiler's is every UBO when it pushes none: the encoder binds these */
       if (binary.size == 0) {
          mm_set_error("mali-metal: the Bifrost compiler gave no code for %s", fn->entry);
@@ -2121,7 +2151,9 @@ mm_compile_air_kernel(struct mm_device *dev, const struct mm_air_function *fn, s
 #if PAN_ARCH >= 9
       const bool merging = valhall_can_merge_workgroups(nir);
 #endif
+      const unsigned samplers = mm_nir_sampler_count(nir, &info);
       pan_shader_compile(nir, &inputs, &binary, &out->cs.info);
+      out->cs.info.sampler_count = MAX2(out->cs.info.sampler_count, samplers);
       out->cs.info.ubo_mask = ubo_mask;
 #if PAN_ARCH >= 9
       out->cs.info.cs.allow_merging_workgroups = merging;
