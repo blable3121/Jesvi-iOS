@@ -863,6 +863,7 @@ void
 hakios_slow_begins(void)
 {
 	thread_t thread;
+	uint64_t up;
 
 	if (slow_looks == NULL) {
 		static int started;
@@ -876,7 +877,9 @@ hakios_slow_begins(void)
 		}
 		return;
 	}
-	if (os_atomic_load(&slow_took, acquire) != 0) {
+	/* (in a start's first minute a look, made in an interrupt, met a page table that was locked: pmap_find_pa() waits then) */
+	absolutetime_to_nanoseconds(mach_absolute_time(), &up);
+	if (os_atomic_load(&slow_took, acquire) != 0 || up < 60 * NSEC_PER_SEC) {
 		return;
 	}
 	slow_count = slow_tried = slow_first = 0;
