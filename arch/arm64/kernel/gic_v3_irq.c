@@ -110,7 +110,6 @@ static vm_offset_t gicd_base, gicr_base;
 static bool        gic_v2;
 static vm_offset_t gicc_base;
 static uint8_t     gic_v2_target[MAX_CPUS]; /* each processor's CPU interface, as a bit; 0: it has not come up */
-static uint32_t    gic_v2_phys_id[MAX_CPUS];    /* ... and the id cpu_signal() names it by */
 #define GICD_TYPER              0x0004  /* [4:0] ITLinesNumber: SPIs up to 32 * (N + 1) - 1 */
 #define GICD_TYPER_ESPI         (1u << 8)   /* extended SPIs, up to 32 * (ESPI_range [31:27] + 1) + 4095 */
 static uint32_t gic_intid_most = 1019;  /* the last INTID the distributor has, from GICD_TYPER */
@@ -307,7 +306,12 @@ gic_send_sgi(uint32_t phys_id, uint32_t sgi)
 		for (unsigned i = 0; i < MAX_CPUS; i++) {
 			uint8_t target = os_atomic_load(&gic_v2_target[i], acquire);
 
-			if (target != 0 && gic_v2_phys_id[i] == phys_id) {
+			/*
+			 * (its number asked for here, not kept from when it came up: the boot processor sets its interrupts up
+			 * before it has one. Kept as 0 and being 4, it was never found, and every signal to it was dropped:
+			 * whatever thread was on it could not be interrupted, and what it was wanted for waited)
+			 */
+			if (target != 0 && cpu_datap(i) != NULL && cpu_datap(i)->cpu_phys_id == phys_id) {
 				__builtin_arm_dsb(DSB_SY);      /* what the signal is about is written first */
 				gic_write32(gicd_base + GICD_SGIR, (uint32_t)target << 16 | sgi);
 				return;
@@ -505,7 +509,7 @@ gic_v3_irq_say_own(void)
 	if (own != 0) {
 		hakios_tl("gic: core %d: enabled %08x, pending %08x, active %08x, first priorities %08x, group %08x; it is %02x, id %x; of %u\n",
 		    cpu, gic_read32(own + GICD_ISENABLER(0)), gic_read32(own + GICD_ICPENDR(0)), gic_read32(own + GICD_ICACTIVER(0)),
-		    gic_read32(own + GICD_IPRIORITYR(0)), gic_read32(own + GICD_IGROUPR(0)), gic_v2_target[cpu], gic_v2_phys_id[cpu],
+		    gic_read32(own + GICD_IPRIORITYR(0)), gic_read32(own + GICD_IGROUPR(0)), gic_v2_target[cpu], getCpuDatap()->cpu_phys_id,
 		    ml_get_cpu_count());
 	}
 }
@@ -859,12 +863,6 @@ own_interrupts:
 	 */
 	if (gic_v2) {
 		gic_write32(gicc_base + GICC_BPR, 0);
-		/*
-		 * (from the register, not from cpu_phys_id: the boot processor comes here before that is filled in. Named 0
-		 * and being 4, it was never found: no signal of another processor reached it unless it slept and woke by
-		 * itself -- whatever thread was on it could not be interrupted, and what it was wanted for waited)
-		 */
-		gic_v2_phys_id[cpu] = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") & 0xffffff);
 		os_atomic_store(&gic_v2_target[cpu], gic_v2_self(), release);
 	} else {
 		__builtin_arm_wsr64("ICC_AP1R0_EL1", 0);
