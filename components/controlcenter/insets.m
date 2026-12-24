@@ -15,26 +15,33 @@
 #include <string.h>
 #include <sys/sysctl.h>
 
-static void (*changed_was)(id self, SEL sel, CGAffineTransform *before);
+static void (*transform_was)(id self, SEL sel, const CGAffineTransform *transform);
 static void (*insets_was)(id self, SEL sel);
 static Class window_class;
 static int changing;                    /* (the main thread's alone) */
 
+/* (a transform is six doubles, handed over by its address: passed on as it came) */
 static void
-changed(id self, SEL sel, CGAffineTransform *before)
+set_transform(id self, SEL sel, const CGAffineTransform *transform)
 {
 	const int main = [NSThread isMainThread];
 
 	changing += main;
-	changed_was(self, sel, before);
+	transform_was(self, sel, transform);
 	changing -= main;
 }
 
+/* (UIView's own two steps between them are direct methods: no selector, nothing to put in their place) */
 static void
 insets(id self, SEL sel)
 {
-	if (changing != 0 && [NSThread isMainThread] && object_getClass(((id (*)(id, SEL))objc_msgSend)(self, @selector(window))) == window_class) {
-		return;
+	if (changing != 0 && [NSThread isMainThread]) {
+		id view = ((id (*)(id, SEL))objc_msgSend)(self, @selector(viewIfLoaded));
+		id window = view != nil ? ((id (*)(id, SEL))objc_msgSend)(view, @selector(window)) : nil;
+
+		if (window != nil && object_getClass(window) == window_class) {
+			return;
+		}
 	}
 	insets_was(self, sel);
 }
@@ -44,16 +51,14 @@ start(void)
 {
 	static char args[1024];
 	size_t length = sizeof(args) - 1;
-	Class view = objc_getClass("UIView");
-	Method change = class_getInstanceMethod(view, sel_registerName("_didChangeTransformFromPreviousTransform:"));
-	Method inset = class_getInstanceMethod(view, sel_registerName("_updateEmbeddedViewControllerContentOverlayInsetsIfNecessary"));
+	Method transform = class_getInstanceMethod(objc_getClass("UIView"), sel_registerName("setTransform:"));
+	Method inset = class_getInstanceMethod(objc_getClass("UIViewController"), sel_registerName("_updateContentOverlayInsetsFromParentIfNecessary"));
 
 	window_class = objc_getClass("SBControlCenterWindow");
-	if ((sysctlbyname("kern.bootargs", args, &length, NULL, 0) == 0 && strstr(args, "cc_insets=1") != NULL) || change == NULL || inset == NULL ||
-	    window_class == Nil) {
+	if ((sysctlbyname("kern.bootargs", args, &length, NULL, 0) == 0 && strstr(args, "cc_insets=1") != NULL) || transform == NULL ||
+	    inset == NULL || window_class == Nil) {
 		return;
 	}
-	/* (what the first one is given: a transform by value, a structure of six doubles, so by its address in x2 -- passed on as it came) */
-	changed_was = (void *)method_setImplementation(change, (IMP)changed);
 	insets_was = (void *)method_setImplementation(inset, (IMP)insets);
+	transform_was = (void *)method_setImplementation(transform, (IMP)set_transform);
 }
