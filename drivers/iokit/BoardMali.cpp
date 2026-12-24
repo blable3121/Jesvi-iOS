@@ -27,7 +27,7 @@
 #include "../../bsd/sys/board/mali.h"
 
 extern "C" void flush_dcache64(addr64_t address, unsigned count, int phys);
-extern "C" void hakios_say(const char *format, ...);
+extern "C" void loader_log_line(const char *line);
 
 #define BUFFER_MAX              (2ull << 30)
 #define BUFFERS_MOST            65536u
@@ -562,8 +562,11 @@ HakiosMaliUserClient::giveBack(uint32_t handle)
 		if (ms == 3000) {
 			const char * at = fAt;
 
-			hakios_say("HakiosMali: pid %d: its lock is not free for 3 s: %s; given %llu, over %llu\n", proc_selfpid(), at != NULL ? at : "?",
+			char line[200];
+
+			snprintf(line, sizeof(line), "HakiosMali: pid %d: its lock is not free for 3 s: %s; given %llu, over %llu\n", proc_selfpid(), at != NULL ? at : "?",
 			    (unsigned long long) hakios_mali_given(fSpace), (unsigned long long) hakios_mali_done(fSpace));
+			loader_log_line(line);
 		}
 		IOSleep(1);
 	}
