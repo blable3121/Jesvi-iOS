@@ -2818,6 +2818,11 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg);
 - (id<MTLTexture>)newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)d deallocator:(void (^)(void *,NSUInteger))deallocator {
  const size_t page=(size_t)getpagesize();
  if(!d || !d.width || !d.height)return nil;
+ if(texProbeOn() && bytes) {
+  const uint8_t *b=(const uint8_t *)bytes;size_t last=length;while(last && !b[last-1])last--;
+  texProbeCall("no copy %p+%#lx %lux%lu f%lu levels %lu, our row %llu, last byte %zu",bytes,(unsigned long)length,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.mipmapLevelCount,(unsigned long long)nmb_device_linear_bytes_per_row(gDevice,d.pixelFormat,d.width),last);
+  if(d.width<=64 && d.height<=64 && d.width*d.height*2<=length)texWatchShow(b,d.width*2,d.height);
+ }
  if(bytes && !length && !((uintptr_t)bytes&(page-1)) && !deallocator && d.textureType==MTLTextureType2D && d.mipmapLevelCount<=1 && d.arrayLength<=1 && d.sampleCount<=1) {
   uint32_t bw=0,bh=0,bb=0;
   const uint64_t rowNeed=sweetBlock(d.pixelFormat,&bw,&bh,&bb)?((d.width+bw-1)/bw*bb):nmb_device_linear_bytes_per_row(gDevice,d.pixelFormat,d.width);
