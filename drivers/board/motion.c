@@ -22,9 +22,18 @@ static struct hakios_motion_ring ring = { .version = HAKIOS_MOTION_VERSION };
 /* the orientation, the brightness, the steps and the pick-up gesture from the start */
 static uint32_t wanted = 1u << HAKIOS_MOTION_ACCEL | 1u << HAKIOS_MOTION_LIGHT | 1u << HAKIOS_MOTION_STEPS | 1u << HAKIOS_MOTION_PICKUP;
 
+/*
+ * A phone turned from the computer, for a test nobody has to hold it for: with the first word of a sensor's row not 0,
+ * its samples are the row's other three (float bits) in place of the chip's. Written through the loader only
+ * (fastboot oem registers); nothing in the system sets it.
+ */
+volatile uint32_t hakios_motion_pretend[HAKIOS_MOTION_SENSORS][4] = { { 0 } };
+
 uint32_t
-hakios_motion_keep(unsigned sensor, uint64_t hub_time, const uint32_t v[3], int32_t accuracy)
+hakios_motion_keep(unsigned sensor, uint64_t hub_time, const uint32_t chip[3], int32_t accuracy)
 {
+	const volatile uint32_t *p = hakios_motion_pretend[sensor];
+	uint32_t v[3] = { p[0] ? p[1] : chip[0], p[0] ? p[2] : chip[1], p[0] ? p[3] : chip[2] };
 	struct hakios_motion_sample *s = &latest.sample[sensor];
 	uint32_t count, at;
 
@@ -33,7 +42,7 @@ hakios_motion_keep(unsigned sensor, uint64_t hub_time, const uint32_t v[3], int3
 	at = (count - 1) % HAKIOS_MOTION_RING;
 	s->time = mach_absolute_time();
 	s->hub_time = hub_time;
-	memcpy(s->v, v, sizeof(s->v));
+	memcpy(s->v, v, sizeof(v));
 	s->accuracy = accuracy;
 	ring.count[sensor] = count;
 	ring.sample[sensor][at].time = s->time;
