@@ -78,7 +78,9 @@ HakiOS), as they are there:
   [LICENSES/other/BSD-2-Clause-Patent](LICENSES/other/BSD-2-Clause-Patent);
 - a part of the shared region copied before it has memory (inside `kernel/patches/0005-vm.patch`), APSL-2.0;
 - `drivers/iokit/MiniAppleCredentialManager.cpp`, APSL-2.0;
-- `components/passcode/passcode.m`; the tweak it began as had FakePass by alexia (MIT) for its model.
+- `components/power/sb_lowpower.c`, `components/wallpaper/inject_heicpng.c`: parts of its `components/`, under the licence
+  its NOTICE gives them (HakiOS', APSL-2.0);
+- `components/passcode/passcode.m`, likewise; the tweak it began as had FakePass by alexia (MIT) for its model.
 
 ## Excluded from this repository
 

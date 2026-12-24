@@ -42,7 +42,8 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios.dylib -framework CoreFounda
 # (what it knows of each board, user_boards.h, is made from the device packages that are there now)
 "$RN/../tools/boards.py" gen --out "$O/boards" > /dev/null
 $DYN -fobjc-arc -c -o "$O/inject_shader_hud.o" "$RN/userland/inject_shader_hud.m"
-$DYN "${SB_DEFS[@]}" -DHAKIOS_POSTER_SWITCHER=1 -dynamiclib -install_name /hakios/lib/libhakios-sb.dylib -framework CoreFoundation -framework IOKit -framework Foundation -framework CoreGraphics -framework UIKit -framework QuartzCore -lobjc -F"$SDK/System/Library/PrivateFrameworks" -weak_framework CMPhoto -o "$O/libhakios-sb.dylib" "$O/src/inject_sb.c" "$O/inject_shader_hud.o" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/heic_vt.c"
+$DYN "${SB_DEFS[@]}" -DHAKIOS_POSTER_SWITCHER=1 -dynamiclib -install_name /hakios/lib/libhakios-sb.dylib -framework CoreFoundation -framework IOKit -framework Foundation -framework CoreGraphics -framework UIKit -framework QuartzCore -lobjc -F"$SDK/System/Library/PrivateFrameworks" -weak_framework CMPhoto -o "$O/libhakios-sb.dylib" "$O/src/inject_sb.c" "$O/inject_shader_hud.o" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/heic_vt.c" "$RN/../components/power/sb_lowpower.c"
+# (in SpringBoard too: Low Power Mode told to the kernel, components/power/sb_lowpower.c)
 # Camera.app's preview given a size where AVFoundation leaves it none (components/camera/src/inject_camera_app.c)
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-camapp.dylib -lobjc -o "$O/libhakios-camapp.dylib" "$RN/../components/camera/src/inject_camera_app.c"
 # (libhakios-statusbar.dylib, in every application, also names an uncaught exception on the console: darwin/userland/uncaught.c,
@@ -112,6 +113,8 @@ $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-wifid.dylib -fra
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-icons.dylib -framework Foundation -lobjc -o "$O/libhakios-icons.dylib" "$RN/../components/icons/inject_icons.m"
 # the passcode: SpringBoard's lock and Settings' page, played in software (components/passcode/passcode.m)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-passcode.dylib -framework Foundation -lobjc -o "$O/libhakios-passcode.dylib" "$RN/../components/passcode/passcode.m"
+# a wallpaper made from a photo: its HEIC images written as PNG (components/wallpaper/inject_heicpng.c)
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-heicpng.dylib -framework CoreFoundation -framework ImageIO -o "$O/libhakios-heicpng.dylib" "$RN/../components/wallpaper/inject_heicpng.c"
 # a picture an app has for a wide-color display alone, found on this one too (components/pictures/inject_pictures.m)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-pictures.dylib -framework Foundation -lobjc -o "$O/libhakios-pictures.dylib" "$RN/../components/pictures/inject_pictures.m"
 # the brightness slider and Auto-Brightness to the kernel's hw.backlight (any device: components/brightness/inject_brightness.c)

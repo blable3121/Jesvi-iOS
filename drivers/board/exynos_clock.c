@@ -22,6 +22,7 @@
 #include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 
 #include "board.h"
@@ -534,11 +535,21 @@ speeds_of(struct clock *c, uint32_t table, uint32_t percent)
  */
 #define CALM_AFTER_MS           3000
 #define CALM_PERCENT            60
+/* iOS' Low Power Mode, told here by SpringBoard (components/power/sb_lowpower.c): every processor at LOW_POWER_PERCENT at most,
+ * no bursts; the GPU loses a tenth. */
+#define LOW_POWER_PERCENT       60
+static uint32_t low_power;
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_UINT(_kern_hakios, OID_AUTO, low_power, CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &low_power, 0,
+    "Low Power Mode: slower processors");
 static uint32_t
 allowed(const struct clock *c)
 {
-	uint32_t now = burst ? limit_chip : limit;
+	uint32_t now = burst && low_power == 0 ? limit_chip : limit;
 
+	if (low_power != 0) {
+		now = MIN(now, LOW_POWER_PERCENT);
+	}
 	if (calm && (c->id == MIDDLE || c->id == BIG)) {
 		now = MIN(now, CALM_PERCENT);
 	}

@@ -148,6 +148,11 @@ store_keep(void)
 		}
 		acl_free(none);
 		acl_free(list);
+		say("the access control list of \"%s\" taken off", name.UTF8String);
+	}
+	for (NSString *name in stores) {
+		say("%s: %lu files as the last start left them", name.UTF8String, (unsigned long)[NSFileManager.defaultManager
+		    contentsOfDirectoryAtPath:[caches stringByAppendingPathComponent:name] error:NULL].count);
 	}
 }
 

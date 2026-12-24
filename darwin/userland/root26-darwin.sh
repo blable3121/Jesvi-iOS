@@ -507,6 +507,9 @@ echo "/hakios/lib/libhakios-wifid.dylib wifid" >> $T/etc/inject.conf
 # the programs that show icons, and the one that draws them: what was drawn at the last start is used again (src:
 # components/icons/inject_icons.m)
 echo "/hakios/lib/libhakios-icons.dylib SpringBoard iconservicesagent Preferences chronod" >> $T/etc/inject.conf
+# PosterBoard and the Photos wallpaper: no HEVC encoder here, so HEIC is written as PNG (src:
+# components/wallpaper/inject_heicpng.c)
+echo "/hakios/lib/libhakios-heicpng.dylib PosterBoard PhotosPosterProvider" >> $T/etc/inject.conf
 # the passcode, for want of a Secure Enclave: a lock of the screen, not of the files (src: components/passcode/passcode.m;
 # boot-arg nopin=1 takes it away)
 echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
