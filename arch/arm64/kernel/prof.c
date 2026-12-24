@@ -694,6 +694,16 @@ static task_t slow_task;
 static uint64_t slow_since;
 static uint32_t slow_count, slow_frame, slow_took;      /* (slow_took: to be said, and nothing looked at until it is) */
 static int slow_asleep;
+static uint64_t
+slow_running(void)
+{
+	const boolean_t were = ml_set_interrupts_enabled(FALSE);
+	const uint64_t ran = recount_current_thread_time_mach();        /* (which wants them off) */
+
+	ml_set_interrupts_enabled(were);
+	return ran;
+}
+
 void hakios_slow_begins(void);
 void hakios_slow_ends(uint32_t frame, uint32_t slow_ms);
 
@@ -863,7 +873,6 @@ void
 hakios_slow_begins(void)
 {
 	thread_t thread;
-	uint64_t up;
 
 	if (slow_looks == NULL) {
 		static int started;
@@ -877,13 +886,11 @@ hakios_slow_begins(void)
 		}
 		return;
 	}
-	/* (in a start's first minute a look, made in an interrupt, met a page table that was locked: pmap_find_pa() waits then) */
-	absolutetime_to_nanoseconds(mach_absolute_time(), &up);
-	if (os_atomic_load(&slow_took, acquire) != 0 || up < 60 * NSEC_PER_SEC) {
+	if (os_atomic_load(&slow_took, acquire) != 0) {
 		return;
 	}
 	slow_count = slow_tried = slow_first = 0;
-	slow_ran_before = recount_current_thread_time_mach();
+	slow_ran_before = slow_running();
 	slow_since = mach_absolute_time();
 	slow_task = current_task();
 	os_atomic_store(&slow_thread, current_thread(), seq_cst);
@@ -905,7 +912,7 @@ hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 	/* (fb_slow=100 + MS: from one swap to the next, and not the pauses of a still picture) */
 	if (ns >= slow_ms % 100 * NSEC_PER_MSEC && (slow_ms < 100 || ns < 40 * NSEC_PER_MSEC)) {
 		slow_frame = frame;
-		absolutetime_to_nanoseconds(recount_current_thread_time_mach() - slow_ran_before, &ran);
+		absolutetime_to_nanoseconds(slow_running() - slow_ran_before, &ran);
 		slow_ran = (uint32_t)(ran / NSEC_PER_USEC);
 		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}
