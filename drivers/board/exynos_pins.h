@@ -44,7 +44,8 @@ exynos_pins_change(vm_offset_t at, uint32_t clear, uint32_t set)
 {
 	const boolean_t were_on = ml_set_interrupts_enabled(FALSE);
 
-	while (__atomic_exchange_n(&hakios_exynos_pins_busy, 1, __ATOMIC_ACQUIRE) != 0) {
+	/* (a change takes a microsecond; one that never ends is that of a processor stopped in the middle of it, at the run's end) */
+	for (unsigned tries = 0; tries < 200000 && __atomic_exchange_n(&hakios_exynos_pins_busy, 1, __ATOMIC_ACQUIRE) != 0; tries++) {
 	}
 	wr(at, (rd(at) & ~clear) | set);
 	__atomic_store_n(&hakios_exynos_pins_busy, 0, __ATOMIC_RELEASE);
