@@ -686,6 +686,9 @@ struct slow_look {
 	uint64_t stack[SLOW_FRAMES];
 };
 static struct slow_look *slow_looks;
+static uint32_t slow_tried, slow_first, slow_ran;       /* looks begun; when the first did; how long the thread ran in it, us */
+static uint64_t slow_ran_before;
+extern uint64_t recount_current_thread_time_mach(void);         /* osfmk/kern/recount.h */
 static thread_t slow_thread;                    /* the frame's being made, by this one; NULL: none is */
 static task_t slow_task;
 static uint64_t slow_since;
@@ -773,7 +776,8 @@ slow_say(void)
 	if (said++ % 64 == 0) {
 		prof_images(slow_task);
 	}
-	hakios_tl("sf: %u %u ms, %u looks\n", slow_frame, slow_took, slow_count);
+	hakios_tl("sf: %u %u ms, %u looks of %u tried, the first after %u us; it ran for %u us\n", slow_frame, slow_took, slow_count, slow_tried,
+	    slow_first, slow_ran);
 	for (uint32_t i = 0; i < slow_count; i++) {
 		const struct slow_look *look = &slow_looks[i];
 		char line[250];                         /* (as long as the log takes one) */
@@ -822,6 +826,12 @@ slow_watch(__unused void *arg, __unused wait_result_t wr)
 		}
 		look = &slow_looks[slow_count];
 		look->at = mach_absolute_time();
+		if (slow_tried++ == 0) {
+			uint64_t ns;
+
+			absolutetime_to_nanoseconds(look->at - slow_since, &ns);
+			slow_first = (uint32_t)(ns / NSEC_PER_USEC);
+		}
 		look->frames = 0;
 		look->kind = '?';
 		look->cpu = '-';
@@ -869,7 +879,8 @@ hakios_slow_begins(void)
 	if (os_atomic_load(&slow_took, acquire) != 0) {
 		return;
 	}
-	slow_count = 0;
+	slow_count = slow_tried = slow_first = 0;
+	slow_ran_before = recount_current_thread_time_mach();
 	slow_since = mach_absolute_time();
 	slow_task = current_task();
 	os_atomic_store(&slow_thread, current_thread(), seq_cst);
@@ -881,7 +892,7 @@ hakios_slow_begins(void)
 void
 hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 {
-	uint64_t ns;
+	uint64_t ns, ran;
 
 	if (os_atomic_load(&slow_thread, relaxed) != current_thread()) {
 		return;
@@ -891,6 +902,8 @@ hakios_slow_ends(uint32_t frame, uint32_t slow_ms)
 	/* (fb_slow=100 + MS: from one swap to the next, and not the pauses of a still picture) */
 	if (ns >= slow_ms % 100 * NSEC_PER_MSEC && (slow_ms < 100 || ns < 40 * NSEC_PER_MSEC)) {
 		slow_frame = frame;
+		absolutetime_to_nanoseconds(recount_current_thread_time_mach() - slow_ran_before, &ran);
+		slow_ran = (uint32_t)(ran / NSEC_PER_USEC);
 		os_atomic_store(&slow_took, MAX((uint32_t)(ns / NSEC_PER_MSEC), 1u), release);
 	}
 }
