@@ -9,6 +9,8 @@
  * What a computer sends: "HKAPP1 BYTES NAME\n" as one piece, then the IPA's bytes. What it is told: "ready", "getting N %",
  * "installing N %", "done: NAME" or "failed: WHY".
  *
+ * The App Store application's page of sources (components/store/sources.m) asks over APPD_SOCKET for a file it has loaded.
+ *
  * For whoever works on the system itself, and only when it was started with drop_run=1: a file whose name begins with
  * "RUN " is a program; it is run as root with the words after that, and what it says goes into the log.
  */
@@ -18,20 +20,27 @@
 #import <fcntl.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <pthread.h>
+#import <signal.h>
 #import <stdarg.h>
 #import <stdio.h>
 #import <spawn.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/mount.h>
+#import <sys/socket.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
+#import <sys/un.h>
 #import <sys/wait.h>
 #import <unistd.h>
+
+#include "appd.h"
 
 #define NODE                    "/dev/hakios-drop"
 #define PLACE                   "/private/var/mobile/Media/PublicStaging"       /* where Apple's puts them */
 #define FILE_PLACE              PLACE "/hakios.ipa"
+#define STORE_PLACE             PLACE "/hakios-store.ipa"
 #define PROGRAM_PLACE           "/private/var/root/hakios-run"
 #define RUN                     "RUN "
 #define PIECE_MOST              (4u << 20)
@@ -48,10 +57,15 @@
 - (BOOL)uninstallApplication:(NSString *)identifier withOptions:(NSDictionary *)options;
 @end
 
-static int box = -1;
+/* not in the SDK's headers */
+extern int proc_pidpath(int pid, void *buffer, uint32_t size);
 
+static int box = -1;
+static pthread_mutex_t one_at_a_time = PTHREAD_MUTEX_INITIALIZER;
+
+/* TO: the box, or a client of the socket, who gets lines */
 static void
-tell(const char *format, ...)
+tell(int to, const char *format, ...)
 {
 	char words[168];
 	va_list arguments;
@@ -59,8 +73,10 @@ tell(const char *format, ...)
 	va_start(arguments, format);
 	vsnprintf(words, sizeof(words), format, arguments);
 	va_end(arguments);
-	if (box >= 0) {
+	if (to >= 0 && to == box) {
 		(void)write(box, words, strlen(words));
+	} else if (to >= 0) {
+		dprintf(to, "%s\n", words);
 	}
 	if (strchr(words, '%') == NULL) {       /* (not each step into the log) */
 		printf("hakios-appd: %s\n", words);
@@ -86,7 +102,7 @@ why(NSError *error)
 
 /* True once it is installed. */
 static BOOL
-install(NSString *path)
+install(NSString *path, int to)
 {
 	__block NSError *failed = nil;
 	__block BOOL done = NO;
@@ -100,17 +116,17 @@ install(NSString *path)
 	options_class = objc_getClass("MIInstallOptions");
 	if (![coordinator respondsToSelector:@selector(installApplication:consumeSource:options:legacyProgressBlock:completion:)] ||
 	    ![options_class instancesRespondToSelector:@selector(initWithLegacyOptionsDictionary:)]) {
-		tell("failed: this iOS has no such installer");
+		tell(to, "failed: this iOS has no such installer");
 		return NO;
 	}
 	options = [[options_class alloc] initWithLegacyOptionsDictionary:@{ @"AllowInstallLocalProvisioned": @YES }];
-	tell("installing 0 %%");
+	tell(to, "installing 0 %%");
 	[coordinator installApplication:[NSURL fileURLWithPath:path] consumeSource:YES options:options
 	    legacyProgressBlock:^(NSDictionary *at) {
 		NSNumber *percent = [at isKindOfClass:NSDictionary.class] ? at[@"PercentComplete"] : nil;
 
 		if ([percent isKindOfClass:NSNumber.class]) {
-			tell("installing %d %%", percent.intValue);
+			tell(to, "installing %d %%", percent.intValue);
 		}
 	} completion:^(id result, NSError *error) {
 		(void)result;
@@ -119,11 +135,11 @@ install(NSString *path)
 		dispatch_semaphore_signal(end);
 	}];
 	if (dispatch_semaphore_wait(end, dispatch_time(DISPATCH_TIME_NOW, INSTALL_SECONDS * (int64_t)NSEC_PER_SEC)) != 0) {
-		tell("failed: Apple's installer did not answer in %d minutes", INSTALL_SECONDS / 60);
+		tell(to, "failed: Apple's installer did not answer in %d minutes", INSTALL_SECONDS / 60);
 		return NO;
 	}
 	if (!done) {
-		tell("failed: %s", why(failed).UTF8String);
+		tell(to, "failed: %s", why(failed).UTF8String);
 	}
 	return done;
 }
@@ -151,16 +167,16 @@ run(char *words)
 	}
 	(void)unlink(PROGRAM_PLACE);
 	if (rename(FILE_PLACE, PROGRAM_PLACE) != 0 || chown(PROGRAM_PLACE, 0, 0) != 0 || chmod(PROGRAM_PLACE, 0755) != 0) {
-		tell("failed: %s", strerror(errno));
+		tell(box, "failed: %s", strerror(errno));
 		return;
 	}
 	error = posix_spawn(&child, PROGRAM_PLACE, NULL, NULL, argv, environ);
 	if (error != 0) {
-		tell("failed: %s", strerror(error));
+		tell(box, "failed: %s", strerror(error));
 		return;
 	}
 	(void)waitpid(child, &status, 0);
-	tell("done: it ended with %#x", status);
+	tell(box, "done: it ended with %#x", status);
 }
 
 /* "HKAPP1 BYTES NAME\n": false: it is not that. */
@@ -197,12 +213,12 @@ new_file(uint64_t bytes)
 	(void)unlink(FILE_PLACE);
 	/* (twice: the IPA and what is in it) */
 	if (statfs(PLACE, &room) == 0 && (uint64_t)room.f_bavail * room.f_bsize < 3 * bytes) {
-		tell("failed: the phone's storage is full");
+		tell(box, "failed: the phone's storage is full");
 		return -1;
 	}
 	file = open(FILE_PLACE, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
 	if (file < 0) {
-		tell("failed: no file on the phone: %s", strerror(errno));
+		tell(box, "failed: no file on the phone: %s", strerror(errno));
 	} else {
 		(void)fchown(file, 501, 501);
 	}
@@ -230,7 +246,7 @@ serve(void)
 				close(file);
 				file = -1;
 				(void)unlink(FILE_PLACE);
-				tell("failed: the computer stopped sending");
+				tell(box, "failed: the computer stopped sending");
 			}
 			continue;
 		}
@@ -245,7 +261,7 @@ serve(void)
 			percent = -1;
 			file = new_file(bytes);
 			if (file >= 0) {
-				tell("getting 0 %%");
+				tell(box, "getting 0 %%");
 			}
 			printf("hakios-appd: %s, %llu bytes\n", name, bytes);
 			continue;
@@ -257,13 +273,13 @@ serve(void)
 			close(file);
 			file = -1;
 			(void)unlink(FILE_PLACE);
-			tell("failed: %s", (uint64_t)n > bytes - got ? "more came than was announced" : strerror(errno));
+			tell(box, "failed: %s", (uint64_t)n > bytes - got ? "more came than was announced" : strerror(errno));
 			continue;
 		}
 		got += (uint64_t)n;
 		if ((int)(got * 100 / bytes) != percent) {
 			percent = (int)(got * 100 / bytes);
-			tell("getting %d %%", percent);
+			tell(box, "getting %d %%", percent);
 		}
 		if (got == bytes) {
 			close(file);
@@ -272,14 +288,17 @@ serve(void)
 				if (may_run()) {
 					run(name + sizeof(RUN) - 1);
 				} else {
-					tell("failed: not started with drop_run=1");
+					tell(box, "failed: not started with drop_run=1");
 				}
 				(void)unlink(FILE_PLACE);
 				continue;
 			}
 			@autoreleasepool {
-				if (install(@FILE_PLACE)) {
-					tell("done: %s", name);
+				pthread_mutex_lock(&one_at_a_time);
+				const BOOL done = install(@FILE_PLACE, box);
+				pthread_mutex_unlock(&one_at_a_time);
+				if (done) {
+					tell(box, "done: %s", name);
 				}
 			}
 			(void)unlink(FILE_PLACE);
@@ -287,15 +306,90 @@ serve(void)
 	}
 }
 
+/* One request of the App Store application's page. */
+static void
+serve_client(int client)
+{
+	char path[MAXPATHLEN * 4] = "", line[1200] = "";
+	const struct timeval patience = { 5, 0 };
+	socklen_t size = sizeof(pid_t);
+	pid_t pid = 0;
+	size_t got = 0;
+
+	(void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+	if (getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) != 0 || proc_pidpath(pid, path, sizeof(path)) <= 0 ||
+	    strlen(path) < strlen(APPD_CLIENT) || strcmp(path + strlen(path) - strlen(APPD_CLIENT), APPD_CLIENT) != 0) {
+		printf("hakios-appd: process %d is not served\n", pid);
+		fflush(stdout);
+		return;
+	}
+	while (got < sizeof(line) - 1 && strchr(line, '\n') == NULL) {
+		const ssize_t n = read(client, line + got, sizeof(line) - 1 - got);
+
+		if (n <= 0) {
+			return;
+		}
+		got += (size_t)n;
+	}
+	line[strcspn(line, "\n")] = 0;
+	if (strncmp(line, APPD_INSTALL, sizeof(APPD_INSTALL) - 1) != 0) {
+		tell(client, "failed: no such request");
+		return;
+	}
+	pthread_mutex_lock(&one_at_a_time);
+	(void)mkdir(PLACE, 0755);
+	(void)chown(PLACE, 501, 501);
+	/* (out of the application's own place, which Apple's installer may not read) */
+	if (rename(line + sizeof(APPD_INSTALL) - 1, STORE_PLACE) != 0) {
+		tell(client, "failed: %s", strerror(errno));
+	} else {
+		@autoreleasepool {
+			if (install(@STORE_PLACE, client)) {
+				tell(client, "done");
+			}
+		}
+		(void)unlink(STORE_PLACE);
+	}
+	pthread_mutex_unlock(&one_at_a_time);
+}
+
+static void *
+serve_store(__unused void *nothing)
+{
+	struct sockaddr_un where = { .sun_family = AF_UNIX, .sun_path = APPD_SOCKET };
+	const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+
+	(void)unlink(APPD_SOCKET);
+	if (listener < 0 || bind(listener, (struct sockaddr *)&where, sizeof(where)) != 0 || chmod(APPD_SOCKET, 0666) != 0 ||
+	    listen(listener, 4) != 0) {
+		printf("hakios-appd: " APPD_SOCKET ": %s\n", strerror(errno));
+		fflush(stdout);
+		return NULL;
+	}
+	for (;;) {
+		const int client = accept(listener, NULL, NULL);
+
+		if (client >= 0) {
+			serve_client(client);
+			close(client);
+		} else if (errno != EINTR) {
+			sleep(1);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
+	pthread_t store;
+
+	signal(SIGPIPE, SIG_IGN);               /* (a client that has gone away) */
 	@autoreleasepool {
 		if (argc == 3 && strcmp(argv[1], "install") == 0) {
-			const BOOL done = install(@(argv[2]));
+			const BOOL done = install(@(argv[2]), box);
 
 			if (done) {
-				tell("done: %s", argv[2]);
+				tell(box, "done: %s", argv[2]);
 			}
 			return done ? 0 : 1;
 		}
@@ -303,13 +397,18 @@ main(int argc, char **argv)
 			dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
 			const BOOL gone = [[objc_getClass("LSApplicationWorkspace") defaultWorkspace] uninstallApplication:@(argv[2]) withOptions:nil];
 
-			tell("%s: %s", argv[2], gone ? "removed" : "NOT removed");
+			tell(box, "%s: %s", argv[2], gone ? "removed" : "NOT removed");
 			return gone ? 0 : 1;
 		}
+	}
+	if (pthread_create(&store, NULL, serve_store, NULL) != 0) {
+		printf("hakios-appd: no thread for the App Store's page\n");
 	}
 	for (int tries = 0; (box = open(NODE, O_RDWR | O_CLOEXEC)) < 0; tries++) {
 		if (tries == 60) {
 			printf("hakios-appd: " NODE ": %s: no applications from a computer\n", strerror(errno));
+			fflush(stdout);
+			pthread_join(store, NULL);
 			return 1;
 		}
 		sleep(1);

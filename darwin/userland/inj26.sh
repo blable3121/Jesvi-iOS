@@ -95,6 +95,7 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-setup.dylib -lobjc -o "$O/l
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-bluetool.dylib -o "$O/libhakios-bluetool.dylib" "$RN/userland/inject_bluetool.c"
 # the Dynamic Island in SpringBoard: MobileGestalt's DeviceSupportsDynamicIsland answered yes, the island drawn black and
 # placed round the camera's hole (components/island/inject_island.c)
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-sources.dylib -framework Foundation -framework UIKit -lobjc -o "$O/libhakios-sources.dylib" "$RN/../components/store/sources.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-island.dylib -framework CoreFoundation -lobjc -Wl,-undefined,dynamic_lookup -o "$O/libhakios-island.dylib" "$RN/../components/island/inject_island.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
 # the flashlight and the camera in cameracaptured, iOS 27's camera daemon: the kernel's /dev/hakios-torch and
