@@ -354,6 +354,7 @@ test_write(int fd, const void *data, size_t size)
 }
 #define write test_write
 
+#define BRIGHTNESS_TEST 1       /* (MobileGestalt is not on the host) */
 #include "../components/brightness/inject_brightness.c"
 
 /* ---- the scenarios ----------------------------------------------------------------------------------------- */

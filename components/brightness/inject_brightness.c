@@ -25,6 +25,10 @@
  * whose framework is loaded later (a Control Center module's) is looked for again once an image is loaded, on the
  * main queue: the Objective-C runtime tells of a new image with its own lock held, and looking a class up takes it.
  *
+ * Two rows of Settings are there where MobileGestalt says so, which knows Apple's hardware (gestalt_yes.h; SpringBoard's
+ * answers are given by components/island): Night Shift (BlueLightReductionSupported: our display driver shows its colour
+ * matrix) and Auto-Brightness, in Accessibility > Display & Text Size (ambient-light-sensor: the kernel has one's readings).
+ *
  * Boot-arg bl_trace=1: every key set or asked for through these methods, with its value, on standard error
  * (to find the keys of a newer Darwin).
  */
@@ -290,6 +294,22 @@ image_loaded(const struct mach_header *header __attribute__((unused)))
 	}
 }
 
+#ifndef BRIGHTNESS_TEST
+#define GESTALT_YES     { CFSTR("BlueLightReductionSupported"), CFSTR("ambient-light-sensor") }
+#include "../gestalt_yes.h"
+
+static void
+rows(void)
+{
+	if (strcmp(process, "Preferences") == 0 || strcmp(process, "backboardd") == 0) {
+		(void)(MGCopyAnswerWithError != NULL && branch("MGGetBoolAnswer", (const void *)our_MGGetBoolAnswer) &&
+		    branch("MGCopyAnswer", (const void *)our_MGCopyAnswer));
+	}
+}
+#else
+static void rows(void) { }
+#endif
+
 __attribute__((constructor)) static void
 brightness_init(void)
 {
@@ -319,6 +339,7 @@ brightness_init(void)
 		say(line);
 		return;
 	}
+	rows();
 	for (int which = 0; which < CLASSES; which++) {
 		hook(which);
 	}

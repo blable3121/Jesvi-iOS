@@ -33,92 +33,14 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
-extern CFTypeRef MGCopyAnswerWithError(CFStringRef key, void *unused, int *error) __attribute__((weak_import));
-
 static void
 say(const char *text)
 {
 	write(2, text, strlen(text));
 }
 
-static bool
-is_island(CFStringRef key)
-{
-	return key != NULL && CFGetTypeID(key) == CFStringGetTypeID() &&
-	       CFStringCompare(key, CFSTR("DeviceSupportsDynamicIsland"), 0) == kCFCompareEqualTo;
-}
-
-static bool told;
-
-static void
-tell(const char *how)
-{
-	if (!told) {
-		char line[128];
-
-		told = true;
-		snprintf(line, sizeof(line), "hakios: island: %s(DeviceSupportsDynamicIsland) -> yes\n", how);
-		say(line);
-	}
-}
-
-static bool
-our_MGGetBoolAnswer(CFStringRef key)
-{
-	CFTypeRef answer;
-	bool yes;
-
-	if (is_island(key)) {
-		tell("MGGetBoolAnswer");
-		return true;
-	}
-	answer = MGCopyAnswerWithError(key, NULL, NULL);
-	yes = answer != NULL && answer == kCFBooleanTrue;
-	if (answer != NULL) {
-		CFRelease(answer);
-	}
-	return yes;
-}
-
-static CFTypeRef
-our_MGCopyAnswer(CFStringRef key)
-{
-	if (is_island(key)) {
-		tell("MGCopyAnswer");
-		return kCFBooleanTrue;   /* (a constant: the caller's CFRelease of it does nothing) */
-	}
-	return MGCopyAnswerWithError(key, NULL, NULL);
-}
-
-/* the function at NAME made to branch to TO: its first four words, made writable as a copy of the page */
-static bool
-branch(const char *name, const void *to)
-{
-	void *at = dlsym(RTLD_DEFAULT, name);
-	uint64_t where, target = (uint64_t)(uintptr_t)ptrauth_strip(to, ptrauth_key_function_pointer);
-	uint32_t words[4] = { 0x58000050, 0xd61f0200, (uint32_t)target, (uint32_t)(target >> 32) };   /* ldr x16, #8; br x16 */
-	vm_address_t page;
-	vm_size_t len;
-	char line[160];
-
-	if (at == NULL) {
-		snprintf(line, sizeof(line), "hakios: island: no %s: left alone\n", name);
-		say(line);
-		return false;
-	}
-	where = (uint64_t)(uintptr_t)ptrauth_strip(at, ptrauth_key_function_pointer);
-	page = (vm_address_t)(where & ~(uint64_t)(vm_page_size - 1));
-	len = (vm_size_t)(((where + sizeof(words) + vm_page_size - 1) & ~(uint64_t)(vm_page_size - 1)) - page);
-	if (vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
-		snprintf(line, sizeof(line), "hakios: island: %s not writable: left alone\n", name);
-		say(line);
-		return false;
-	}
-	memcpy((void *)(uintptr_t)where, words, sizeof(words));
-	vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
-	sys_icache_invalidate((void *)(uintptr_t)where, sizeof(words));
-	return true;
-}
+#define GESTALT_YES     { CFSTR("DeviceSupportsDynamicIsland"), CFSTR("BlueLightReductionSupported") }     /* (Night Shift: see components/brightness) */
+#include "../gestalt_yes.h"
 
 /*
  * What SpringBoard draws the island with. Its black is a CAGainMapLayer (_SBGainMapView: in the island's shapes, the

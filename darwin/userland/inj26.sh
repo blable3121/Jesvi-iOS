@@ -124,7 +124,7 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-heicpng.dylib -framework Co
 # a picture an app has for a wide-color display alone, found on this one too (components/pictures/inject_pictures.m)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-pictures.dylib -framework Foundation -lobjc -o "$O/libhakios-pictures.dylib" "$RN/../components/pictures/inject_pictures.m"
 # the brightness slider and Auto-Brightness to the kernel's hw.backlight (any device: components/brightness/inject_brightness.c)
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -Wl,-undefined,dynamic_lookup -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
 # Weather's saved state written in the order it is read (WeatherCore's AppConfiguration and five pieces of
 # Weather's forecasts), so it reads back at launch with the city's sky (24B119 only: darwin/userland/inject_weather.c
 # checks every word first and leaves another build alone)
