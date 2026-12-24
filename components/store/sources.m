@@ -703,23 +703,49 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 		_shown = shown;
 		[self.tableView reloadData];
 	}
-	UIContentUnavailableConfiguration *empty = nil;
-	if (HKStore.shared.sources.count == 0) {
-		empty = UIContentUnavailableConfiguration.emptyConfiguration;
-		empty.image = [UIImage systemImageNamed:@"square.and.arrow.down.on.square"];
-		empty.text = @"No Sources";
-		empty.secondaryText = @"Apple's own store needs a real iPhone. Add a source for AltStore or SideStore to get apps here.";
-		empty.button = UIButtonConfiguration.borderedProminentButtonConfiguration;
-		empty.button.title = @"Add Source";
-		empty.buttonProperties.primaryAction = [UIAction actionWithHandler:^(UIAction *action) {
-			(void)action;
-			[self sources];
-			[(HKSourcesPage *)self.navigationController.topViewController add];
-		}];
-	} else if (shown.count == 0 && all > 0) {
-		empty = UIContentUnavailableConfiguration.searchConfiguration;
-	}
-	self.contentUnavailableConfiguration = empty;
+	self.tableView.backgroundView = HKStore.shared.sources.count == 0 ? self.nothing : shown.count > 0 ? nil : self.none_found;
+}
+
+- (UIView *)nothing
+{
+	UILabel *title = label(UIFontTextStyleTitle2, UIColor.labelColor, 1);
+	UILabel *words = label(UIFontTextStyleBody, UIColor.secondaryLabelColor, 0);
+	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
+	UIView *around = [UIView new];
+
+	title.text = @"No Sources";
+	words.text = @"Apple's own store needs a real iPhone. Add a source for AltStore or SideStore to get apps here.";
+	words.textAlignment = NSTextAlignmentCenter;
+	look.title = @"Add Source";
+	look.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+	[button addTarget:self action:@selector(first) forControlEvents:UIControlEventTouchUpInside];
+	UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ title, words, button ]];
+	all.axis = UILayoutConstraintAxisVertical;
+	all.alignment = UIStackViewAlignmentCenter;
+	all.spacing = 14;
+	all.translatesAutoresizingMaskIntoConstraints = NO;
+	[around addSubview:all];
+	[NSLayoutConstraint activateConstraints:@[
+		[all.centerXAnchor constraintEqualToAnchor:around.centerXAnchor], [all.centerYAnchor constraintEqualToAnchor:around.centerYAnchor],
+		[all.widthAnchor constraintEqualToAnchor:around.widthAnchor constant:-80],
+	]];
+	return around;
+}
+
+- (UIView *)none_found
+{
+	UILabel *words = label(UIFontTextStyleBody, UIColor.secondaryLabelColor, 0);
+
+	words.text = HKStore.shared.apps.count == 0 ? @"Loading…" : @"No Results";
+	words.textAlignment = NSTextAlignmentCenter;
+	return words;
+}
+
+- (void)first
+{
+	[self sources];
+	[(HKSourcesPage *)self.navigationController.topViewController add];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table
