@@ -1155,6 +1155,109 @@ all_apart(void)
 	(void)hakios_bus_errors(false, NULL);
 }
 
+/*
+ * cam=6 again: /dev/hakios-camera-try, for finding out what a sensor wants without a start of the phone for each guess. A write
+ * is a list of { what, a, b }, done in order; a read gives each one's answer. Root's, and only there with cam=6.
+ */
+enum { TRY_READ = 1, TRY_WRITE, TRY_WRITE_8, TRY_SUPPLY, TRY_SUPPLY_PUT, TRY_UP, TRY_START, TRY_DOWN, TRY_REGISTER, TRY_REGISTER_PUT,
+	TRY_WAIT, TRY_TABLE, TRY_SETTINGS, TRY_LINES, TRY_POWER, TRY_POWER_PUT, TRY_MODE, TRY_PIECE };
+struct try { uint32_t what, a, b; };
+static struct try tries[128];
+static uint32_t try_answers[128], tried;
+
+static uint32_t
+try_one(const struct try *t)
+{
+	const struct ctab_mode *m = &modes[mode_n];
+	uint32_t v = 0, some = 0, all = 0xffff;
+	uint16_t s = 0;
+	uint8_t byte = 0;
+
+	switch (t->what) {
+	case TRY_READ:          return reg_get((uint16_t)t->a, &s) ? s : ~0u;
+	case TRY_WRITE:         return reg_put((uint16_t)t->a, (uint16_t)t->b, 2);
+	case TRY_WRITE_8:       return reg_put((uint16_t)t->a, (uint16_t)t->b, 1);
+	case TRY_SUPPLY:        return hakios_s2mpb02_read((uint8_t)t->a, &byte) ? byte : ~0u;
+	case TRY_SUPPLY_PUT:    return hakios_s2mpb02_change((uint8_t)t->a, 0xff, (uint8_t)t->b);
+	case TRY_UP:            return part_power() && sensor_power() && (t->a != 0 || (writer_set(m) && receiver_set(m)));
+	case TRY_PIECE:         return t->a == 0 ? writer_set(m) : t->a == 1 ? receiver_set(m) : t->a == 2 ? sensor_known() : clocks_on();
+	case TRY_START:         return sensor_start();
+	case TRY_DOWN:          all_down(); return 1;
+	case TRY_REGISTER:      return t->a < BLOCKS && t->b < blocks[t->a].size ? rd(block[t->a] + t->b) : ~0u;
+	case TRY_REGISTER_PUT:
+		if (t->a >> 16 < BLOCKS && (t->a & 0xffff) < blocks[t->a >> 16].size) {
+			wr(block[t->a >> 16] + (t->a & 0xffff), t->b);
+			return 1;
+		}
+		return 0;
+	case TRY_WAIT:          hakios_wait_ms(MIN(t->a, 5000), false); return 1;
+	case TRY_TABLE:         return table(t->a == 0 ? "init" : t->a == 1 ? "res" : "link", t->a == 0 ? ~0u : mode_n);
+	case TRY_SETTINGS:      return settings_put(&now);
+	case TRY_LINES:
+		for (unsigned i = 0; i < 1000; i++) {
+			v = rd(block[RECEIVER] + 0x700);
+			some |= v;
+			all &= v;
+			spin_us(20);
+		}
+		return all << 16 | (some & 0xffff);
+	case TRY_POWER:         return hakios_exynos_power_read(t->a, &v) ? v : ~0u;
+	case TRY_POWER_PUT:     return hakios_exynos_power_write(t->a, t->b);
+	case TRY_MODE:
+		mode_n = t->a < MODES ? t->a : 0;
+		now = (struct settings){ modes[mode_n].frame_length / 2, 2 * GAIN_UNITY, 0 };
+		limits(&modes[mode_n], &now);
+		return now.frame_lines;
+	default:                return ~0u;
+	}
+}
+
+static int
+camera_open_try(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+try_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	const uint32_t n = (uint32_t)(uio_resid(uio) / (user_ssize_t)sizeof(tries[0]));
+	int error;
+
+	if (n == 0 || n > sizeof(tries) / sizeof(tries[0])) {
+		return EINVAL;
+	}
+	if ((error = uiomove((caddr_t)tries, (int)(n * sizeof(tries[0])), uio)) != 0) {
+		return error;
+	}
+	(void)hakios_bus_errors(true, NULL);
+	for (tried = 0; tried < n; tried++) {
+		uint64_t was = 0;
+		uint32_t errors;
+
+		try_answers[tried] = try_one(&tries[tried]);
+		if ((errors = hakios_bus_errors(true, &was)) != 0) {
+			hakios_say("camera: try %u (%u %x %x): %u errors of the bus\n", tried, tries[tried].what, tries[tried].a, tries[tried].b, errors);
+			tried++;
+			break;
+		}
+	}
+	(void)hakios_bus_errors(false, NULL);
+	return 0;
+}
+
+static int
+try_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	return uiomove((caddr_t)try_answers, (int)MIN((user_ssize_t)(tried * sizeof(try_answers[0])), uio_resid(uio)), uio);
+}
+
+static const struct cdevsw try_cdevsw = {
+	.d_open = camera_open_try, .d_close = camera_open_try, .d_read = try_read, .d_write = try_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
 static void
 camera_thread(__unused void *argument, __unused wait_result_t result)
 {
@@ -1187,6 +1290,9 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 	}
 	if (level == 6) {
 		all_apart();
+		if ((major = cdevsw_add(-1, &try_cdevsw)) >= 0) {
+			(void)devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "hakios-camera-try");
+		}
 		return;
 	}
 	if ((major = cdevsw_add(-1, &camera_cdevsw)) < 0 ||
