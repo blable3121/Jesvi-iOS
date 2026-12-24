@@ -12,7 +12,8 @@
 #define HAKIOS_MMIO_TEST 1
 #include "board/s2mpb02.c"
 
-uint32_t hakios_exynos_bank_busy;
+uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
+boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)

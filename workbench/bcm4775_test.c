@@ -25,7 +25,8 @@ static void fast_wait(void *event, uint32_t ms) { assert_wait_timeout(event, THR
 #define KERNEL 1
 #include "board/bcm4775.c"
 #include "board/motion.c"
-uint32_t hakios_exynos_bank_busy;
+uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
+boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
 
 extern char log_text[];
 static int failures;

@@ -13,7 +13,8 @@ void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 #define HAKIOS_MMIO_TEST 1
 #include "board/max77705.c"
 
-uint32_t hakios_exynos_bank_busy;
+uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
+boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)

@@ -33,6 +33,24 @@ static vm_offset_t exynos_pins[PINS_BLOCKS];
 #define PIN_OUTPUT                      1u
 #define PIN_INTERRUPT                   0xfu    /* (its level can still be read) */
 
+/*
+ * A bank's word is changed by reading and writing it, and two drivers may have pins in one bank (the touch screen's bus and the
+ * back camera's, gpp5): one at a time, and nothing in between, or one's change takes the other's back.
+ */
+extern uint32_t hakios_exynos_pins_busy;        /* (board/board.c) */
+
+static inline void
+exynos_pins_change(vm_offset_t at, uint32_t clear, uint32_t set)
+{
+	const boolean_t were_on = ml_set_interrupts_enabled(FALSE);
+
+	while (__atomic_exchange_n(&hakios_exynos_pins_busy, 1, __ATOMIC_ACQUIRE) != 0) {
+	}
+	wr(at, (rd(at) & ~clear) | set);
+	__atomic_store_n(&hakios_exynos_pins_busy, 0, __ATOMIC_RELEASE);
+	ml_set_interrupts_enabled(were_on);
+}
+
 static inline bool
 exynos_pins_map(void)
 {
@@ -53,9 +71,7 @@ exynos_pin_field(unsigned pin, unsigned reg)
 static inline void
 exynos_pin_set_field(unsigned pin, unsigned reg, uint32_t value)
 {
-	uint32_t word = rd(PIN_BANK(pin) + reg);
-
-	wr(PIN_BANK(pin) + reg, (word & ~(0xfu << (PIN_OF(pin) * 4))) | value << (PIN_OF(pin) * 4));
+	exynos_pins_change(PIN_BANK(pin) + reg, 0xfu << (PIN_OF(pin) * 4), value << (PIN_OF(pin) * 4));
 }
 
 static inline bool
@@ -73,9 +89,7 @@ exynos_pin_function(unsigned pin, uint32_t function)
 static inline void __attribute__((unused))
 exynos_pin_drive(unsigned pin, bool high)
 {
-	const uint32_t levels = rd(PIN_BANK(pin) + BANK_LEVEL), bit = 1u << PIN_OF(pin);
-
-	wr(PIN_BANK(pin) + BANK_LEVEL, high ? levels | bit : levels & ~bit);
+	exynos_pins_change(PIN_BANK(pin) + BANK_LEVEL, 1u << PIN_OF(pin), high ? 1u << PIN_OF(pin) : 0);
 	exynos_pin_function(pin, PIN_OUTPUT);
 }
 
@@ -109,7 +123,7 @@ static inline void
 i2c_gpio_line(unsigned pin, bool high)
 {
 	if (!high) {
-		wr(PIN_BANK(pin) + BANK_LEVEL, rd(PIN_BANK(pin) + BANK_LEVEL) & ~(1u << PIN_OF(pin)));
+		exynos_pins_change(PIN_BANK(pin) + BANK_LEVEL, 1u << PIN_OF(pin), 0);
 	}
 	exynos_pin_set_field(pin, BANK_FUNCTION, high ? PIN_INPUT : PIN_OUTPUT);
 }

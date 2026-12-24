@@ -281,7 +281,8 @@ void HakiosHapticsReady(void) { }
 bool hakios_audio_volume(uint32_t *b, bool *m, uint32_t *g) { *b = volume_below; *m = volume_muted; *g = volume_changes; return volume_changes != 0; }
 bool hakios_audio_recording_fed(void) { return false; }
 void hakios_audio_record_fed(const int16_t *f, uint32_t n) { (void)f; (void)n; }
-uint32_t hakios_exynos_bank_busy;
+uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
+boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
 
 static uint32_t
 level_of(uint8_t address)

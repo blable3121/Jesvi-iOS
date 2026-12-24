@@ -15,7 +15,7 @@
 #define HAKIOS_MMIO_TEST 1
 #include "board/exynos_camera.c"
 
-uint32_t hakios_exynos_bank_busy;
+uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
 uint64_t loader_recording[3];
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -461,6 +461,8 @@ main(int argc, char **argv)
 		phone.name = "x1s";
 	} else if (strcmp(what, "full_size") == 0 || strcmp(what, "back_full_size") == 0) {
 		boot_args = "cam=5 lowdma=0xd8000000 cam_mode=1";
+	} else if (strcmp(what, "back") == 0) {
+		boot_args = "cam=5 lowdma=0xd8000000 cam_mode=0";
 	}
 	pthread_create(&world, NULL, frames_come, NULL);
 	hakios_exynos_camera_init();

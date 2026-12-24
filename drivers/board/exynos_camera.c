@@ -7,7 +7,8 @@
  *   cam=2        the sensor powered once at boot and asked what it is, then all of it down again
  *   cam=5        the same, and frames for Darwin whenever somebody reads the device
  *   cam=6, 7     a device for finding out what a sensor wants (/dev/hakios-camera-try), alone or beside the frames
- *   cam_mode=N   the usual mode: 0 1824x1368 and 1984x1488 (pixels made one), 1 3648x2736 and 4000x3000; all 30 frames a second
+ *   cam_mode=N   the usual mode: 0 1824x1368 and 1984x1488, 1 3648x2736 and 4000x3000; all 30 frames a second. Else the front one's
+ *                is 0, the back one's 1: its nine pixels made one lie evenly, four of those made one again do not (doubled edges)
  *
  * What is where (the phone's device tree; Samsung's cmucal-sfr.c and is-hw-csi-v5_3.h for the registers). The front one:
  *
@@ -58,7 +59,7 @@
 #include "mmio.h"
 #include "time.h"
 #define I2C_GPIO_OWN_PINS
-#define I2C_GPIO_HALF_US        1       /* (the registers' own time comes to it: some 250 kHz) */
+#define I2C_GPIO_HALF_US        0       /* (these take 1 MHz; the pins' registers are slower than that by themselves) */
 #include "exynos_pins.h"
 #include "exynos_power.h"
 #include "s2mpb02.h"
@@ -117,7 +118,7 @@ static vm_offset_t block[BLOCKS];
 #define IDLE_MS                 1000u
 #define SENSOR_IS_LATE          2u                              /* frames until an exposure asked for is one's */
 
-static uint32_t level, mode_usual, mode_n;
+static uint32_t level, mode_usual = ~0u, mode_n;
 static bool part_up, sensor_up, clocks_up, lens_up, broken;
 static volatile bool flowing, leaving;
 static uint32_t top_found[6];                   /* (of TOP, the bus's selector and divider and then the sensor's clock: see clocks_on()) */
@@ -137,7 +138,7 @@ static struct camera {
 	uint16_t phy, writer, input;    /* of PHYS, WRITERS and SYSTEM (what comes to the writer: INPUT_IS there) */
 	uint8_t input_is, receiver, reset_bit;
 	bool three_wires;               /* C-PHY */
-	uint32_t interrupt, gain_most, digital_unity;
+	uint32_t interrupt, gain_most, digital_unity, usual;    /* usual: its mode without cam_mode= */
 	struct supply supplies[8];
 
 	bool there, attached;
@@ -164,7 +165,7 @@ static struct camera {
 	.reset = EXYNOS_PIN(PINS_CMGP, 0x2c0, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 0),
 	.clock = { 0x1018, 0x1814, 0x201c, 0x3004 }, .request = 0x3070,
 	.phy = 0x2300, .writer = 0x3000, .input = 0x41c, .input_is = 4, .receiver = RECEIVER4, .reset_bit = 2, .three_wires = true,
-	.interrupt = 32 + 190, .gain_most = 0x600, .digital_unity = 0x0100,
+	.interrupt = 32 + 190, .gain_most = 0x600, .digital_unity = 0x0100, .usual = 1,
 	.supplies = {
 		{ "BUCK2", 0x0d, 0xc0, 0x0e, 0x90, 0 }, { "LDO7", 0x24, 0x80, 0x24, 0x30, 0 },
 		{ "the 2.8 V", 0, 0, 0, 0, EXYNOS_PIN(PINS_CMGP, 0x000, 0) }, { "LDO1", 0x1e, 0x80, 0x1e, 0x24, 0 },
@@ -783,6 +784,12 @@ ms_now(void)
 	return ns / NSEC_PER_MSEC;
 }
 
+static uint32_t
+usual_of(const struct camera *c)
+{
+	return MIN(mode_usual == ~0u ? c->usual : mode_usual, MODES(c) - 1);
+}
+
 /* what is asked for made what the sensor takes; no frame length: the shortest that holds the exposure */
 static void
 limits(const struct ctab_mode *m, struct settings *s)
@@ -913,7 +920,12 @@ session(void)
 	overtaken = 0;
 	lck_mtx_unlock(&lock);
 
-	up = part_power() && sensor_power() && writer_set(m) && receiver_set(m) && sensor_start();
+	up = part_power() && sensor_power() && writer_set(m) && receiver_set(m);
+	if (up && !sensor_start()) {            /* (once more, from its supplies on) */
+		sensor_down();
+		hakios_wait_ms(20, false);
+		up = sensor_power() && sensor_start();
+	}
 	if (up) {
 		lck_mtx_lock(&lock);
 		streaming = true;
@@ -1110,7 +1122,7 @@ camera_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (c.a >= CAMERAS || !cameras[c.a].there) {
 			return EINVAL;
 		}
-		c.b = c.b == ~0u ? MIN(mode_usual, MODES(&cameras[c.a]) - 1) : c.b;
+		c.b = c.b == ~0u ? usual_of(&cameras[c.a]) : c.b;
 		if (c.b >= MODES(&cameras[c.a])) {
 			return EINVAL;
 		}
@@ -1176,7 +1188,7 @@ start(void)
 	}
 	for (unsigned i = CAMERAS; i-- > 0; ) {
 		if ((cameras[i].there = tables_of(&cameras[i]))) {
-			change_to(&cameras[i], MIN(mode_usual, MODES(&cameras[i]) - 1));
+			change_to(&cameras[i], usual_of(&cameras[i]));
 			any = true;
 		}
 	}
@@ -1332,7 +1344,7 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 	hakios_wait_ms(50, false);
 	for (unsigned i = CAMERAS; i-- > 0; ) {
 		if (cameras[i].there) {
-			change_to(&cameras[i], MIN(mode_usual, MODES(&cameras[i]) - 1));
+			change_to(&cameras[i], usual_of(&cameras[i]));
 			cam->there = sensor_power() && sensor_known();
 			sensor_down();
 			hakios_say("camera: the %s sensor %s\n", cam->name, cam->there ? "answers" : "is NOT there: no such camera");
@@ -1345,7 +1357,7 @@ camera_thread(__unused void *argument, __unused wait_result_t result)
 	if (first == NULL || level < 5) {
 		return;
 	}
-	change_to(first, MIN(mode_usual, MODES(first) - 1));
+	change_to(first, usual_of(first));
 	if (level >= 6) {
 		if ((major = cdevsw_add(-1, &try_cdevsw)) >= 0) {
 			(void)devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "hakios-camera-try");

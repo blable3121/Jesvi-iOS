@@ -33,7 +33,9 @@ struct i2c_gpio {
 static inline void
 i2c_gpio_half_bit(void)
 {
-	spin_us(I2C_GPIO_HALF_US);
+	if (I2C_GPIO_HALF_US != 0) {            /* (0: the registers' own time is enough of a wait) */
+		spin_us(I2C_GPIO_HALF_US);
+	}
 }
 
 #ifndef I2C_GPIO_OWN_PINS
@@ -103,8 +105,8 @@ i2c_gpio_bit(const struct i2c_gpio *bus, bool out)
 	i2c_gpio_line(bus->sda, out);
 	i2c_gpio_half_bit();
 	i2c_gpio_line(bus->scl, true);
-	for (unsigned stretched = 0; !i2c_gpio_level(bus->scl) && stretched < I2C_GPIO_STRETCH_US / I2C_GPIO_HALF_US; stretched++) {
-		i2c_gpio_half_bit();    /* (a device may hold the clock low until it is ready) */
+	for (unsigned stretched = 0; !i2c_gpio_level(bus->scl) && stretched < I2C_GPIO_STRETCH_US / (I2C_GPIO_HALF_US + !I2C_GPIO_HALF_US); stretched++) {
+		spin_us(I2C_GPIO_HALF_US + !I2C_GPIO_HALF_US);    /* (a device may hold the clock low until it is ready) */
 	}
 	i2c_gpio_half_bit();
 	in = i2c_gpio_level(bus->sda);

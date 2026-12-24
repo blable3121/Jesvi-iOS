@@ -23,6 +23,7 @@
 
 static const struct hakios_board *found;
 
+uint32_t hakios_exynos_pins_busy;       /* a bank's word is being changed (exynos_pins.h) */
 uint32_t hakios_exynos_bank_busy;       /* whose turn it is on a bank of pins two drivers share (exynos_pins.h) */
 static bool looked;
 
