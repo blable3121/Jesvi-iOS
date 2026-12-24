@@ -9,12 +9,13 @@
  * What a computer sends: "HKAPP1 BYTES NAME\n" as one piece, then the IPA's bytes. What it is told: "ready", "getting N %",
  * "installing N %", "done: NAME" or "failed: WHY".
  *
- * The App Store application's page of sources (components/store/sources.m) asks over APPD_SOCKET for a file it has loaded.
+ * The Home Screen's Install IPA (sb_installer.m) asks over APPD_SOCKET for a file that is on the phone.
  *
  * For whoever works on the system itself, and only when it was started with drop_run=1: a file whose name begins with
  * "RUN " is a program; it is run as root with the words after that, and what it says goes into the log.
  */
 #import <Foundation/Foundation.h>
+#import <copyfile.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -306,7 +307,7 @@ serve(void)
 	}
 }
 
-/* One request of the App Store application's page. */
+/* One request of the Home Screen's. */
 static void
 serve_client(int client)
 {
@@ -318,7 +319,7 @@ serve_client(int client)
 
 	(void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
 	if (getsockopt(client, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) != 0 || proc_pidpath(pid, path, sizeof(path)) <= 0 ||
-	    strlen(path) < strlen(APPD_CLIENT) || strcmp(path + strlen(path) - strlen(APPD_CLIENT), APPD_CLIENT) != 0) {
+	    strcmp(path, APPD_CLIENT) != 0) {
 		printf("hakios-appd: process %d is not served\n", pid);
 		fflush(stdout);
 		return;
@@ -339,8 +340,9 @@ serve_client(int client)
 	pthread_mutex_lock(&one_at_a_time);
 	(void)mkdir(PLACE, 0755);
 	(void)chown(PLACE, 501, 501);
-	/* (out of the application's own place, which Apple's installer may not read) */
-	if (rename(line + sizeof(APPD_INSTALL) - 1, STORE_PLACE) != 0) {
+	/* (a copy, which takes no room on APFS: Apple's installer uses up what it is given) */
+	(void)unlink(STORE_PLACE);
+	if (copyfile(line + sizeof(APPD_INSTALL) - 1, STORE_PLACE, NULL, COPYFILE_CLONE) != 0 || chown(STORE_PLACE, 501, 501) != 0) {
 		tell(client, "failed: %s", strerror(errno));
 	} else {
 		@autoreleasepool {
@@ -402,7 +404,7 @@ main(int argc, char **argv)
 		}
 	}
 	if (pthread_create(&store, NULL, serve_store, NULL) != 0) {
-		printf("hakios-appd: no thread for the App Store's page\n");
+		printf("hakios-appd: no thread for the Home Screen\n");
 	}
 	for (int tries = 0; (box = open(NODE, O_RDWR | O_CLOEXEC)) < 0; tries++) {
 		if (tries == 60) {

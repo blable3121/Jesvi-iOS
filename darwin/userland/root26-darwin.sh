@@ -491,8 +491,8 @@ echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.
 echo "/hakios/lib/libhakios-bluetool.dylib BlueTool" >> $T/etc/inject.conf
 # SpringBoard: the Dynamic Island, round the camera's punch hole (boot-arg island=0: none; src: components/island/inject_island.c)
 echo "/hakios/lib/libhakios-island.dylib SpringBoard" >> $T/etc/inject.conf
-# the App Store application: the applications of the sources its owner adds (components/store/sources.m)
-echo "/hakios/lib/libhakios-sources.dylib AppStore" >> $T/etc/inject.conf
+# Install IPA in the Home Screen's edit menu (components/installer/sb_installer.m)
+echo "/hakios/lib/libhakios-installer.dylib SpringBoard" >> $T/etc/inject.conf
 # the phone's name kept, and Siri without its wait for fairplayd (components/name, components/siri)
 cat >> $T/etc/inject.conf <<'NAMES'
 /hakios/lib/libhakios-name.dylib lockdownd
