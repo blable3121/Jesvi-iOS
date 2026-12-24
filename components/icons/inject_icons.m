@@ -18,8 +18,6 @@
 #import <objc/message.h>
 #import <stdatomic.h>
 #import <sys/acl.h>
-#include <pwd.h>
-#include <unistd.h>
 
 #define SAY_WHO         "icons"
 #import "../objc_replace.h"
@@ -152,66 +150,9 @@ store_keep(void)
 		acl_free(list);
 		say("the access control list of \"%s\" taken off", name.UTF8String);
 	}
-	/*
-	 * The program also wants the store's owner by name (fileOwnerAccountName, "_iconservices": its own account). It starts
-	 * before the directory service answers, the name was then nil, and the store went. Its own name is waited for.
-	 */
-	struct passwd *own = getpwuid(geteuid());
-	unsigned waited = 0;
-
-	for (; own == NULL && waited < 10000; waited += 50) {
-		usleep(50 * 1000);
-		own = getpwuid(geteuid());
-	}
 	for (NSString *name in stores) {
-		NSString *path = [caches stringByAppendingPathComponent:name];
-
-		say("the account %u is %s after %u ms; the store's owner: %s, its list: %s, made for build %s", geteuid(), own != NULL ? own->pw_name : "(no name)", waited,
-		    [[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL].fileOwnerAccountName ?: @"(no name)" UTF8String], acl_get_file(path.fileSystemRepresentation, ACL_TYPE_EXTENDED) != NULL ? "there" : "none",
-		    [[[NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"__cache_info__"]] description] ?: @"(none)" UTF8String]);
 		say("%s: %lu files as the last start left them", name.UTF8String, (unsigned long)[NSFileManager.defaultManager
 		    contentsOfDirectoryAtPath:[caches stringByAppendingPathComponent:name] error:NULL].count);
-	}
-}
-
-/*
- * The store emptied by order. LaunchServices says "CoreTypes" has changed (clearCachedItemsForBundeID:, its name there) each
- * time its daemon has gone over the system's programs, which an iPhone's does after an update and this one's at every
- * start: every icon went, and was drawn again. In the first minutes after the start such an order is answered as done and
- * not carried out: a store of another system went before it (the build it was made for is looked at first). Later ones are.
- */
-#define ORDERS_IGNORED_S        300
-static void (*old_clear_of)(id, SEL, NSString *, void (^)(BOOL, NSError *));
-static void (*old_clear)(id, SEL, void (^)(BOOL, NSError *));
-
-static bool
-clear_ignored(NSString *what)
-{
-	const uint64_t up = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC;
-	const bool ignored = up < ORDERS_IGNORED_S;
-
-	say("told by %d, %llu s after the start, to empty the store (%s): %s", [NSXPCConnection currentConnection].processIdentifier, up, what.UTF8String,
-	    ignored ? "kept" : "done");
-	return ignored;
-}
-
-static void
-new_clear_of(id self, SEL _cmd, NSString *bundle, void (^reply)(BOOL, NSError *))
-{
-	if ([bundle rangeOfString:@"coretypes" options:NSCaseInsensitiveSearch].length == 0 || !clear_ignored(bundle)) {
-		old_clear_of(self, _cmd, bundle, reply);
-	} else if (reply != nil) {
-		reply(YES, nil);
-	}
-}
-
-static void
-new_clear(id self, SEL _cmd, void (^reply)(BOOL, NSError *))
-{
-	if (!clear_ignored(@"all of it")) {
-		old_clear(self, _cmd, reply);
-	} else if (reply != nil) {
-		reply(YES, nil);
 	}
 }
 
@@ -254,14 +195,6 @@ start(void)
 		(void)replace(class, names, 1);
 	}
 	if (strcmp(getprogname(), "iconservicesagent") == 0) {
-		static const struct method orders[] = {
-			{ "clearCachedItemsForBundeID:reply:", "v@@", (IMP)new_clear_of, &old_clear_of },
-			{ "clearAllCachedItemsWithReply:", "v@", (IMP)new_clear, &old_clear },
-		};
-
-		if ((class = objc_getClass("IconCacheService")) != Nil) {
-			(void)replace(class, orders, 2);
-		}
 		store_keep();
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 			store_seen();
