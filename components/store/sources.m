@@ -3,9 +3,9 @@
  *
  * Apple's own pages want an account's session that is signed by Apple's FairPlay, which is not there on such a phone: they
  * stay empty. Over them comes one page: what the added sources offer (lists in the form AltStore and SideStore read), a
- * search, a page for each application, GET, OPEN; and an IPA that is on the phone already (Files, Safari's downloads) is
- * installed from there. The sources it begins with (FIRST_SOURCES) are the makers' own lists and one of open-source
- * applications picked by hand (picks.json, made by tools/app-picks.py); the owner takes away and adds. Apple's catalog is not shown: what is in it cannot be had without Apple's own signature and keys.
+ * search, a page for each application, GET, OPEN. And first of all a button that installs an IPA that is on the phone (Files,
+ * Safari's downloads), as tools/app-installer does from a computer. No source is there from the start and nothing is asked of
+ * anybody before one was added. Apple's catalog is not shown: what is in it cannot be had without Apple's own signature and keys.
  *
  * GET loads the IPA and has it installed by hakios-appd (components/installer/appd.m): "INSTALL PATH\n" over APPD_SOCKET,
  * answered by the lines "installing N %", "done: NAME", "failed: WHY". Said on /dev/console: "hakios-sources: ...".
@@ -27,16 +27,6 @@
 #include "../installer/appd.h"
 
 #define SOURCES         @"HakiosSources"
-#define FIRST_SOURCES   @[ \
-	@"https://raw.githubusercontent.com/blable3121/Jesvi-iOS/ios27-c2s/components/store/picks.json", \
-	@"https://apps.altstore.io/", \
-	@"https://community-apps.sidestore.io/sidecommunity.json", \
-	@"https://alt.getutm.app", \
-	@"https://altstore.oatmealdome.me", \
-	@"https://provenance-emu.com/apps.json", \
-	@"https://alt.crystall1ne.dev", \
-	@"https://pokemmo.com/altstore/", \
-]
 #define LIST_MOST       (32 << 20)      /* bytes of a list: more is no list */
 #define CHANGED         @"HakiosSourcesChanged"
 
@@ -164,7 +154,7 @@ read_list(NSData *data, NSString *source, NSString **name)
 
 - (NSArray<NSString *> *)sources
 {
-	return [NSUserDefaults.standardUserDefaults stringArrayForKey:SOURCES] ?: FIRST_SOURCES;
+	return [NSUserDefaults.standardUserDefaults stringArrayForKey:SOURCES] ?: @[];
 }
 
 - (void)setSources:(NSArray<NSString *> *)sources
@@ -319,11 +309,14 @@ read_list(NSData *data, NSString *source, NSString **name)
 
 - (void)ended:(NSString *)identifier why:(NSString *)why
 {
+	const BOOL a_file = [identifier.pathExtension.lowercaseString isEqualToString:@"ipa"];
+
 	say(@"%@", why != nil ? @"an application was NOT installed" : @"an application was installed");
 	[self.states removeObjectForKey:identifier];
 	[self changed];
-	if (why != nil) {
-		UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Not Installed" message:why
+	if (why != nil || a_file) {
+		UIAlertController *alert = [UIAlertController alertControllerWithTitle:why != nil ? @"Not Installed" : @"Installed"
+		    message:why ?: [identifier stringByAppendingString:@" is on your Home Screen."]
 		    preferredStyle:UIAlertControllerStyleAlert];
 		UIViewController *top = nil;
 
@@ -779,13 +772,15 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
 	UIView *around = [UIView new];
 
-	title.text = @"No Sources";
-	words.text = @"Apple's own store needs a real iPhone. Add a source for AltStore or SideStore to get apps here.";
+	title.text = @"Install Apps";
+	words.text = @"Choose a decrypted .ipa file from Files or your downloads.";
 	words.textAlignment = NSTextAlignmentCenter;
-	look.title = @"Add Source";
+	look.title = HKStore.shared.file != nil ? @"Installing…" : @"Install IPA";
+	look.buttonSize = UIButtonConfigurationSizeLarge;
 	look.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
 	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
-	[button addTarget:self action:@selector(first) forControlEvents:UIControlEventTouchUpInside];
+	button.enabled = HKStore.shared.file == nil;
+	[button addTarget:self action:@selector(pick) forControlEvents:UIControlEventTouchUpInside];
 	UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ title, words, button ]];
 	all.axis = UILayoutConstraintAxisVertical;
 	all.alignment = UIStackViewAlignmentCenter;
@@ -806,12 +801,6 @@ label(UIFontTextStyle style, UIColor *color, NSInteger lines)
 	words.text = HKStore.shared.apps.count == 0 ? @"Loading…" : @"No Results";
 	words.textAlignment = NSTextAlignmentCenter;
 	return words;
-}
-
-- (void)first
-{
-	[self sources];
-	[(HKSourcesPage *)self.navigationController.topViewController add];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table
