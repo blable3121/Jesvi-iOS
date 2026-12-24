@@ -99,5 +99,43 @@ check "and on to the kernel with it" grep -aq "jumping to" "$W/identity.log"
 head -c 100 /dev/zero > "$W/junk.bin"
 boot "" "$W/junk.log" "$W/junk.bin"
 check "junk as an identity: said, and the one built in kept" grep -aq "identity: the payload's is not one (100 bytes)" "$W/junk.log"
+
+# a phone that starts by itself (--own-start): not a word on the console, the logo on the screen, and on to the kernel; what
+# it did is read out of the machine's memory, where the loader's log is. SCREEN=FILE.ppm keeps the picture.
+python3 - "$W/logo.hk" <<'PY'
+import struct, sys
+open(sys.argv[1], 'wb').write(b'HKLOGO2\0' + struct.pack('<II', 40, 20) + bytes([0x20, 0x80, 0xe0, 0]) * 800)
+PY
+python3 "$HERE/../arch/arm64/boot/mkpayload.py" -o "$W/payload.bin" kernel="$W/kernel" bootlogo="${LOGO:-$W/logo.hk}" \
+	--cmdline "identity=0123456789abcdef" --usb --own-start > /dev/null
+cp "${FIRMWARE%CODE.fd}VARS.fd" "$W/vars.fd" 2> /dev/null || truncate -s 64M "$W/vars.fd"
+( for _ in $(seq 60); do sleep 1; grep -aq "jumping to" "$W/ram" 2> /dev/null && break; done; sleep 1
+  echo "screendump ${SCREEN:-$W/screen.ppm}"; sleep 2; echo quit ) |
+	timeout 120 "$QEMU" -M "virt,gic-version=$QEMU_GIC" -cpu "$QEMU_CPU" -m 4G \
+	-object memory-backend-file,id=ram,size=4G,mem-path="$W/ram",share=on -machine memory-backend=ram \
+	-drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" -drive if=pflash,format=raw,file="$W/vars.fd" \
+	-drive file=fat:rw:"$W/esp",format=raw,if=virtio -device virtio-rng-pci -device ramfb \
+	-device loader,file="$W/payload.bin",addr=0xF0000000,force-raw=on \
+	-nic none -display none -serial file:"$W/own.log" -monitor stdio -no-reboot > /dev/null 2>&1
+check "a phone that starts by itself: on to the kernel" grep -aq "jumping to [0-9a-f]" "$W/ram"
+check "and says nothing where it can be seen" bash -c "! grep -aq 'XNULOADER\|platform \|kernel' '$W/own.log'"
+check "but its logo is there, in the middle, and nothing around it" python3 - "${SCREEN:-$W/screen.ppm}" "${LOGO:-$W/logo.hk}" <<'PY'
+import struct, sys
+data, logo = open(sys.argv[1], 'rb').read(), open(sys.argv[2], 'rb').read()
+magic, width, height, most = data.split(None, 4)[:4]
+width, height, pixels = int(width), int(height), data[len(data) - int(width) * int(height) * 3:]
+w, h = struct.unpack_from('<II', logo, 8)
+x0, y0 = (width - w) // 2, (height - h) // 2
+wrong = 0
+for y in range(height):
+    row = bytearray(width * 3)
+    if y0 <= y < y0 + h:
+        part = logo[16 + (y - y0) * w * 4:16 + (y - y0 + 1) * w * 4]
+        for k in range(3):
+            row[x0 * 3 + k:(x0 + w) * 3:3] = part[2 - k::4]
+    wrong += row != pixels[y * width * 3:(y + 1) * width * 3]
+print(f'{width}x{height}, a logo of {w}x{h}: {wrong} rows are not as they should be')
+sys.exit(wrong != 0)
+PY
 [ $failed = 0 ] && echo "loader_boot_test: ok"
 exit $failed

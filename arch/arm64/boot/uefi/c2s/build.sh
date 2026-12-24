@@ -22,6 +22,10 @@ cp "$HERE/StartLoader.c" "$HERE/StartLoader.h" "$LIBRARY/"
 rm -rf Platforms/Samsung/c2sPkg
 cp -r "$HERE/c2sPkg" Platforms/Samsung/c2sPkg
 cp "$HERE/c2s.toml" Resources/Configs/c2s.toml
+# BOOT_LOGO=FILE.bmp: the picture UEFI shows (24 or 8 bits, not wider or higher than two fifths of the screen); without
+# it Mu-Silicium's own
+LOGO=Silicon/Silicium/SiliciumPkg/Include/Resources/BootLogo.bmp
+if [ -n "${BOOT_LOGO:-}" ]; then cp "$BOOT_LOGO" "$LOGO"; else git checkout -q -- "$LOGO"; fi
 # build_uefi.py packs an image of its own at the end, which nothing here uses: it wants a device tree for that
 [ -f Resources/DTBs/c2s.dtb ] || cp Resources/DTBs/c1s.dtb Resources/DTBs/c2s.dtb
 # what the shim does beyond Mu-Silicium's own: the payload put in its place, and the phone back in recovery if this hangs

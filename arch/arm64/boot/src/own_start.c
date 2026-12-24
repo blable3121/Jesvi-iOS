@@ -17,7 +17,6 @@
  */
 #define OWN_ALONE_MS            1200            /* for a computer to be noticed at all */
 #define OWN_CABLE_MS            3000            /* ... and, once one is, for it to say something */
-#define OWN_WELL_SECONDS        60
 #define OWN_THERE_SECONDS       30              /* a computer that spoke this short a time ago is there */
 
 enum own_next { OWN_STAY, OWN_OFF, OWN_AGAIN, OWN_RECOVERY };
@@ -105,6 +104,7 @@ own_start(void)
 		}
 		began = READ_SYSREG(CNTVCT_EL0);
 		own_running = 1;
+		loader_ctx[CTX_REASON] = 0;     /* (a kernel that hangs says none: not the one before it) */
 		started = run_kernel(0, 0);
 		own_running = 0;
 		switch (own_start_next(started, loader_ctx[CTX_REASON], seconds_since(began),

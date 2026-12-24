@@ -68,3 +68,7 @@ core_number(const struct platform *plat, uint64_t mpidr)
 	}
 	return -1;
 }
+
+/* own_start.c, the phone started by itself: the computer has gone after so long without a word; the kernel works after so long */
+#define OWN_SILENCE_SECONDS     120
+#define OWN_WELL_SECONDS        60

@@ -23,7 +23,6 @@ static int payload_is_own = 1;          /* nothing has been sent in the place of
 /* own_start.c: until when the loader waits for commands: LOADER_STAYS, for good; _A_WHILE, until the computer is silent */
 enum { LOADER_STAYS = 1, LOADER_STAYS_A_WHILE };
 static int loader_stays;
-#define OWN_SILENCE_SECONDS     120
 static usb_device_descriptor_set usb_set;       /* what usb_start() told the controller, for another start (usb_lend.c) */
 
 static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
