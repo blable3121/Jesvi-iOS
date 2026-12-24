@@ -141,7 +141,7 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 	wires(&chip);
 }
 
-static struct hakios_board phone = { .soc = "exynos990" };
+static struct hakios_board phone = { .name = "c2s", .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
 static bool screen;
 bool hakios_backlight_display_on(void) { return screen; }

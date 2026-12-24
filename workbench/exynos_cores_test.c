@@ -21,7 +21,7 @@ void (*psci_smp_core_power)(uint32_t phys_id, bool off);
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
-static struct hakios_board phone = { .soc = "exynos990" };
+static struct hakios_board phone = { .name = "c2s", .soc = "exynos990" };
 const struct hakios_board *hakios_board(void) { return &phone; }
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 

@@ -263,7 +263,8 @@ charger_change(uint8_t reg, uint8_t clear, uint8_t set)
  * and takes the rest from its battery. Samsung's own numbers for this battery (the phone's device tree, sec_battery;
  * facts): it is charged between 0 and 50 degrees, slower when it is cold, and to a lower voltage from 42 on; the voltage
  * goes down with its age. While the screen is on it gets 1 A at most (SIOP): the phone warms itself enough then.
- * Boot-arg charge=0: all left as the firmware had it.
+ * Boot-arg charge=0: all left as the firmware had it; so it is on any phone but the Note20 Ultra (c2s), whose battery the
+ * limits are for. Before charge=1 on another: that battery's own limits, from its device tree.
  */
 extern bool hakios_backlight_display_on(void);
 volatile uint32_t hakios_battery_alone;         /* not 0 (written from the host): on the battery, cable or not, to measure what it gives */
@@ -507,7 +508,7 @@ battery_thread(__unused void *argument, __unused wait_result_t result)
 	struct hakios_battery_state b;
 	int said = 0;
 	unsigned looks = 0;
-	uint32_t charge = 1;
+	uint32_t charge = strcmp(hakios_board()->name, "c2s") == 0;     /* (the limits are this battery's, not another phone's) */
 	uint32_t each = 6;                                      /* (boot-arg battery_say=N: every Nth look said, to measure by) */
 	bool silent = false;
 

@@ -295,7 +295,7 @@ static void
 links_off(void)
 {
 	static const uint32_t links[] = { 0x1586071c, 0x15860720 };
-	uint32_t mask = 3;
+	uint32_t mask = strcmp(hakios_board()->name, "c2s") == 0 ? 3 : 0;       /* (another phone may have something on them) */
 
 	(void)PE_parse_boot_argn("links", &mask, sizeof(mask));
 	for (unsigned i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
@@ -324,7 +324,7 @@ modem_low(void)
 		{ 0x107300c0, 3 },      /* gpg1-3 */
 		{ 0x10730060, 6 },      /* gpp8-6 */
 	};
-	uint32_t on = 1, held = 0;
+	uint32_t on = strcmp(hakios_board()->name, "c2s") == 0, held = 0;       /* (another phone's pins may be something else's) */
 
 	(void)PE_parse_boot_argn("modem_low", &on, sizeof(on));
 	for (unsigned i = 0; on != 0 && i < sizeof(pins) / sizeof(pins[0]); i++) {
