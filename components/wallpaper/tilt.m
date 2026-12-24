@@ -68,6 +68,25 @@ lock_screen_shows(void)
 	    is(call(objc_getClass("SBBacklightController"), "sharedInstanceForMainDisplayIfExists"), "screenIsOn");
 }
 
+static char tilt_args[1024];
+
+/* boot-arg tilt_say=1: what there is, for finding out what is to be moved */
+static void
+tell(int fd, CALayer *layer, unsigned depth)
+{
+	const CGRect f = layer.frame;
+	id view = layer.delegate;
+
+	if (layer == nil || depth > 14 || layer.hidden || layer.opacity < 0.01f) {
+		return;
+	}
+	dprintf(fd, "tilt: %*s%s %s %.0f,%.0f %.0fx%.0f o%.2f%s\n", depth * 1, "", object_getClassName(layer), view ? object_getClassName(view) : "-",
+	    f.origin.x, f.origin.y, f.size.width, f.size.height, (double)layer.opacity, layer.contents ? " c" : "");
+	for (CALayer *under in layer.sublayers) {
+		tell(fd, under, depth + 1);
+	}
+}
+
 /* Every quarter of a second: whether the lock screen shows. The frames are asked for only while it does. */
 - (void)look
 {
@@ -83,6 +102,13 @@ lock_screen_shows(void)
 
 			told = YES;
 			if (fd >= 0) {
+				if (strstr(tilt_args, "tilt_say=1") != NULL) {
+					for (id w in ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(objc_getClass("UIWindow"),
+					    sel_registerName("allWindowsIncludingInternalWindows:onlyVisibleWindows:"), YES, YES)) {
+						dprintf(fd, "tilt: window %s\n", object_getClassName(w));
+						tell(fd, call(w, "layer"), 1);
+					}
+				}
 				dprintf(fd, "hakios: tilt: the wallpaper's window %s, its layer %s\n", window ? object_getClassName(window) : "is not there",
 				    moved ? object_getClassName(moved) : "neither");
 				close(fd);
@@ -176,10 +202,9 @@ lock_screen_shows(void)
 __attribute__((constructor)) static void
 tilt_start(void)
 {
-	char args[1024] = "";
-	size_t length = sizeof(args) - 1;
+	size_t length = sizeof(tilt_args) - 1;
 
-	if (sysctlbyname("kern.bootargs", args, &length, NULL, 0) == 0 && strstr(args, "tilt=0") != NULL) {
+	if (sysctlbyname("kern.bootargs", tilt_args, &length, NULL, 0) == 0 && strstr(tilt_args, "tilt=0") != NULL) {
 		return;
 	}
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{

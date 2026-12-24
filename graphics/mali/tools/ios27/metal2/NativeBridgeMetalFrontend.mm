@@ -701,6 +701,14 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 - (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_linear(self.handle,&descriptor,offset,row,image);
+ if(texProbeOn()) {
+  texProbeCall("linear texture %lux%lu f%lu levels %lu at %lx row %lu image %lu -> %p",(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.mipmapLevelCount,(unsigned long)offset,(unsigned long)row,(unsigned long)image,handle);
+  const uint8_t *b=(const uint8_t *)self.contents;
+  for(NSUInteger y=0;b && d.width<=64 && d.height<=64 && y<d.height && d.width>=40;y++) {
+   char line[100];NSUInteger x=0;const NSUInteger px=row/64?row/64:1;   // (a sign for each 64th of a row)
+   for(;x<64;x++)line[x]=b[offset+y*row+x*px+(px>=4?3:px-1)]>100?'#':'.';line[x]=0;texProbeCall("  %s",line);
+  }
+ }
  if(!handle){NBLOG_TEXTURE(@"native-metal: linear texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.buffer=self;texture.offset=offset;texture.rowBytes=row;
