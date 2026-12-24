@@ -15,11 +15,17 @@
  *   a folder's size   its files added up, a file with several names once.
  *   a volume's size   statfs. /private/preboot is a folder of the system's volume here, so it counts as nothing of its own;
  *                     /private/var/hardware and /private/xarts are not there, and count as nothing too.
+ *   the whole flash   (27.2) +[SASupport getDiskCapacity] looks for the container's IOMedia in the registry, and
+ *                     +getDiskUsed takes what "/" says of its size and room, which APFS gives for the container. Here the
+ *                     two volumes are containers of their own: both answers are the sum of the two.
  * Any other APFS request is refused as not supported, on every volume alike. Lines on /dev/console: "hakios-storage: ...".
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
+#include <mach-o/getsect.h>
+#include <mach-o/dyld.h>
+#include <objc/runtime.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -257,6 +263,72 @@ our_getattrlist(const char *path, void *list, void *buffer, size_t size, unsigne
 		memcpy((char *)buffer + 4, &have, sizeof(have));
 	}
 	return r;
+}
+
+/* ---- the whole flash ---- */
+
+static uint64_t
+both_volumes(int used)
+{
+	static const char *const volumes[] = { "/", "/private/var" };
+	uint64_t sum = 0;
+
+	for (unsigned i = 0; i < 2; i++) {
+		struct statfs fs;
+
+		if (statfs(volumes[i], &fs) == 0) {
+			sum += (used ? fs.f_blocks - fs.f_bfree : fs.f_blocks) * fs.f_bsize;
+		}
+	}
+	return sum;
+}
+
+static unsigned long long
+flash_size(id self, SEL cmd)
+{
+	(void)self; (void)cmd;
+	return both_volumes(0);
+}
+
+static unsigned long long
+flash_used(id self, SEL cmd)
+{
+	(void)self; (void)cmd;
+	return both_volumes(1);
+}
+
+static void
+answer_for(Class class)
+{
+	Method size = class_getClassMethod(class, sel_registerName("getDiskCapacity"));
+	Method used = class_getClassMethod(class, sel_registerName("getDiskUsed"));
+
+	if (size == NULL || used == NULL || strcmp(method_getTypeEncoding(size), "Q16@0:8") != 0 ||
+	    strcmp(method_getTypeEncoding(used), "Q16@0:8") != 0) {
+		say("SASupport is not as on 27.2: the flash's size left to it");
+		return;
+	}
+	method_setImplementation(size, (IMP)flash_size);
+	method_setImplementation(used, (IMP)flash_used);
+	say("the flash: %llu MB, %llu MB used", both_volumes(0) >> 20, both_volumes(1) >> 20);
+}
+
+/* (The framework and the daemon have a class of this name each: the daemon's own is in its class list.) */
+__attribute__((constructor)) static void
+flash_answers(void)
+{
+	Class named = objc_getClass("SASupport");
+	unsigned long size = 0;
+	void **list = (void **)getsectiondata((const struct mach_header_64 *)_dyld_get_image_header(0), "__DATA_CONST", "__objc_classlist", &size);
+
+	if (named != Nil) {
+		answer_for(named);
+	}
+	for (unsigned long i = 0; list != NULL && i < size / sizeof(*list); i++) {
+		if (list[i] != (void *)named && strcmp(class_getName((Class)list[i]), "SASupport") == 0) {
+			answer_for((Class)list[i]);
+		}
+	}
 }
 
 #define INTERPOSE(ours, theirs) \

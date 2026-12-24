@@ -157,7 +157,7 @@ else
 	rm -f "$O/libhakios-videodec.dylib"
 fi
 # Settings > General > iPhone Storage: the sizes of applications and volumes, which the daemon asks APFS for
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-storage.dylib -o "$O/libhakios-storage.dylib" "$RN/../components/storage/storage_sizes.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-storage.dylib -lobjc -o "$O/libhakios-storage.dylib" "$RN/../components/storage/storage_sizes.c"
 for f in "$O"/*.dylib "$O/HakiosAudio"; do
 	pac_strip "$f"
 	"$LDID" -S "$f"
