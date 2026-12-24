@@ -221,6 +221,10 @@ static void waitForResource(id resource);
 @property(nonatomic,strong) NBTexture *turnedTarget;
 @property(nonatomic) NSUInteger turn;
 @property(nonatomic) IOSurfaceRef turnedSurface;
+// A texture that only reads a surface whose rows are the maker's own and none the GPU takes (CoreUI's packed icons: 202 pixels of two
+// bytes in rows of 416): a copy in memory of ours, made again when the surface's seed says it was written (the surface: turnedSurface).
+@property(nonatomic) BOOL ownRows;
+@property(nonatomic) uint32_t ownRowsSeed;
 // Metal's swizzle (MTLTextureSwizzleChannels as four bytes, red's lowest), 0 for the identity: what -swizzle reports
 @property(nonatomic) uint32_t swizzleWord;
 @end
@@ -683,54 +687,13 @@ static void flushSurfaces(NSMutableSet *surfaces,bool finish=false) {
   gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);
  }
 }
-// With the probe on: the last small textures over other memory, and whether their bytes change under them.
-static struct {id owner;const uint8_t *bytes;NSUInteger row,height;uint64_t sum;void *texture;} gTexWatch[96];
-static std::mutex gTexWatchLock;
-static uint64_t texWatchSum(const uint8_t *bytes,NSUInteger length) {uint64_t sum=1469598103934665603ull;for(NSUInteger i=0;i<length;i++)sum=(sum^bytes[i])*1099511628211ull;return sum;}
-static void texWatchShow(const uint8_t *bytes,NSUInteger row,NSUInteger height) {
- for(NSUInteger y=0;y<height;y+=2) {
-  char line[65];const NSUInteger px=row/64?row/64:1;   // (a sign for each 64th of a row)
-  for(NSUInteger x=0;x<64;x++)line[x]=bytes[y*row+x*px+(px>=4?3:px-1)]>100?'#':'.';
-  line[64]=0;texProbeCall("  %s",line);
- }
-}
-static void texWatch(id owner,const uint8_t *bytes,NSUInteger row,NSUInteger height,void *texture) {
- static unsigned next;std::lock_guard<std::mutex> hold(gTexWatchLock);auto &w=gTexWatch[next++%96];
- w.owner=owner;w.bytes=bytes;w.row=row;w.height=height;w.texture=texture;w.sum=texWatchSum(bytes,row*(height-1));texWatchShow(bytes,row,height);
-}
-// What the GPU reads of a small texture over other memory, against what the processors read there: once a second for each, off
-// to the side in a command buffer of its own.
-extern "C" uint64_t mm_mapping_tag(const void *cpu,uint64_t size);
-static void texWatchGpu(id<MTLTexture> texture) {
- static char key;NBTexture *t=(NBTexture *)texture;NSNumber *was=objc_getAssociatedObject(t,&key);const uint64_t now=nowUs();
- static thread_local bool within;
- if(within || (was && now-was.unsignedLongLongValue<1000000))return;
- objc_setAssociatedObject(t,&key,@(now),OBJC_ASSOCIATION_RETAIN);
- dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
-  within=true;
-  id<MTLBuffer> buffer=(id<MTLBuffer>)t.buffer;const uint8_t *bytes=(const uint8_t *)buffer.contents+t.offset;const NSUInteger row=t.rowBytes,h=texture.height;
-  static id<MTLCommandQueue> queue=[texture.device newCommandQueue];
-  id<MTLBuffer> out=[texture.device newBufferWithLength:row*h options:MTLResourceStorageModeShared];
-  id<MTLCommandBuffer> commands=[queue commandBuffer];id<MTLBlitCommandEncoder> blit=[commands blitCommandEncoder];
-  [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(texture.width,h,1) toBuffer:out destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row*h];
-  [blit endEncoding];[commands commit];[commands waitUntilCompleted];
-  unsigned other=0;const uint8_t *got=(const uint8_t *)out.contents;
-  for(NSUInteger y=0;y<h;y++)for(NSUInteger x=0;x<texture.width*2;x++)other+=got[y*row+x]!=bytes[y*row+x];
-  texProbeCall("GPU SEES %p buffer %p bytes %p tag %llx: %u bytes others",t.handle,buffer,bytes,mm_mapping_tag(buffer.contents,buffer.length),other);
-  if(other)texWatchShow(got,row,h);
-  within=false;
- });
-}
-static char gTexBinds;
-static void texWatchLook(void) {
- static uint64_t last;std::lock_guard<std::mutex> hold(gTexWatchLock);const uint64_t now=nowUs();
- if(now-last<200000)return;
- last=now;
- for(auto &w:gTexWatch) {
-  if(!w.owner)continue;
-  const uint64_t sum=texWatchSum(w.bytes,w.row*(w.height-1));
-  if(sum!=w.sum){w.sum=sum;texProbeCall("CHANGED %p row %lu",w.texture,(unsigned long)w.row);texWatchShow(w.bytes,w.row,w.height);}
- }
+static void ownRowsCopy(NBTexture *texture,bool first) {
+ IOSurfaceRef surface=texture.turnedSurface;const uint32_t seed=IOSurfaceGetSeed(surface);
+ if(!first && seed==texture.ownRowsSeed)return;
+ IOSurfaceLock(surface,kIOSurfaceLockReadOnly,nullptr);
+ [(id<MTLTexture>)texture replaceRegion:MTLRegionMake2D(0,0,texture.descriptor.width,texture.descriptor.height) mipmapLevel:0 withBytes:IOSurfaceGetBaseAddress(surface) bytesPerRow:IOSurfaceGetBytesPerRow(surface)];
+ IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
+ texture.ownRowsSeed=seed;
 }
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
@@ -752,7 +715,6 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
  NmbTexture *handle=nmb_texture_new_linear(self.handle,&descriptor,offset,row,image);
  if(texProbeOn()) {
   texProbeCall("linear texture %lux%lu f%lu levels %lu at %lx row %lu image %lu -> %p",(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.mipmapLevelCount,(unsigned long)offset,(unsigned long)row,(unsigned long)image,handle);
-  if(d.width<=64 && d.height<=64 && d.width>=40)texWatch(self,(const uint8_t *)self.contents+offset,row,d.height,handle);
  }
  if(!handle){NBLOG_TEXTURE(@"native-metal: linear texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
@@ -1262,22 +1224,9 @@ static void waitForResource(id resource) {
  if(texture)[_commandBuffer.resourceOwners addObject:texture];
  if(!texture && texProbeOn())texProbeCall("no texture at %lu of stage %u",(unsigned long)index,stage);
  if(texture && texProbeOn())texProbeNote(_commandBuffer,texture,[NSString stringWithFormat:@"%c%u",stage==0?'C':stage==1?'V':'F',(unsigned)index]);
- if(texture && texProbeOn()) {
-  // (what one command buffer in two seconds draws from: said when it is committed)
-  NBTexture *t=(NBTexture *)texture;NSMutableArray *list=objc_getAssociatedObject(_commandBuffer,&gTexBinds);
-  if(!list){list=[NSMutableArray new];objc_setAssociatedObject(_commandBuffer,&gTexBinds,list,OBJC_ASSOCIATION_RETAIN);}
-  [list addObject:[NSString stringWithFormat:@"%lux%lu f%lu%s%s u%lx s%lu %p row%lu",(unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,t.surface?" surface":"",t.buffer?" buffer":"",(unsigned long)texture.usage,(unsigned long)texture.storageMode,t.handle,(unsigned long)t.rowBytes]];
- }
- if(texture && texProbeOn() && texture.width<=64 && texture.height<=64 && texture.width>=40 && !(texture.usage&MTLTextureUsageRenderTarget)) {
-  if(texture.width==48 && texture.height==48 && ((NBTexture *)texture).buffer)texWatchGpu(texture);
-  // (once for each texture, and again when its bytes are others)
-  static char key;NBTexture *t=(NBTexture *)texture;const uint8_t *bytes=t.buffer?(const uint8_t *)[(id<MTLBuffer>)t.buffer contents]+t.offset:nullptr;
-  const uint64_t sum=bytes?texWatchSum(bytes,t.rowBytes*(texture.height-1)):1;NSNumber *was=objc_getAssociatedObject(t,&key);
-  if(!was || was.unsignedLongLongValue!=sum) {
-   objc_setAssociatedObject(t,&key,@(sum),OBJC_ASSOCIATION_RETAIN);
-   texProbeCall("DRAWN %p %lux%lu f%lu surface %u buffer %p bytes %p row %lu %s",t.handle,(unsigned long)texture.width,(unsigned long)texture.height,(unsigned long)texture.pixelFormat,t.surface?IOSurfaceGetID(t.surface):0,t.buffer,bytes,(unsigned long)t.rowBytes,was?"again, other bytes":"");
-   if(bytes)texWatchShow(bytes,t.rowBytes,texture.height);
-  }
+ if(texture) {
+  NBTexture *root=(NBTexture *)texture;while(root.parent)root=(NBTexture *)root.parent;
+  if(root.ownRows)ownRowsCopy(root,false);
  }
  sweetDrawNoteTexture(self,stage,index,texture);
  if(texture && [(NBTexture *)texture surface]) {
@@ -1992,10 +1941,7 @@ static thread_local __unsafe_unretained NBCommandBuffer *tRunningHandlersOf;
  if(queue)dispatch_async(queue,run);else run();
 }
 - (void)commit {
- if(texProbeOn()){texProbeCall("commit %p",self);texWatchLook();
-  static uint64_t last;NSArray *list=objc_getAssociatedObject(self,&gTexBinds);const uint64_t now=nowUs();
-  if(list.count>12 && now-last>2000000){last=now;for(NSString *one in list)texProbeCall("BOUND %s",one.UTF8String);}
- }
+ if(texProbeOn())texProbeCall("commit %p",self);
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
  if(_turned.count && !self.encodeFailure)sweetEncodeTurns(self);
  self.committed=YES;
@@ -2821,7 +2767,6 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg);
  if(texProbeOn() && bytes) {
   const uint8_t *b=(const uint8_t *)bytes;size_t last=length;while(last && !b[last-1])last--;
   texProbeCall("no copy %p+%#lx %lux%lu f%lu levels %lu, our row %llu, last byte %zu",bytes,(unsigned long)length,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.mipmapLevelCount,(unsigned long long)nmb_device_linear_bytes_per_row(gDevice,d.pixelFormat,d.width),last);
-  if(d.width<=64 && d.height<=64 && d.width*d.height*2<=length)texWatchShow(b,d.width*2,d.height);
  }
  if(bytes && !length && !((uintptr_t)bytes&(page-1)) && !deallocator && d.textureType==MTLTextureType2D && d.mipmapLevelCount<=1 && d.arrayLength<=1 && d.sampleCount<=1) {
   uint32_t bw=0,bh=0,bb=0;
@@ -2976,22 +2921,6 @@ static bool neverWritable(const void *pointer,size_t length) {
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
  id<MTLTexture> made=applySwizzle([self surfaceTextureWithDescriptor:d iosurface:surface plane:plane],descriptorSwizzle(d));
  if(texProbeOn())texProbeCall("texture of surface %u %lux%lu f%lu usage %lx -> %p",surface?IOSurfaceGetID(surface):0,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.pixelFormat,(unsigned long)d.usage,made);
- if(texProbeOn() && surface && d.pixelFormat==MTLPixelFormatRG8Unorm && d.width>=100 && d.width<=256 && d.height<=256) {
-  // (such a one is an app's icon: its picture whole, a sign for each pixel, and what the surface says of itself)
-  static unsigned shown;
-  if(shown++<6) {
-   IOSurfaceLock(surface,kIOSurfaceLockReadOnly,nullptr);
-   const uint8_t *b=(const uint8_t *)IOSurfaceGetBaseAddress(surface);const size_t row=IOSurfaceGetBytesPerRow(surface);
-   for(NSUInteger y=0;b && y<d.height;y++) {
-    char line[181];NSUInteger x=0;for(;x<180 && x<d.width;x++)line[x]=b[y*row+x*2+1]>100?'#':'.';
-    line[x]=0;texProbeCall("s%u %s",IOSurfaceGetID(surface),line);if(y%8==7)usleep(300);
-   }
-   IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
-   CFDictionaryRef all=IOSurfaceCopyAllValues(surface);
-   texProbeCall("surface %u row %zu size %zu format %x: %.120s",IOSurfaceGetID(surface),row,IOSurfaceGetAllocSize(surface),IOSurfaceGetPixelFormat(surface),[[[(__bridge NSDictionary *)all allKeys] componentsJoinedByString:@" "] UTF8String]);
-   if(all)CFRelease(all);
-  }
- }
  return made;
 }
 - (id<MTLTexture>)surfaceTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
@@ -3047,6 +2976,18 @@ static bool neverWritable(const void *pointer,size_t length) {
   rowBytes=(uint64_t)IOSurfaceGetBytesPerRow(surface);
  }
  if(!rowBytes)return nil;
+ if(!planeCount && rowBytes%64 && !(d.usage&(MTLTextureUsageRenderTarget|MTLTextureUsageShaderWrite)) && d.textureType==MTLTextureType2D &&
+    d.mipmapLevelCount<=1 && d.sampleCount<=1 && d.width<=IOSurfaceGetWidth(surface) && d.height<=IOSurfaceGetHeight(surface) &&
+    rowBytes*d.height<=allocation) {
+  MTLTextureDescriptor *own=[d copy];
+  own.storageMode=MTLStorageModeShared;own.usage=MTLTextureUsageShaderRead|(d.usage&MTLTextureUsagePixelFormatView);
+  NBTexture *texture=(NBTexture *)[self deviceTextureWithDescriptor:own];
+  if(!texture)return nil;
+  texture.turnedSurface=(IOSurfaceRef)CFRetain(surface);gSurfaceTexturesLive++;texture.ownRows=YES;
+  ownRowsCopy(texture,true);
+  if(texProbeOn())texProbeCall("rows of its own: %lu, copied",(unsigned long)rowBytes);
+  return (id<MTLTexture>)texture;
+ }
  NmbSurfacePlane sp={};
  sp.offset=offset;sp.bytes_per_row=rowBytes;sp.planar=planeCount>0;
  char matrixBuf[64]={};

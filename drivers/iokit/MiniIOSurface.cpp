@@ -806,11 +806,15 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 * for a surface's textures (the GPU draws linear pictures of no other rows). CoreImage picks rows of eight whole
 	 * pixels, which Apple's GPUs take; for 160 bytes it was given no texture here and left the last step of the drawing
 	 * out without a word: Settings' icons of 22 to 40 points a side were blank, those whose rows were 64's by luck right.
-	 * The maker reads the rows back from the surface (IOSurfaceGetBytesPerRow).
+	 * The maker reads the rows back from the surface (IOSurfaceGetBytesPerRow) -- but for CoreUI, which writes an
+	 * asset catalogue's packed pictures in the rows it asked for, whatever the surface says: YouTube's bell and
+	 * magnifier (202 pixels of two bytes in rows of 416, lengthened to 448), a tab bar's icons in Safari and Chrome
+	 * were scrambled. Its rows stay as they are, and the Metal driver draws from a copy of such a surface.
 	 */
 	if (wrapped == NULL && metalDraws > 0 && planeCount == 0) {
+		OSString * name = OSDynamicCast(OSString, props->getObject("IOSurfaceName"));
+
 		if (bpr % MINISURF_ROW_ALIGN != 0 && gSurfaceRowsSaid != 0) {   /* boot-arg surface_rows=N */
-			OSString * name = OSDynamicCast(OSString, props->getObject("IOSurfaceName"));
 			char procname[32] = "?";
 
 			gSurfaceRowsSaid--;
@@ -819,7 +823,9 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 			    (int) (format >> 24 & 0xff), (int) (format >> 16 & 0xff), (int) (format >> 8 & 0xff), (int) (format & 0xff),
 			    (uint32_t) bpr, name != NULL ? name->getCStringNoCopy() : "");
 		}
-		bpr = alignUp(bpr, MINISURF_ROW_ALIGN);
+		if (name == NULL || !name->isEqualTo("CoreUI")) {
+			bpr = alignUp(bpr, MINISURF_ROW_ALIGN);
+		}
 	}
 	/*
 	 * A surface around its maker's memory gets a copy of that memory (`snapshot`, below) with four
