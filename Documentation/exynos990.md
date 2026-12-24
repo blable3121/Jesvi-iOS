@@ -38,7 +38,7 @@ phone's device tree first.
 | Sound, microphone | `exynos_sound.c`, `exynos_mic.c` | the amplifiers' kind, addresses and reset pins |
 | Vibration | `exynos_haptic.c` | the chip, its reset pin and its firmware |
 | Sensors | `bcm4775.c` | which hub, its pins and firmware |
-| Camera | `exynos_camera.c` | everything; it does not work here yet either |
+| Camera | `exynos_camera.c`, `components/camera/` | the sensors, their buses, pins and supplies (front S5K3J1 and main S5KHM1 here; the wide and the zoom are not done), and **the sensors' register tables: make them from your own phone's firmware, they are not in this repository** |
 | Partitions | `dts/c2s/board.dts`, `storage` | **the block numbers**, below |
 
 ## Before it can hurt your phone
@@ -64,6 +64,20 @@ phone's device tree first.
 4. **The kernel to its log**, with nothing but `debug=0x14e cpus=1`; then `cpus=7`.
 5. **GPU and screen**: `mali=1 metal=1`. The GPU's own tests against a model run on a PC (`workbench/run.sh mali_driver_test`).
 6. **Storage, reading first.** Then touch, and the rest one at a time.
+
+## Starting without a computer
+
+Once it runs, the kernel, the small image and the start line go into the boot image, and the phone starts by itself with a
+picture of yours instead of the loader's text:
+
+- `arch/arm64/boot/mkpayload.py --own-start` puts them behind the loader; `BOOT_LOGO=FILE.bmp` for
+  `arch/arm64/boot/uefi/c2s/build.sh` is the picture. **Such an image has your phone's identity in it: do not give it to anyone.**
+- The loader waits 1.2 s, or 3 s with a cable in. Any fastboot command in that time (`fastboot getvar product`) holds it, and it starts
+  iOS after two minutes of silence unless told `fastboot oem stay`. Volume up held while the picture shows holds it too.
+- `fastboot oem stop` ends a running iOS and leaves the phone in the loader; `fastboot reboot` from there goes to the recovery.
+- When the kernel ends within a minute of its start, the next start is the recovery's, so a bad image does not go round in circles.
+
+`arch/arm64/boot/src/own_start.c` has the rules, `workbench/loader_samsung_test.c` tries them.
 
 ## Building
 

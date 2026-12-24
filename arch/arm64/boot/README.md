@@ -46,6 +46,7 @@ as when it was one file.
 | `src/block_page.h` | The page through which the kernel asks for the storage's blocks, as both sides lay it out. |
 | `src/ufs_block.c` | `ufs=2`: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables. |
 | `src/own_partition.c` | The one partition a write may reach: is this it? |
+| `src/own_start.c` | A start without a computer: a payload with an `own-start` entry is run by itself, and what follows when its kernel ends ("oem stay" holds the loader). |
 | `src/partition_named.c` | A partition of the phone's storage, by its name. |
 | `src/dsu_extents.c` | Where the DSU image lies in userdata: Android's `lp_metadata`, read. |
 | `src/dsu_place.c` | The DSU image found on the phone, and read through its extents. |
