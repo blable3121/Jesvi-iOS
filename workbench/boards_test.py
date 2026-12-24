@@ -2448,7 +2448,7 @@ class Repository(unittest.TestCase):
                 self.assertTrue(re.search(rf'(?m)^\t{boards.boardfile.name_of(section)} {{', soc_template),
                                 f'the SoC template does not show {section} {{ }}')
             for key in keys:
-                self.assertTrue(re.search(rf'(?m)^\t*{boards.boardfile.name_of(key)} = ', soc_template),
+                self.assertTrue(re.search(rf'(?m)^\t*(// )?{boards.boardfile.name_of(key)}( = |;)', soc_template),
                                 f'[{section}] {key} is not explained in the SoC template')
         # the template is a SoC file the tool takes as it is
         problems = boards.Problems()

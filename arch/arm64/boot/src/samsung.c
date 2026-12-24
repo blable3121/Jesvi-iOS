@@ -8,7 +8,7 @@
  */
 #define PMU_RST_STAT            0x0404
 #define PMU_INFORM2             0x0808u
-#define PMU_INFORM3             0x080c
+#define PMU_INFORM3             0x080cu
 #define PMU_CL0_INT_EN          0x1244          /* CLUSTER0_NONCPU_INT_EN; bit 2: the watchdog's reset is one */
 #define PMU_SWRESET             0x3a00
 #define INFORM3_DOWNLOAD        0x12345601u
