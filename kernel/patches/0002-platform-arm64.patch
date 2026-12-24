@@ -2069,6 +2069,17 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  
  static void handle_kernel_breakpoint(arm_saved_state_t *, uint64_t);
  
+@@ -601,6 +603,10 @@ static void
+ arm64_platform_error(arm_saved_state_t *state, uint64_t esr, vm_offset_t far, platform_error_source_t source)
+ {
++	extern bool hakios_bus_error(uint64_t esr);
++	if (hakios_bus_error(esr)) {     /* a driver that tries registers which may not answer (drivers/drivers.c) */
++		return;
++	}
+ #if CONFIG_KERNEL_INTEGRITY
+ 	kernel_integrity_error_handler(esr, far);
+ #endif
+ 
 @@ -766,6 +768,8 @@ is_platform_error(uint64_t esr)
  	       is_table_walk_error(fault_code);
  }

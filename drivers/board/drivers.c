@@ -238,3 +238,36 @@ hakios_drivers_init(void)
 	}
 #endif
 }
+
+/*
+ * Reads and writes of registers that may not answer. Between a driver's hakios_bus_errors(true) and (false) an error the bus
+ * answers with is counted here and does not stop the kernel (osfmk/arm64/sleh.c arm64_platform_error()); the read's value is
+ * nothing then. Only for trying a device: an error of anything else in that time is taken for the driver's.
+ */
+static volatile uint32_t bus_errors, bus_errors_let;
+static volatile uint64_t bus_error_was;
+
+bool hakios_bus_error(uint64_t esr);
+bool
+hakios_bus_error(uint64_t esr)
+{
+	if (bus_errors_let == 0) {
+		return false;
+	}
+	bus_error_was = esr;
+	__atomic_fetch_add(&bus_errors, 1, __ATOMIC_RELAXED);
+	return true;
+}
+
+/* the errors since it was asked last, and what the last one was */
+uint32_t hakios_bus_errors(bool let, uint64_t *was);
+uint32_t
+hakios_bus_errors(bool let, uint64_t *was)
+{
+	__builtin_arm_dsb(0xf);
+	bus_errors_let = let;
+	if (was != NULL) {
+		*was = bus_error_was;
+	}
+	return __atomic_exchange_n(&bus_errors, 0, __ATOMIC_RELAXED);
+}

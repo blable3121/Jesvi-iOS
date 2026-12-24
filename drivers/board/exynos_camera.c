@@ -518,22 +518,6 @@ writer_rings(__unused void *context, __unused uint32_t intid)
 	}
 }
 
-/* The first time only: where it is, in the log at once (a write the chip refuses stops the kernel a while after it, with no word of which). */
-static void
-step(unsigned n)
-{
-	static unsigned furthest;
-
-	if (n > furthest) {
-		furthest = n;
-		hakios_barrier();
-		(void)rd(WRITER_CONTROL);
-		(void)rd(block[SYSTEM] + 0x418);
-		hakios_wait_ms(25, false);      /* (a write nobody takes is answered with an error by the bus' own watch, some 10 ms later) */
-		hakios_say("camera: the writer: step %u\n", n);
-	}
-}
-
 static bool
 writer_set(const struct ctab_mode *m)
 {
@@ -543,52 +527,31 @@ writer_set(const struct ctab_mode *m)
 		hakios_say("camera: the writer is at work already\n");
 		return false;
 	}
-	step(1);
 	hakios_cache_flush(memory, memory + MEMORY);            /* (nothing of ours is to be written over a frame) */
-	step(2);
 	wr(block[SYSTEM] + 0x418, 1);
-	step(3);
 	wr(all + 0x08, rd(all + 0x08) | 1u << 1);
-	step(4);
 	wr(WRITER_STOP, rd(WRITER_STOP) & ~1u);
-	step(5);
 	wr(WRITER_INPUT, rd(WRITER_INPUT) & ~1u);
-	step(6);
 	wr(WRITER_BITS, rd(WRITER_BITS) & ~3u);
-	step(7);
 	wr(WRITER_FORMAT, (rd(WRITER_FORMAT) & ~0x7fu) | 7);
-	step(8);
 	wr(WRITER + 0x08, 0);
-	step(9);
 	wr(WRITER + 0x0c, 0);
-	step(10);
 	wr(WRITER_LINE, m->width);
-	step(11);
 	for (uint32_t i = 0; i < PLACES; i++) {
 		wr(WRITER_PLACES + 4 * i, memory_physical + buffer_at(m, i % BUFFERS));
 	}
-	step(12);
 	wr(WRITER_PLACES_USED, ~0u);
-	step(13);
 	wr(all + 0x24, 0x00804640);                             /* (its pattern's shape; the pattern itself stays off) */
-	step(14);
 	wr(all + 0x28, m->height << 16 | m->width);
-	step(15);
 	wr(all + 0x20, 0x400fffff);
-	step(16);
 	wr(WRITER_EVENTS, EVENTS);
-	step(17);
 	ended = wrong = wrong_events = 0;
 	flowing = true;
 	wr(WRITER_ASKS, EVENTS);
-	step(18);
 	if (!attached) {
 		attached = gic_v3_spi_attach(FRAMES_INTERRUPT, false, writer_rings, NULL) == KERN_SUCCESS;
 	}
-	step(19);
 	wr(WRITER_CONTROL, 3);
-	step(20);
-	step(21);
 	return true;
 }
 
@@ -1052,52 +1015,75 @@ start(void)
 	return true;
 }
 
-/* cam=6: every part of a start alone, each named before it is tried, 100 ms for an answer that comes late */
+/* cam=6: every part of a start alone, and what the bus says to it: no error of these stops the kernel */
+extern uint32_t hakios_bus_errors(bool let, uint64_t *was);             /* drivers.c */
+
 static void
-apart(const char *what)
+apart(const char *what, uint32_t value)
 {
+	uint64_t was = 0;
+	uint32_t errors;
+
 	hakios_barrier();
-	hakios_wait_ms(100, false);
-	hakios_say("camera: apart: %s ...\n", what);
+	hakios_wait_ms(30, false);
+	if ((errors = hakios_bus_errors(true, &was)) != 0) {
+		hakios_say("camera: apart: %s: %u ERRORS (%llx)\n", what, errors, was);
+	} else {
+		hakios_say("camera: apart: %s: %x\n", what, value);
+	}
+}
+
+static void
+all_looks(const char *when)
+{
+	static const struct { const char *name; uint8_t block; uint16_t at; } looks[] = {       /* (a place with no register is an error too) */
+		{ "the PHYs let", PMU, 0x730 }, { "resets", SYSTEM, 0x500 }, { "writers", WRITERS, 0x08 }, { "MMU0", MMU0, 0x34 },
+		{ "receiver 0", RECEIVER, 0x00 }, { "receiver 4", RECEIVER, 0x04 }, { "PHY 0", PHYS, 0x1300 }, { "PHY bias 0", PHYS, 0x1000 },
+		{ "PHY bias 4", PHYS, 0x1004 }, { "PHY 1", PHYS, 0x2b00 }, { "PHY 1 lane", PHYS, 0x2c00 }, { "PHY 2", PHYS, 0x1b00 },
+		{ "bus mux", CLOCKS, 0x600 }, { "bus mux 2", CLOCKS, 0x610 }, { "bus", CLOCKS, 0x1804 }, { "bus P", CLOCKS, 0x1800 },
+		{ "option", CLOCKS, 0x800 }, { "gate 2004", CLOCKS, 0x2004 }, { "gate 2008", CLOCKS, 0x2008 }, { "gate 2018", CLOCKS, 0x2018 },
+		{ "gate 2070", CLOCKS, 0x2070 }, { "request 30bc", CLOCKS, 0x30bc }, { "request 310c", CLOCKS, 0x310c },
+	};
+
+	hakios_say("camera: apart: ---- %s\n", when);
+	for (unsigned i = 0; i < sizeof(looks) / sizeof(looks[0]); i++) {
+		apart(looks[i].name, rd(block[looks[i].block] + looks[i].at));
+	}
 }
 
 static void
 all_apart(void)
 {
-	static const struct { const char *name; uint8_t block; uint16_t at; } looks[] = {       /* (a place with no register is an error too) */
-		{ "SYSTEM", SYSTEM, 0x500 }, { "WRITERS", WRITERS, 0x08 }, { "MMU0", MMU0, 0x34 }, { "MMU1", MMU1, 0x34 },
-		{ "RECEIVER 0", RECEIVER, 0x00 }, { "RECEIVER 4", RECEIVER, 0x04 }, { "PHYS bias", PHYS, 0x1000 }, { "PHYS 1", PHYS, 0x2b00 },
-	};
 	const struct ctab_mode *m = &modes[mode_n];
 	bool ok;
 
-	apart("the power");
+	(void)hakios_bus_errors(true, NULL);
 	ok = part_power();
-	hakios_say("camera: apart: requests %x %x %x %x: %s\n", rd(block[CLOCKS] + 0x3058), rd(block[CLOCKS] + 0x3064),
-	    rd(block[CLOCKS] + 0x3078), rd(block[CLOCKS] + 0x307c), ok ? "power" : "NO POWER");
-	for (unsigned i = 0; ok && i < sizeof(looks) / sizeof(looks[0]); i++) {
-		apart(looks[i].name);
-		hakios_say("camera: apart: %s: %x\n", looks[i].name, rd(block[looks[i].block] + looks[i].at));
+	apart("the power", ok);
+	if (ok) {
+		all_looks("power");
+		wr(block[SYSTEM] + 0x500, 0x3f);
+		all_looks("the PHYs out of their resets");
+		wr(block[SYSTEM] + 0x500, 0);
+		apart("the supplies and the clock", ok = sensor_power());
+		all_looks("the sensor's supplies and clock");
 	}
-	apart("the sensor's supplies and clock");
-	ok = ok && sensor_power();
-	apart("the receiver's setting");
-	ok = ok && receiver_set(m);
-	apart("the frames' memory out of the caches");
-	hakios_cache_flush(memory, memory + MEMORY);
-	apart("the memory read");
-	hakios_say("camera: apart: memory %x\n", *(volatile uint32_t *)memory);
-	apart("the writer's setting");
-	ok = ok && writer_set(m);
-	apart("the sensor's start");
-	ok = ok && sensor_start();
-	hakios_wait_ms(500, false);
-	look();
-	hakios_say("camera: apart: %s: %u frames, writer %x, now %x, error %x\n", ok ? "all of it" : "NOT all", ended, rd(WRITER_EVENTS),
-	    rd(WRITER_NOW), rd(WRITER_ERROR));
-	apart("all down");
+	if (ok) {
+		hakios_cache_flush(memory, memory + MEMORY);
+		apart("the memory", *(volatile uint32_t *)memory);
+		apart("the writer", writer_set(m));
+		apart("the receiver", receiver_set(m));
+		all_looks("writer and receiver");
+		apart("the sensor's start", sensor_start());
+		hakios_wait_ms(500, false);
+		look();
+		hakios_say("camera: apart: %u frames, writer %x, now %x, error %x; receiver %x, events %x %x %x, frames %u, lanes %x\n", ended,
+		    rd(WRITER_EVENTS), rd(WRITER_NOW), rd(WRITER_ERROR), rd(block[RECEIVER] + 0x04), rd(block[RECEIVER] + 0x14),
+		    rd(block[RECEIVER] + 0x24), rd(block[RECEIVER] + 0x2c), rd(block[RECEIVER] + 0x500), rd(block[RECEIVER] + 0x700));
+	}
 	all_down();
-	apart("end");
+	apart("all down", 0);
+	(void)hakios_bus_errors(false, NULL);
 }
 
 static void
