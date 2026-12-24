@@ -92,6 +92,10 @@ static int this_cpu = 1;
 #define cpu_number()                            this_cpu
 static struct { uint64_t cpu_decrementer; uint32_t cpu_phys_id; } cpu_data;
 #define getCpuDatap()                           (&cpu_data)
+#define cpu_datap(cpu)                          ((cpu) == (unsigned)this_cpu ? &cpu_data : NULL)
+#ifndef __improbable
+#define __improbable(x)                         __builtin_expect(!!(x), 0)
+#endif
 static unsigned timer_ticks, signals, stops;
 static void rtclock_intr(int user) { (void)user; timer_ticks++; }
 static void cpu_signal_handler(void) { signals++; }
@@ -192,6 +196,8 @@ dt_property(const DTEntry entry, const char *name, void const **value, unsigned 
 
 #define GENERIC_GIC_V3_IRQ 1
 #include "../arch/arm64/kernel/gic_v3_irq.c"
+
+void hakios_tl(const char *format, ...) { (void)format; }           /* (irq_slow=: nothing is slow here) */
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -358,7 +364,7 @@ v2(void)
 {
 	dt_v2 = true;
 	dt_reg[1] = dt_reg[3] = 0x1000;
-	cpu_data.cpu_phys_id = 0x101;
+	cpu_data.cpu_phys_id = 0;               /* (the boot processor's: not known yet when its interrupts are set up) */
 	set32(gicd_mem, GICD_TYPER, 0xf);
 	for (unsigned intid = 0; intid < 32; intid += 4) {
 		set32(gicd_mem, GICD_ITARGETSR(intid), 0x80808080);     /* CPU interface 7 */
@@ -371,6 +377,7 @@ v2(void)
 	CHECK(reg32(gicd_mem, GICD_CTLR) & 1, "the distributor on");
 	CHECK(reg32(gicd_mem, GICD_ISENABLER(0)) == (1u << GIC_INTID_VTIMER | 3), "the timer and the signals on");
 	CHECK((reg32(gicd_mem, GICD_IGROUPR(0)) & (1u << GIC_INTID_VTIMER | 3)) == 0, "none of them in the group CTLR's bit 0 is not");
+	cpu_data.cpu_phys_id = 0x101;
 	gic_v3_irq_signal(0x101);
 	CHECK(reg32(gicd_mem, GICD_SGIR) == 0x800000, "signal to interface 7: 0x%x", reg32(gicd_mem, GICD_SGIR));
 	set32(gicd_mem, GICD_SGIR, 0);

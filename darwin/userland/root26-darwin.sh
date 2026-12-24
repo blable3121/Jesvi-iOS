@@ -496,8 +496,6 @@ echo "/hakios/lib/libhakios-bluetool.dylib BlueTool" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-island.dylib SpringBoard" >> $T/etc/inject.conf
 # the lock screen's wallpaper moved as the phone is turned (components/wallpaper/tilt.m)
 echo "/hakios/lib/libhakios-tilt.dylib SpringBoard" >> $T/etc/inject.conf
-# Control Center's pages swiped without working out every tile's margins anew (components/controlcenter/insets.m)
-echo "/hakios/lib/libhakios-cc.dylib SpringBoard" >> $T/etc/inject.conf
 # Install IPA in the Home Screen's edit menu (components/installer/sb_installer.m)
 echo "/hakios/lib/libhakios-installer.dylib SpringBoard" >> $T/etc/inject.conf
 # the phone's name kept, and Siri without its wait for fairplayd (components/name, components/siri)
