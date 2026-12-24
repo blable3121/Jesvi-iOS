@@ -49,7 +49,7 @@ static LCK_MTX_DECLARE(kept_lock, &kept_group);
 
 /* the list of this text, retained, or NULL */
 static OSDictionary *
-kept_find(const uint8_t *text, size_t length)
+kept_find(const char *text, size_t length)
 {
 	OSDictionary *found = NULL;
 
