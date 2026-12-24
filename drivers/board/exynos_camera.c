@@ -716,14 +716,19 @@ sensor_known(void)
 }
 
 /* The sensor given its tables and started: Samsung's order (sensor_3j1_cis_mode_change(), _stream_on()). */
+/*
+ * The exposure goes in with the mode. After the start it has to wait for a frame (publish()): registers held back, 0x0104, in the
+ * moment after 0x0100, and this sensor says that it streams and never makes one.
+ */
 static bool
 sensor_start(void)
 {
 	return sensor_known() && table("init", ~0u) && table("res", mode_n) &&
 	       reg_put(0x0118, 0, 1) && reg_put(0xfcfc, 0x4000, 2) && reg_put(0x0702, 0, 1) && reg_put(0x0704, 0, 1) &&
+	       reg_put(0x0340, (uint16_t)now.frame_lines, 2) && reg_put(0x0202, (uint16_t)now.lines, 2) &&
 	       reg_put(0x0204, (uint16_t)now.gain, 2) && reg_put(0x020e, 0x1000, 2) &&
 	       table("link", mode_n) && reg_put(0x0104, 0, 1) && (hakios_wait_ms(8, false), true) &&
-	       reg_put(0x0a70, 0x0001, 2) && reg_put(0x0a72, 0x0100, 2) && reg_put(0x0100, 1, 1) && reg_put(0x021e, 0, 1) && settings_put(&now);
+	       reg_put(0x0a70, 0x0001, 2) && reg_put(0x0a72, 0x0100, 2) && reg_put(0x0100, 1, 1) && reg_put(0x021e, 0, 1);
 }
 
 static void

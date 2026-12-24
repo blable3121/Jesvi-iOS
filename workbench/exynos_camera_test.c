@@ -34,6 +34,8 @@ static uint8_t sensor[0x10000], lens[256];
 static unsigned at_register, gave, transfers, longest, lens_moves;
 static uint32_t supplies_good, clock_given, reset_high;         /* (what the sensor needs before it hears anything) */
 
+static volatile unsigned made, made_before;     /* frames, and how many there were as this stream began */
+static volatile bool choked;                    /* (its registers held back before a stream's first frame: it makes none) */
 static bool sensor_has(unsigned address) { return address == 0x10 && supplies_good && clock_given && reset_high; }
 static bool lens_has(unsigned address) { return address == 0x0c && supplies_good; }
 static void
@@ -44,6 +46,12 @@ sensor_wrote(const uint8_t *b, unsigned count)
 	transfers++;
 	longest = count > longest ? count : longest;
 	for (unsigned i = 2; i < count; i++) {
+		if (at_register == 0x0100 && b[i] == 1) {
+			made_before = made;
+			choked = false;
+		} else if (at_register == 0x0104 && b[i] == 1 && sensor[0x0100] == 1 && made == made_before) {
+			choked = true;
+		}
 		sensor[(at_register == 0x6f12 ? at_register + (i & 1) : at_register + i - 2) & 0xffff] = b[i];
 	}
 }
@@ -220,7 +228,6 @@ io_map(vm_map_offset_t phys, vm_size_t size, unsigned int flags, __unused vm_pro
 
 /* the sensor's frames, in at the writer: each whole one is its number over and over; four milliseconds each */
 static volatile bool world_ends, no_frames;
-static volatile unsigned made;
 static uint16_t lines_of[4096];
 static void *
 frames_come(__unused void *argument)
@@ -228,7 +235,7 @@ frames_come(__unused void *argument)
 	unsigned place = 0;
 
 	while (!world_ends) {
-		const bool sent = sensor[0x0100] == 1 && reset_high && clock_given && !no_frames;
+		const bool sent = sensor[0x0100] == 1 && reset_high && clock_given && !no_frames && !choked;
 
 		pthread_mutex_lock(&registers);
 		if (sent && powered && (W(WRITERS, 0x2000) & 1) != 0 && (W(RECEIVER, 4) & 1) != 0 && (W(SYSTEM, 0x500) & 8) != 0) {
