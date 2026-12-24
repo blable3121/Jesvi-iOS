@@ -5,9 +5,10 @@
 // What a texture holds is what the command buffer left in it. Part of NativeBridgeMetalFrontend.mm.
 static bool texProbeOn() {
  static int on=-1;
- if(on<0){const char *e=getenv("MM_TEXTURE_PROBE");on=(e && e[0]=='1')?1:0;}
- return on==1;
+ if(on<0){const char *e=getenv("MM_TEXTURE_PROBE");on=e && (e[0]=='1' || e[0]=='2')?e[0]-'0':0;}
+ return on!=0;
 }
+static bool texProbeReads() {const char *e=getenv("MM_TEXTURE_PROBE");return e && e[0]=='1';}   // (2: the calls alone)
 // CALL <us> <thread> ...: what the program asks of the device and its command buffers, as it asks
 __attribute__((format(printf,1,2))) static void texProbeCall(const char *format,...) {
  char what[200],said[256];va_list list;va_start(list,format);vsnprintf(what,sizeof what,format,list);va_end(list);
@@ -40,6 +41,7 @@ static void texProbeSay(id<MTLTexture> t,NSString *what,unsigned cb) {
 }
 static char texProbeKey;
 static void texProbeNote(NBCommandBuffer *c,id<MTLTexture> t,NSString *what) {
+ static const bool reads=texProbeReads();if(!reads)return;
  static std::atomic<unsigned> count{0};
  NSMutableArray *list=objc_getAssociatedObject(c,&texProbeKey);
  if(!list){

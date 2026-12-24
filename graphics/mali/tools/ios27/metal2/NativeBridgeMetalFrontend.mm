@@ -575,6 +575,7 @@ NB_RESOURCE_SPI
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image {
  const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};
  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;
+ if(texProbeOn())texProbeCall("replace %p f%lu %lux%lu of %lux%lu level %lu row %lu",self,(unsigned long)self.pixelFormat,(unsigned long)r.size.width,(unsigned long)r.size.height,(unsigned long)self.width,(unsigned long)self.height,(unsigned long)level,(unsigned long)row);
  if(!nmb_texture_replace(self.handle,region,level,slice,bytes,row,image,length))NBLOG_TEXTURE(@"native-metal: replaceRegion refused: %@",lastError());
 }
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row {
@@ -1564,6 +1565,7 @@ static void waitForResource(id resource) {
  if(![self buffers:NB_OBJECTS(s) count:1] || ![self textures:NB_OBJECTS(d) count:1])return;
  if([(NBTexture *)d surface])[self.commandBuffer.writtenSurfaces addObject:d];
  const uint64_t size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
+ if(texProbeOn())texProbeCall("blit %p+%lx row %lu to %p f%lu %lux%lu of %lux%lu",s,(unsigned long)o,(unsigned long)row,d,(unsigned long)d.pixelFormat,(unsigned long)z.width,(unsigned long)z.height,(unsigned long)d.width,(unsigned long)d.height);
  [self check:nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size,[(NBTexture *)d handle],slice,level,b) what:"copyFromBuffer:toTexture:"];
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
