@@ -1287,6 +1287,16 @@ serve(void)
 static void
 cs_thread(__unused void *parameter, __unused wait_result_t result)
 {
+	/*
+	 * The firmware is 4.4 seconds of this processor's work, bit by bit over the bus, and Darwin's first half minute has
+	 * none to spare: nothing asks for a vibration before somebody has unlocked the phone. haptic_after=SECONDS.
+	 */
+	uint32_t after = 40;
+
+	PE_parse_boot_argn("haptic_after", &after, sizeof(after));
+	for (uint32_t i = 0; i < after * 10 && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST); i++) {
+		delay_for_interval(100, NSEC_PER_MSEC);
+	}
 	for (attempts = 1; attempts <= 3 && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST); attempts++) {
 		if (attempts > 1) {
 			delay_for_interval(500, NSEC_PER_MSEC);

@@ -247,7 +247,7 @@ main(int argc, char **argv)
 	}
 	alarm(60);
 	make_files();
-	boot_args = strcmp(what, "too_long") == 0 ? "haptic=5 haptic_max_ms=200" : strcmp(what, "only_a_look") == 0 ? "haptic=2" : "haptic=5 haptic_verify=1";
+	boot_args = strcmp(what, "too_long") == 0 ? "haptic_after=0 haptic=5 haptic_max_ms=200" : strcmp(what, "only_a_look") == 0 ? "haptic_after=0 haptic=2" : "haptic_after=0 haptic=5 haptic_verify=1";
 	no_file = strcmp(what, "no_file") == 0;
 	if (strcmp(what, "other_phone") == 0) {
 		phone.soc = "sm7325";
