@@ -701,7 +701,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		 */
 		value = number_f(s->camera->pixel_size);
 	} else if (key_is(key, "MaxZoomFactor")) {
-		value = number_f(MAX_ZOOM);
+		value = number_f(MAX_ZOOM * (s->camera->base_zoom > 0 ? s->camera->base_zoom : 1) * 2);  /* (the zoom camera's 30x: 60) */
 	} else if (key_is(key, "ZoomFactor")) {
 		value = number_f(s->zoom);
 	} else if (key_is(key, "SupportedColorSpaces")) {

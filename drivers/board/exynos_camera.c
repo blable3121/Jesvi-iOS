@@ -51,6 +51,7 @@
 #include <sys/board/camera.h>
 #include <sys/conf.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <vm/memory_types.h>
@@ -1012,6 +1013,32 @@ session(void)
 	return seen != 0;
 }
 
+/* ---- which there are ---- */
+
+/* kern.hakios.cameras: the sensors that answered, a bit each, as in the frames' header (Camera.app's buttons: inject_camera_app.c) */
+static uint32_t
+present(void)
+{
+	uint32_t v = 0;
+
+	for (unsigned i = 0; i < CAMERAS; i++) {
+		v |= (uint32_t)cameras[i].there << i;
+	}
+	return v;
+}
+
+static int
+sysctl_cameras SYSCTL_HANDLER_ARGS
+{
+	uint32_t v = present();
+
+	(void)oidp, (void)arg1, (void)arg2;
+	return SYSCTL_OUT(req, &v, sizeof(v));
+}
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cameras, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, NULL, 0, sysctl_cameras, "I",
+    "the cameras that answer: 1 the front one, 2 the main one, 4 the wide one, 8 the zoom one");
+
 /* ---- the device ------------------------------------------------------------------------------------------------------------ */
 
 static int
@@ -1082,9 +1109,7 @@ camera_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	f.sensor = (uint32_t)(cam - cameras);
 	f.darwin_front = cameras[0].there ? 0 : HAKIOS_CAMERA_NONE;
 	f.darwin_back = cameras[1].there ? 1 : 0;               /* (the front one too, on a phone whose back one does not answer) */
-	for (unsigned i = 0; i < CAMERAS; i++) {
-		f.present |= (uint8_t)(cameras[i].there << i);
-	}
+	f.present = (uint8_t)present();
 	strlcpy(f.chip, cam->chip, sizeof(f.chip));
 	lck_mtx_unlock(&lock);
 

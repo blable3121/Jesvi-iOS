@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 typedef struct { double x, y, w, h; } rect;
@@ -216,6 +217,79 @@ hook_layout(void)
 	}
 }
 
+/*
+ * The zoom's buttons and what they say. Camera.app asks CAMCaptureCapabilities which cameras the phone has at the back, and
+ * from that alone makes the points of its zoom, their names (.5, 1, 5) and how far it goes; the phone it takes this one for
+ * has a wide and an ultra-wide one, and with a single camera device here it named the ultra-wide's zoom "1x", the main one's
+ * "2x" and had no button for less. The kernel says which sensors answer (kern.hakios.cameras: 4 the ultra-wide, 8 the zoom
+ * one), and the camera's stream goes to the sensor that a zoom asks for (camera_device.c, sensor_of()): so the app is told of
+ * those, and the devices of several cameras it then asks its engine for are the one back camera there is.
+ */
+enum { CAM_WIDE = 4, CAM_ZOOM = 8 };
+
+static BOOL yes(id self, SEL sel) { (void)self, (void)sel; return YES; }
+static BOOL no(id self, SEL sel) { (void)self, (void)sel; return NO; }
+static double is_half(id self, SEL sel) { (void)self, (void)sel; return 0.5; }
+static double is_1(id self, SEL sel) { (void)self, (void)sel; return 1; }
+static double is_2(id self, SEL sel) { (void)self, (void)sel; return 2; }
+static double is_5(id self, SEL sel) { (void)self, (void)sel; return 5; }
+static double is_10(id self, SEL sel) { (void)self, (void)sel; return 10; }
+static double is_20(id self, SEL sel) { (void)self, (void)sel; return 20; }
+static double is_60(id self, SEL sel) { (void)self, (void)sel; return 60; }
+
+static void
+tell_of_cameras(void)
+{
+	static const struct { const char *sel; IMP with; bool zoom_only; } told[] = {
+		{ "isBackSuperWideSupported", (IMP)yes }, { "isBackWideDualSupported", (IMP)yes }, { "isBackDualSupported", (IMP)no },
+		{ "superWideDisplayZoomFactor", (IMP)is_half }, { "wideDisplayZoomFactor", (IMP)is_1 },
+		{ "_backWideDualCameraSwitchOverZoomFactor", (IMP)is_2 }, { "_backWideDualPhotoModeMaximumZoomFactor", (IMP)is_20 },
+		{ "_backWideDualVideoModeMaximumZoomFactor", (IMP)is_20 },
+		{ "isBackTelephotoSupported", (IMP)yes, true }, { "isBackTripleCameraSupported", (IMP)yes, true },
+		{ "telephotoDisplayZoomFactor", (IMP)is_5, true }, { "_backDualCameraSwitchOverZoomFactor", (IMP)is_10, true },
+		{ "_backTripleCameraPhotoModeMaximumZoomFactor", (IMP)is_60, true },
+		{ "_backTripleCameraVideoModeMaximumZoomFactor", (IMP)is_20, true },
+	};
+	static const char *const devices[] = {
+		"backTripleCameraDevice", "backWideDualCameraDevice", "backDualCameraDevice", "backSuperWideCameraDevice", "backTelephotoCameraDevice",
+	};
+	int there = 0;
+	size_t size = sizeof(there);
+	Class has = objc_getClass("CAMCaptureCapabilities"), engine = objc_getClass("CAMCaptureEngine");
+	Method one = engine != Nil ? class_getInstanceMethod(engine, sel_registerName("backCameraDevice")) : NULL;
+	unsigned missing = 0;
+
+	if (sysctlbyname("kern.hakios.cameras", &there, &size, NULL, 0) != 0 || (there & CAM_WIDE) == 0) {
+		return;
+	}
+	if (has == Nil || one == NULL) {
+		say("hakios: Camera: no CAMCaptureCapabilities or CAMCaptureEngine here: its zoom is left alone\n");
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(told) / sizeof(told[0]); i++) {
+		Method m = class_getInstanceMethod(has, sel_registerName(told[i].sel));
+
+		if (told[i].zoom_only && (there & CAM_ZOOM) == 0) {
+			continue;
+		}
+		if (m == NULL) {
+			missing++;
+			continue;
+		}
+		method_setImplementation(m, told[i].with);
+	}
+	for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+		Method m = class_getInstanceMethod(engine, sel_registerName(devices[i]));
+
+		if (m == NULL) {
+			missing++;
+			continue;
+		}
+		method_setImplementation(m, method_getImplementation(one));
+	}
+	say("hakios: Camera: told of the wide%s sensor (%u of the methods are not there)\n", (there & CAM_ZOOM) != 0 ? " and the zoom" : "", missing);
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -237,5 +311,6 @@ camera_app_init(void)
 	original_set_bounds = (void (*)(id, SEL, rect))method_setImplementation(bounds, (IMP)set_bounds);
 	original_set_frame = (void (*)(id, SEL, rect))method_setImplementation(frame, (IMP)set_frame);
 	hook_layout();
+	tell_of_cameras();
 	say("hakios: Camera: a sublayer of the preview layer without a size takes the preview's\n");
 }
