@@ -131,6 +131,8 @@ static uint32_t         gSurfacesMade, gSurfacesFreed;
 static uint64_t         gSurfaceLogged[2];                      /* selectors already complained about */
 /* Boot-arg surftrace=N: log the first N surfaces created (default 24). */
 static TUNABLE(uint32_t, gSurfaceTrace, "surftrace", 24);
+/* Boot-arg surface_rows=N: say the first N surfaces whose makers chose rows the GPU does not take (surfaceCreate()). */
+static TUNABLE_WRITEABLE(uint32_t, gSurfaceRowsSaid, "surface_rows", 0);
 static uint32_t         gSurfaceTraced;                         /* (a tunable is read-only after boot) */
 /*
  * Boot-arg surftrace_of=NAME: only the surfaces made by programs whose name begins with NAME count for
@@ -807,6 +809,16 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	 * The maker reads the rows back from the surface (IOSurfaceGetBytesPerRow).
 	 */
 	if (wrapped == NULL && metalDraws > 0 && planeCount == 0) {
+		if (bpr % MINISURF_ROW_ALIGN != 0 && gSurfaceRowsSaid != 0) {   /* boot-arg surface_rows=N */
+			OSString * name = OSDynamicCast(OSString, props->getObject("IOSurfaceName"));
+			char procname[32] = "?";
+
+			gSurfaceRowsSaid--;
+			proc_selfname(procname, sizeof(procname));
+			traceLine("MiniIOSurface: %s: %ux%u '%c%c%c%c' with rows of %u of its own: \"%s\"\n", procname, width, height,
+			    (int) (format >> 24 & 0xff), (int) (format >> 16 & 0xff), (int) (format >> 8 & 0xff), (int) (format & 0xff),
+			    (uint32_t) bpr, name != NULL ? name->getCStringNoCopy() : "");
+		}
 		bpr = alignUp(bpr, MINISURF_ROW_ALIGN);
 	}
 	/*

@@ -69,14 +69,14 @@ extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint6
 extern vm_offset_t io_map(vm_map_offset_t phys_addr, vm_size_t size, unsigned int flags, vm_prot_t prot, bool unmappable);
 extern uint64_t loader_recording[3];            /* { physical address, bytes, kernel address }: loader_return.c */
 
-#define SENSOR_ADDRESS          0x10
 #define LENS_ADDRESS            0x0c
 
 /* the registers' blocks: the chip's clocks, the PMU, the camera part's clocks, its system registers, writer, PHYs, receiver, SysMMUs */
-enum { TOP, PMU, CLOCKS, SYSTEM, WRITERS, PHYS, RECEIVER1, RECEIVER4, MMU0, MMU1, BLOCKS };
+enum { TOP, PMU, CLOCKS, SYSTEM, WRITERS, PHYS, RECEIVER0, RECEIVER1, RECEIVER2, RECEIVER4, MMU0, MMU1, BLOCKS };
 static const struct { uint32_t at, size; } blocks[BLOCKS] = {
 	{ 0x1a330000, 0x4000 }, { 0x15860000, 0x1000 }, { 0x17000000, 0x4000 }, { 0x17020000, 0x1000 }, { 0x170c0000, 0x5000 },
-	{ 0x170d0000, 0x4000 }, { 0x17040000, 0x1000 }, { 0x17070000, 0x1000 }, { 0x17110000, 0x1000 }, { 0x17140000, 0x1000 },
+	{ 0x170d0000, 0x4000 }, { 0x17030000, 0x1000 }, { 0x17040000, 0x1000 }, { 0x17050000, 0x1000 }, { 0x17070000, 0x1000 },
+	{ 0x17110000, 0x1000 }, { 0x17140000, 0x1000 },
 };
 static vm_offset_t block[BLOCKS];
 #define PART                    0x1d80                          /* the camera part's power, in the PMU */
@@ -132,6 +132,9 @@ struct supply { const char *name; uint8_t reg, on, volts_reg, volts; uint32_t pi
 static struct camera {
 	const char *name, *file, *chip;
 	struct i2c_gpio sensor_bus, lens_bus;
+	uint8_t address;                /* the sensor's */
+	bool no_lens;                   /* it has no motor, or one this driver does not reach */
+	uint16_t begins;                /* what its 0x0100 is given to begin; 0: the front one's way (sensor_start()) */
 	uint32_t reset, clock_pin;
 	uint16_t clock[4];              /* of TOP: the selector, the divider, the gate, and what holds it in a test mode */
 	uint16_t request;               /* of CLOCKS: the receiver's clock */
@@ -139,7 +142,7 @@ static struct camera {
 	uint8_t input_is, receiver, reset_bit;
 	bool three_wires;               /* C-PHY */
 	uint32_t interrupt, gain_most, digital_unity, usual;    /* usual: its mode without cam_mode= */
-	struct supply supplies[8];
+	struct supply supplies[12];
 
 	bool there, attached;
 	const void *tab;
@@ -150,7 +153,7 @@ static struct camera {
 	.name = "front", .file = "camera-s5k3j1.tab", .chip = "S5K3J1",
 	.sensor_bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x00, 2), .sda = EXYNOS_PIN(PINS_PERIC0, 0x00, 3) },
 	.lens_bus = { .scl = EXYNOS_PIN(PINS_PERIC1, 0x60, 0), .sda = EXYNOS_PIN(PINS_PERIC1, 0x60, 1) },
-	.reset = EXYNOS_PIN(PINS_CMGP, 0x160, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 1),
+	.address = 0x10, .reset = EXYNOS_PIN(PINS_CMGP, 0x160, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 1),
 	.clock = { 0x101c, 0x1818, 0x2020, 0x3008 }, .request = 0x3064,
 	.phy = 0x2b00, .writer = 0x2000, .input = 0x418, .input_is = 1, .receiver = RECEIVER1, .reset_bit = 3,
 	.interrupt = 32 + 189, .gain_most = 0x200, .digital_unity = 0x1000,
@@ -162,7 +165,7 @@ static struct camera {
 	.name = "back", .file = "camera-s5khm1.tab", .chip = "S5KHM1",
 	.sensor_bus = { .scl = EXYNOS_PIN(PINS_PERIC1, 0x00, 2), .sda = EXYNOS_PIN(PINS_PERIC1, 0x00, 3) },
 	.lens_bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x00, 0), .sda = EXYNOS_PIN(PINS_PERIC0, 0x00, 1) },
-	.reset = EXYNOS_PIN(PINS_CMGP, 0x2c0, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 0),
+	.address = 0x10, .begins = 0x0100, .reset = EXYNOS_PIN(PINS_CMGP, 0x2c0, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 0),
 	.clock = { 0x1018, 0x1814, 0x201c, 0x3004 }, .request = 0x3070,
 	.phy = 0x2300, .writer = 0x3000, .input = 0x41c, .input_is = 4, .receiver = RECEIVER4, .reset_bit = 2, .three_wires = true,
 	.interrupt = 32 + 190, .gain_most = 0x600, .digital_unity = 0x0100, .usual = 1,
@@ -172,9 +175,33 @@ static struct camera {
 		{ "the core's", 0, 0, 0, 0, EXYNOS_PIN(PINS_PERIC1, 0x0e0, 6) }, { "LDO14", 0x2b, 0x80, 0x2b, 0x6c, 0 },
 		{ "LDO10", 0x27, 0x80, 0x27, 0x30, 0 },
 	},
+}, {
+	.name = "wide", .file = "camera-s5k2l3.tab", .chip = "S5K2L3",
+	.sensor_bus = { .scl = EXYNOS_PIN(PINS_CMGP, 0x1c0, 0), .sda = EXYNOS_PIN(PINS_CMGP, 0x1e0, 0) },
+	.address = 0x10, .no_lens = true, .begins = 0x0103, .reset = EXYNOS_PIN(PINS_CMGP, 0x420, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 3),
+	.clock = { 0x1024, 0x1820, 0x2028, 0x3010 }, .request = 0x3060,
+	.phy = 0x1300, .writer = 0x1000, .input = 0x414, .input_is = 0, .receiver = RECEIVER0, .reset_bit = 0, .three_wires = true,
+	.interrupt = 32 + 188, .gain_most = 0x200, .digital_unity = 0x0100, .usual = 1,
+	.supplies = {
+		{ "BUCK2", 0x0d, 0xc0, 0x0e, 0x90, 0 }, { "LDO13", 0x2a, 0x80, 0x2a, 0x5e, 0 }, { "LDO3", 0x20, 0x80, 0x20, 0x22, 0 },
+		{ "LDO8", 0x25, 0x80, 0x25, 0x30, 0 }, { "LDO11", 0x28, 0x80, 0x28, 0x3e, 0 },
+	},
+}, {
+	.name = "zoom", .file = "camera-s5k3m5.tab", .chip = "S5K3M5",
+	.sensor_bus = { .scl = EXYNOS_PIN(PINS_PERIC0, 0x00, 2), .sda = EXYNOS_PIN(PINS_PERIC0, 0x00, 3) },
+	.address = 0x2d, .no_lens = true, .begins = 0x0100, .reset = EXYNOS_PIN(PINS_CMGP, 0x400, 0), .clock_pin = EXYNOS_PIN(PINS_PERIC1, 0x0a0, 0),
+	.clock = { 0x1018, 0x1814, 0x201c, 0x3004 }, .request = 0x3068,
+	.phy = 0x1b00, .writer = 0x4000, .input = 0x420, .input_is = 2, .receiver = RECEIVER2, .reset_bit = 1,
+	.interrupt = 32 + 191, .gain_most = 0x200, .digital_unity = 0x0100, .usual = 1,
+	.supplies = {
+		{ "BUCK2", 0x0d, 0xc0, 0x0e, 0x90, 0 }, { "the core's", 0, 0, 0, 0, EXYNOS_PIN(PINS_PERIC1, 0x0e0, 6) },
+		{ "the 2.8 V", 0, 0, 0, 0, EXYNOS_PIN(PINS_CMGP, 0x020, 0) }, { "LDO4", 0x21, 0x80, 0x21, 0x24, 0 },
+		{ "LDO7", 0x24, 0x80, 0x24, 0x30, 0 }, { "LDO18", 0x2f, 0x80, 0x2f, 0x6c, 0 }, { "LDO6", 0x23, 0x80, 0x23, 0x30, 0 },
+		{ "LDO10", 0x27, 0x80, 0x27, 0x30, 0 }, { "LDO12", 0x29, 0x80, 0x29, 0x58, 0 },
+	},
 } };
 #define CAMERAS                 (sizeof(cameras) / sizeof(cameras[0]))
-#define SUPPLIES                8u
+#define SUPPLIES                12u
 static struct camera *cam = &cameras[0];        /* the one at work; changed by the thread, between two sessions */
 #define HEAD_OF(c)              ((const struct ctab_head *)(c)->tab)
 #define MODES(c)                (HEAD_OF(c)->modes)
@@ -232,7 +259,7 @@ reg_put(uint16_t reg, uint16_t value, unsigned size)
 {
 	const uint8_t bytes[4] = { (uint8_t)(reg >> 8), (uint8_t)reg, (uint8_t)(size == 2 ? value >> 8 : value), (uint8_t)value };
 
-	return transfer(&cam->sensor_bus, SENSOR_ADDRESS, bytes, 2 + size, NULL, 0);
+	return transfer(&cam->sensor_bus, cam->address, bytes, 2 + size, NULL, 0);
 }
 
 static bool
@@ -241,7 +268,7 @@ reg_get(uint16_t reg, uint16_t *value)
 	const uint8_t at[2] = { (uint8_t)(reg >> 8), (uint8_t)reg };
 	uint8_t answer[2];
 
-	if (!transfer(&cam->sensor_bus, SENSOR_ADDRESS, at, sizeof(at), answer, sizeof(answer))) {
+	if (!transfer(&cam->sensor_bus, cam->address, at, sizeof(at), answer, sizeof(answer))) {
 		return false;
 	}
 	*value = (uint16_t)(answer[0] << 8 | answer[1]);
@@ -277,7 +304,7 @@ table(const char *name, uint32_t mode)
 			i++;
 		} while (i < count && e[i - 1].operation == CTAB_BURST && e[i].operation == CTAB_BURST && e[i].address == reg &&
 		    e[i - 1].delay_us == 0 && n + 2 <= sizeof(bytes));
-		if (!transfer(&cam->sensor_bus, SENSOR_ADDRESS, bytes, n, NULL, 0)) {
+		if (!transfer(&cam->sensor_bus, cam->address, bytes, n, NULL, 0)) {
 			hakios_say("camera: the sensor does not take register %04x (%s, %u of %u)\n", reg, full, i, count);
 			return false;
 		}
@@ -745,6 +772,9 @@ lens_to(uint32_t to)
 static void
 lens_start(void)
 {
+	if (cam->no_lens) {
+		return;
+	}
 	exynos_pin_function(cam->lens_bus.scl, PIN_INPUT);
 	exynos_pin_function(cam->lens_bus.sda, PIN_INPUT);
 	if (!lens_put(0x02, 0x40)) {
@@ -840,7 +870,7 @@ sensor_start(void)
 	       reg_put(0x0340, (uint16_t)now.frame_lines, 2) && reg_put(0x0202, (uint16_t)now.lines, 2) &&
 	       reg_put(0x0204, (uint16_t)now.gain, 2) && reg_put(0x020e, (uint16_t)cam->digital_unity, 2) &&
 	       table("link", mode_n) && reg_put(0x0104, 0, 1) && (hakios_wait_ms(8, false), true) &&
-	       (cam->three_wires ? reg_put(0x021e, 0, 2) && reg_put(0x0100, 0x0100, 2) :
+	       (cam->begins != 0 ? reg_put(0x021e, 0, 2) && reg_put(0x0100, cam->begins, 2) :
 	       reg_put(0x0a70, 0x0001, 2) && reg_put(0x0a72, 0x0100, 2) && reg_put(0x0100, 1, 1) && reg_put(0x021e, 0, 1));
 }
 
