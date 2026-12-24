@@ -1677,9 +1677,12 @@ static id<MTLRenderPipelineState> sweetTurnPipeline(MTLPixelFormat format,NSUInt
   gTurnSampler=[device newSamplerStateWithDescriptor:sd];
   if(!gTurnSampler)return nil;
  }
+ // The descriptor's turn is how far the picture is turned going into the surface; the shader's name says how far the point is
+ // turned to read it: the other way round (1 for 3; 2 is its own). With them taken for the same, a phone being turned showed
+ // the whole screen upside down, the turn ran backwards from there, and the touches were on the other side.
  MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
  pd.vertexFunction=[gTurnLibrary newFunctionWithName:@"sweet_turn_vert"];
- pd.fragmentFunction=[gTurnLibrary newFunctionWithName:[NSString stringWithFormat:@"sweet_turn_frag_%lu",(unsigned long)turn]];
+ pd.fragmentFunction=[gTurnLibrary newFunctionWithName:[NSString stringWithFormat:@"sweet_turn_frag_%lu",(unsigned long)(4-turn)]];
  pd.colorAttachments[0].pixelFormat=format;
  id<MTLRenderPipelineState> state=(pd.vertexFunction && pd.fragmentFunction)?[device newRenderPipelineStateWithDescriptor:pd error:&error]:nil;
  if(!state){NBLOG(@"native-metal: turned textures: no pipeline for format %lu turn %lu: %@",(unsigned long)format,(unsigned long)turn,error.localizedDescription);return nil;}

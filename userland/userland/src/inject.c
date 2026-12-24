@@ -1186,7 +1186,7 @@ orientation_of(double x, double y, double z, int was)
 		return y < 0 ? 1 : 2;
 	}
 	if (ax > 0.55 && ax > 1.3 * ay) {
-		return x < 0 ? 4 : 3;   /* (4: the phone's right side up. As it was here before, the screen turned the wrong way) */
+		return x < 0 ? 3 : 4;
 	}
 	return was;
 }
