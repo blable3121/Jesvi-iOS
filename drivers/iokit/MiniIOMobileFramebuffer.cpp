@@ -4020,7 +4020,7 @@ AppleARMBacklight::setProperties(OSObject * properties)
  *    before there is one (+0x448, ldr s2,[NULL]): the backboardd crash loop.
  *  - "backlight-marketing-table" (-[CBBacklightNode copyMarketingTable] -> loadIOFixedArray:): data, uint32 16.16 nits per
  *    point, length a multiple of 4.
- * Nits: Apple's own fallback numbers (400 / 140 / 5); max 500is the panel's, about.
+ * Nits: Apple's own fallback numbers (400 / 140 / 5); max 500 is about the panel's own.
  */
 static void
 AppleARMBacklightCalibration(IOService * backlight)

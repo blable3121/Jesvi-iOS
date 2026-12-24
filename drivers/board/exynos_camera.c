@@ -528,7 +528,8 @@ step(unsigned n)
 		furthest = n;
 		hakios_barrier();
 		(void)rd(WRITER_CONTROL);
-		spin_us(200);
+		(void)rd(block[SYSTEM] + 0x418);
+		hakios_wait_ms(25, false);      /* (a write nobody takes is answered with an error by the bus' own watch, some 10 ms later) */
 		hakios_say("camera: the writer: step %u\n", n);
 	}
 }
@@ -550,32 +551,44 @@ writer_set(const struct ctab_mode *m)
 	wr(all + 0x08, rd(all + 0x08) | 1u << 1);
 	step(4);
 	wr(WRITER_STOP, rd(WRITER_STOP) & ~1u);
+	step(5);
 	wr(WRITER_INPUT, rd(WRITER_INPUT) & ~1u);
+	step(6);
 	wr(WRITER_BITS, rd(WRITER_BITS) & ~3u);
+	step(7);
 	wr(WRITER_FORMAT, (rd(WRITER_FORMAT) & ~0x7fu) | 7);
+	step(8);
 	wr(WRITER + 0x08, 0);
+	step(9);
 	wr(WRITER + 0x0c, 0);
+	step(10);
 	wr(WRITER_LINE, m->width);
+	step(11);
 	for (uint32_t i = 0; i < PLACES; i++) {
 		wr(WRITER_PLACES + 4 * i, memory_physical + buffer_at(m, i % BUFFERS));
 	}
+	step(12);
 	wr(WRITER_PLACES_USED, ~0u);
-	step(5);
+	step(13);
 	wr(all + 0x24, 0x00804640);                             /* (its pattern's shape; the pattern itself stays off) */
+	step(14);
 	wr(all + 0x28, m->height << 16 | m->width);
+	step(15);
 	wr(all + 0x20, 0x400fffff);
-	step(6);
+	step(16);
 	wr(WRITER_EVENTS, EVENTS);
+	step(17);
 	ended = wrong = wrong_events = 0;
 	flowing = true;
 	wr(WRITER_ASKS, EVENTS);
-	step(7);
+	step(18);
 	if (!attached) {
 		attached = gic_v3_spi_attach(FRAMES_INTERRUPT, false, writer_rings, NULL) == KERN_SUCCESS;
 	}
-	step(8);
+	step(19);
 	wr(WRITER_CONTROL, 3);
-	step(9);
+	step(20);
+	step(21);
 	return true;
 }
 
